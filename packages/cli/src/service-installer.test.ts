@@ -6,6 +6,13 @@ describe('service-installer renders', () => {
   const watchJs = '/Users/alice/.nvm/.../chat-recall/dist/watch.js';
   const logFile = '/Users/alice/.chat-recall/watch.log';
 
+  test('systemd unit fixes the glibc thresholds, so large buffers return to the system at the free', () => {
+    const unit = renderSystemdUnit(watchJs, node, logFile);
+    expect(unit).toContain('Environment=MALLOC_ARENA_MAX=2 MALLOC_MMAP_THRESHOLD_=131072 MALLOC_TRIM_THRESHOLD_=131072');
+    // The [Service] section carries it: systemd ignores Environment under [Unit].
+    expect(unit.indexOf('[Service]')).toBeLessThan(unit.indexOf('Environment=MALLOC_'));
+  });
+
   test('systemd unit interpolates ExecStart + log paths (no literal ${...})', () => {
     const unit = renderSystemdUnit(watchJs, node, logFile);
     // --expose-gc lets the daemon return the pages of a finished unit of work

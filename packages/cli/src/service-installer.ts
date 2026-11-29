@@ -192,6 +192,12 @@ export function renderSystemdUnit(watchJs: string, node: string, logFile: string
     // down for 8 days, so nothing synced and the auto-update tick, which runs
     // inside the daemon, never ran. `systemctl stop` still stops it.
     'Restart=always', 'RestartSec=10', 'Nice=10',
+    // glibc takes a buffer above its mmap threshold from the heap once the threshold has grown
+    // (it grows to 32 MB after a free), and the heap keeps those pages after the free. A build of
+    // a session of 6 to 10 MB left 431 MB resident after five builds, and 302 MB with a fixed
+    // threshold of 128 KB: every large buffer is then its own mapping, returned at the free.
+    // Two arenas bound the per-thread pools of the worker and the main thread.
+    'Environment=MALLOC_ARENA_MAX=2 MALLOC_MMAP_THRESHOLD_=131072 MALLOC_TRIM_THRESHOLD_=131072',
     // NEVER STOP RETRYING. systemd's default start limiter gives up after a
     // burst of restarts and leaves the unit dead until a human notices. On a
     // developer machine here that was 53 restarts, then
