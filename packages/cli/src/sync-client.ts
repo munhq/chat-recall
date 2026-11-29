@@ -221,6 +221,7 @@ import { reportWalkProgress, readCollectorHealth, updateCollectorHealth } from '
 import { withSessionReadCache , withSessionScanScope, resolveSessionContentGroups } from '@chat-recall/engine/core/live-session-scan.js';
 import { scanSessionGroupsChunked, scanLinesChunked, sessionGroupsBytes } from './session-file-scan.js';
 import { writeArchiveFile, uploadArchiveFile, type ArchiveSource, type ArchiveFile } from './raw-archive-parts.js';
+import { yieldToEventLoop } from './yield-loop.js';
 import '@chat-recall/engine/core/backends/index.js'; // register the tool backends
 
 // Lives under the data dir so CHAT_RECALL_DATA_DIR isolates credentials the
@@ -2014,7 +2015,7 @@ const refs = listAvailableBackends().flatMap((b) => {
   // into "the collector is busy".
   let considered = 0;
   for (const ref of slice) {
-    await new Promise<void>((resolve) => setImmediate(resolve));
+    await yieldToEventLoop();
     // PROGRESS COUNTS SESSIONS CONSIDERED, not sessions shipped.
     //
     // Reporting `walked` (the shipped count) looked right and was useless: on an
@@ -2601,6 +2602,9 @@ export async function scanTranscriptFindingsChunked(
   let offset = 0;
   let lineBase = 0;
   for (;;) {
+    // Each chunk is a scan of 8 MB of text, and readFromOffset settles without a wait for I/O,
+    // so without this turn the chunks of a 150 MB session ran as one block of 7 s.
+    await yieldToEventLoop();
     const chunk = await backend.readFromOffset(ref.prefixedId, offset, SYNC_CHUNK_BYTES);
     if (chunk.newOffset <= offset) break;
     offset = chunk.newOffset;

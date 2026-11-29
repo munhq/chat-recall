@@ -23,7 +23,69 @@
  * structural answer for callers that only need a stable identity.
  */
 import { sep } from 'node:path';
-import { readdirSync } from 'node:fs';
+import { readdirSync, statSync } from 'node:fs';
+
+/**
+ * Subdirectory names of one directory, listed from disk only when the
+ * directory changed since the last listing.
+ *
+ * `resolveProjectDirName` lists every ancestor of a project path, and a session
+ * listing calls it once per project folder. On a machine with thousands of work
+ * folders under one parent the listing of that parent repeated for each
+ * project: 9.1 s of `readdirSync` in one block of the event loop, long enough
+ * for the systemd watchdog to kill the collector.
+ *
+ * A directory's mtime changes when an entry is added, removed or renamed, so a
+ * listing whose mtime and link count match is current. File systems stamp
+ * mtime with a clock of a few milliseconds, so a change in the same tick as the
+ * listing leaves the stamp as it was. A listing is therefore kept only when the
+ * directory had been quiet for `RACY_MS` before it was read, the rule git uses
+ * for the same problem.
+ */
+export const CHILD_DIRS_RACY_MS = 2000;
+const CHILD_DIRS_CACHE_MAX = 512;
+
+export interface ChildDirsFs {
+  statDir(path: string): { mtimeMs: number; nlink: number };
+  listDirs(path: string): string[];
+  now(): number;
+}
+
+const realFs: ChildDirsFs = {
+  statDir: (p) => { const st = statSync(p); return { mtimeMs: st.mtimeMs, nlink: st.nlink }; },
+  listDirs: (p) => readdirSync(p, { withFileTypes: true }).filter((e) => e.isDirectory()).map((e) => e.name),
+  now: () => Date.now(),
+};
+
+/** A lister that reads a directory from disk only when it may have changed. */
+export function makeChildDirsLister(fs: ChildDirsFs = realFs): { list: (path: string) => string[]; diskListings: () => number; clear: () => void } {
+  const cache = new Map<string, { mtimeMs: number; nlink: number; names: string[] }>();
+  let diskListings = 0;
+  return {
+    list(path) {
+      let stamp: { mtimeMs: number; nlink: number } | null = null;
+      try { stamp = fs.statDir(path); } catch { /* the listing below reports the error */ }
+      const hit = cache.get(path);
+      if (stamp && hit && hit.mtimeMs === stamp.mtimeMs && hit.nlink === stamp.nlink) return hit.names;
+      const listedAt = fs.now();
+      const names = fs.listDirs(path);
+      diskListings++;
+      cache.delete(path);
+      if (stamp && listedAt - stamp.mtimeMs > CHILD_DIRS_RACY_MS) {
+        if (cache.size >= CHILD_DIRS_CACHE_MAX) {
+          const oldest = cache.keys().next().value;
+          if (oldest !== undefined) cache.delete(oldest);
+        }
+        cache.set(path, { ...stamp, names });
+      }
+      return names;
+    },
+    diskListings: () => diskListings,
+    clear: () => cache.clear(),
+  };
+}
+
+const childDirs = makeChildDirsLister();
 
 /** True when the name encodes a Windows drive-rooted path (`C--Users-…`). */
 export function looksWindowsEncoded(dirName: string): boolean {
@@ -94,10 +156,7 @@ export function resolveProjectDirName(
   // Linux server indexing a laptop's transcripts.
   if (looksWindowsEncoded(dirName)) return structural;
 
-  const readdir =
-    deps.readdir ?? ((p: string) => readdirSync(p, { withFileTypes: true })
-      .filter((e) => e.isDirectory())
-      .map((e) => e.name));
+  const readdir = deps.readdir ?? childDirs.list;
 
   // Everything the encoder collapses into '-'.
   const encodeName = (name: string) => name.replace(/[-_.]/g, '-');

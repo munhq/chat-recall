@@ -97,6 +97,9 @@ describe('the shipped walk yields', () => {
     const { fileURLToPath } = await import('node:url');
     const src = readFileSync(fileURLToPath(new URL('./sync-client.ts', import.meta.url)), 'utf8');
     const walk = src.slice(src.indexOf('for (const ref of slice) {'));
-    expect(walk).toContain('setImmediate');
+    expect(walk).toContain('await yieldToEventLoop()');
+    // The helper is the one place that holds the setImmediate: a yield that resolves in a microtask starves the timers.
+    const helper = readFileSync(fileURLToPath(new URL('./yield-loop.ts', import.meta.url)), 'utf8');
+    expect(helper).toContain('setImmediate(resolve)');
   });
 });

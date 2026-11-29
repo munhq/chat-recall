@@ -13,7 +13,10 @@
  * laptop about which project it is.
  */
 import { describe, test, expect } from 'vitest';
-import { decodeProjectDirName, looksWindowsEncoded, projectLeafName, resolveProjectDirName, splitPathSegments } from './project-dir-name.js';
+import {
+  CHILD_DIRS_RACY_MS, decodeProjectDirName, looksWindowsEncoded, makeChildDirsLister,
+  projectLeafName, resolveProjectDirName, splitPathSegments, type ChildDirsFs,
+} from './project-dir-name.js';
 
 describe('POSIX project names', () => {
   test('a leading dash is the root slash', () => {
@@ -178,5 +181,101 @@ describe('probing project names against a real tree', () => {
     const boom = () => { throw new Error('EACCES'); };
     const name = '-Users-alice-code-personal-app';
     expect(resolveProjectDirName(name, { readdir: boom })).toBe(decodeProjectDirName(name));
+  });
+});
+
+/**
+ * The collector was killed by the systemd watchdog about every 6 minutes. A
+ * session listing resolves one project folder name per project, and every
+ * resolve listed each ancestor directory from disk. With thousands of work
+ * folders under one parent, one listing took 9.1 s of synchronous `readdir` in
+ * one block of the event loop, so the watchdog ping never ran.
+ *
+ * The file system and the clock are injected, so the bound is the number of
+ * listings read from disk and the tests do not depend on the speed or the
+ * timestamp granularity of the machine.
+ */
+describe('listing the ancestors of a project folder', () => {
+  /** A tree of directories with an mtime each, and a clock the test moves. */
+  function fakeFs(tree: Record<string, string[]>, mtimeMs: number) {
+    const mtimes = new Map<string, number>(Object.keys(tree).map((p) => [p, mtimeMs]));
+    const clock = { now: mtimeMs + 10 * CHILD_DIRS_RACY_MS };
+    const fs: ChildDirsFs = {
+      statDir: (p) => {
+        if (!(p in tree)) throw new Error('ENOENT');
+        // A fixed link count, as on a file system that does not count subdirectories there: only the mtime tells.
+        return { mtimeMs: mtimes.get(p)!, nlink: 1 };
+      },
+      listDirs: (p) => {
+        if (!(p in tree)) throw new Error('ENOENT');
+        return tree[p].slice();
+      },
+      now: () => clock.now,
+    };
+    return { fs, tree, mtimes, clock };
+  }
+
+  const projects = 300;
+  const treeOf = () => {
+    const t: Record<string, string[]> = { '/': ['home'], '/home': ['user'], '/home/user': ['work'], '/home/user/work': [] };
+    for (let i = 0; i < projects; i++) { t['/home/user/work'].push(`app${i}`); t[`/home/user/work/app${i}`] = []; }
+    return t;
+  };
+  const nameOf = (i: number) => `-home-user-work-app${i}`;
+
+  test('many projects under one parent list each directory once', () => {
+    const { fs } = fakeFs(treeOf(), 1_000);
+    const lister = makeChildDirsLister(fs);
+
+    for (let i = 0; i < projects; i++) {
+      expect(resolveProjectDirName(nameOf(i), { readdir: lister.list })).toBe(`/home/user/work/app${i}`);
+    }
+
+    // `/`, `/home`, `/home/user` and `/home/user/work`: one listing each, never one per project.
+    expect(lister.diskListings()).toBe(4);
+  });
+
+  test('a directory that changed since the listing is listed again', () => {
+    const { fs, tree, mtimes, clock } = fakeFs(treeOf(), 1_000);
+    const lister = makeChildDirsLister(fs);
+    const name = '-home-user-work-chat-recall';
+    expect(resolveProjectDirName(name, { readdir: lister.list })).toBe(decodeProjectDirName(name));
+
+    tree['/home/user/work'].push('chat-recall');
+    tree['/home/user/work/chat-recall'] = [];
+    mtimes.set('/home/user/work', clock.now);
+    expect(resolveProjectDirName(name, { readdir: lister.list })).toBe('/home/user/work/chat-recall');
+  });
+
+  test('a change in the same clock tick as the listing is not missed', () => {
+    // The directory was modified 1 ms before the listing, and the change below keeps the same mtime:
+    // the tick of the file system clock is coarser than the gap.
+    const { fs, tree, mtimes, clock } = fakeFs(treeOf(), 1_000);
+    clock.now = 1_001;
+    const lister = makeChildDirsLister(fs);
+    const name = '-home-user-work-chat-recall';
+    expect(resolveProjectDirName(name, { readdir: lister.list })).toBe(decodeProjectDirName(name));
+
+    tree['/home/user/work'].push('chat-recall');
+    tree['/home/user/work/chat-recall'] = [];
+    expect(mtimes.get('/home/user/work')).toBe(1_000);
+    expect(resolveProjectDirName(name, { readdir: lister.list })).toBe('/home/user/work/chat-recall');
+  });
+
+  test('a removed directory is no longer resolved from the cache', () => {
+    const { fs, tree, mtimes, clock } = fakeFs(treeOf(), 1_000);
+    const lister = makeChildDirsLister(fs);
+    expect(resolveProjectDirName(nameOf(7), { readdir: lister.list })).toBe('/home/user/work/app7');
+
+    tree['/home/user/work'] = tree['/home/user/work'].filter((n) => n !== 'app7');
+    delete tree['/home/user/work/app7'];
+    mtimes.set('/home/user/work', clock.now);
+    expect(resolveProjectDirName(nameOf(7), { readdir: lister.list })).toBe(decodeProjectDirName(nameOf(7)));
+  });
+
+  test('a directory that cannot be read gives the structural answer', () => {
+    const { fs } = fakeFs({ '/': [] }, 1_000);
+    const lister = makeChildDirsLister(fs);
+    expect(resolveProjectDirName('-home-user-work', { readdir: lister.list })).toBe(decodeProjectDirName('-home-user-work'));
   });
 });
