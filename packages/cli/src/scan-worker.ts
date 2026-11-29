@@ -33,6 +33,7 @@ import {
   type ServerRuleSpec, type RedactorFinding,
 } from '@chat-recall/engine/core/secret-redactor.js';
 import { redactContainer, type RawContainer } from '@chat-recall/engine/transcript/raw.js';
+import type { SessionHandle } from './heavy-session-work.js';
 
 /** One file of a session transcript. Mirrors RawContainer.files. */
 export interface ScanFile { name: string; text: string }
@@ -63,6 +64,44 @@ export interface DerivedTask {
 export interface DerivedResult {
   id: number;
   rows: { session_id: string; mtime: number; compute: Array<{ kind: string; mtime: number; data: unknown }>; outcome_row: unknown | null } | null;
+  redactions: number;
+  error?: string;
+}
+
+/**
+ * The secret scan of a session read in chunks. The worker reads the session
+ * itself, so nothing large crosses the boundary in either direction.
+ */
+export interface FindingsTask {
+  id: number;
+  task: 'findings';
+  ref: SessionHandle;
+  tenantRules?: Array<{ name: string; regex: string }>;
+  pack?: { version: string; rules: ServerRuleSpec[] };
+  packVersion: string;
+}
+
+export interface FindingsResult {
+  id: number;
+  findings: Array<{ session_id: string; detector: string; rule: string; line: number; preview: string }>;
+  error?: string;
+}
+
+/**
+ * The redacted raw archive of a session too large to export, written to a temp
+ * file. Only the path and the sizes come back.
+ */
+export interface ArchiveTask {
+  id: number;
+  task: 'archive';
+  ref: SessionHandle;
+  pack?: { version: string; rules: ServerRuleSpec[] };
+  packVersion: string;
+}
+
+export interface ArchiveResult {
+  id: number;
+  archive: { path: string; gzSize: number; size: number } | null;
   redactions: number;
   error?: string;
 }
@@ -183,7 +222,45 @@ async function runDerived(task: DerivedTask): Promise<DerivedResult> {
   return { id: task.id, rows, redactions: count.redactions };
 }
 
-parentPort?.on('message', async (task: ScanTask | DerivedTask) => {
+async function runFindings(task: FindingsTask): Promise<FindingsResult> {
+  if (task.pack && task.packVersion !== installedPackVersion) {
+    installServerRulePack(task.pack);
+    installedPackVersion = task.packVersion;
+  }
+  await holdScanScopeOpen();
+  const { scanTranscriptFindingsChunked } = await import('./heavy-session-work.js');
+  return { id: task.id, findings: await scanTranscriptFindingsChunked(task.ref, task.tenantRules) };
+}
+
+async function runArchive(task: ArchiveTask): Promise<ArchiveResult> {
+  if (task.pack && task.packVersion !== installedPackVersion) {
+    installServerRulePack(task.pack);
+    installedPackVersion = task.packVersion;
+  }
+  await holdScanScopeOpen();
+  const { writeStreamedArchive } = await import('./heavy-session-work.js');
+  const count = { redactions: 0 };
+  const archive = await writeStreamedArchive(task.ref, (text) => redactSecrets(text, { force: true, count }));
+  return { id: task.id, archive, redactions: count.redactions };
+}
+
+parentPort?.on('message', async (task: ScanTask | DerivedTask | FindingsTask | ArchiveTask) => {
+  if ((task as FindingsTask).task === 'findings') {
+    try {
+      parentPort?.postMessage(await runFindings(task as FindingsTask));
+    } catch (err) {
+      parentPort?.postMessage({ id: task.id, findings: [], error: err instanceof Error ? err.message : String(err) } satisfies FindingsResult);
+    }
+    return;
+  }
+  if ((task as ArchiveTask).task === 'archive') {
+    try {
+      parentPort?.postMessage(await runArchive(task as ArchiveTask));
+    } catch (err) {
+      parentPort?.postMessage({ id: task.id, archive: null, redactions: 0, error: err instanceof Error ? err.message : String(err) } satisfies ArchiveResult);
+    }
+    return;
+  }
   if ((task as DerivedTask).task === 'derived') {
     try {
       parentPort?.postMessage(await runDerived(task as DerivedTask));

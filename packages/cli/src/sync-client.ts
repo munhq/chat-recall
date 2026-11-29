@@ -222,6 +222,8 @@ import { withSessionReadCache , withSessionScanScope, resolveSessionContentGroup
 import { scanSessionGroupsChunked, scanLinesChunked, sessionGroupsBytes } from './session-file-scan.js';
 import { writeArchiveFile, uploadArchiveFile, type ArchiveSource, type ArchiveFile } from './raw-archive-parts.js';
 import { yieldToEventLoop } from './yield-loop.js';
+import { SYNC_CHUNK_BYTES, scanTranscriptFindingsChunked, writeStreamedArchive } from './heavy-session-work.js';
+export { SYNC_CHUNK_BYTES, scanTranscriptFindingsChunked };
 import '@chat-recall/engine/core/backends/index.js'; // register the tool backends
 
 // Lives under the data dir so CHAT_RECALL_DATA_DIR isolates credentials the
@@ -2083,7 +2085,7 @@ const refs = listAvailableBackends().flatMap((b) => {
           await appendAdd(tail.conv, tail.bytes);
           if (tail.findings.length > 0) {
             await appendFlush();       // the session row must exist before its findings
-            const all = await scanTranscriptFindingsChunked(ref, tenantRules);
+            const all = await scanFindingsOffloaded(ref, tenantRules);
             if (all.length > 0) await findingsBatch.add(all);
           }
           walked++;
@@ -2580,49 +2582,6 @@ export function exportByteLength(exp: { files: Array<{ bytes: { length: number }
  *  commits, markers) are skipped. They run in the scan worker and read the
  *  whole transcript; a 353 MB session with 100 MB JSON lines OOMed the walk. */export const DERIVED_MAX_BYTES =
   Math.max(8, parseInt(process.env.CHAT_RECALL_DERIVED_MAX_MB || '64', 10)) * 1024 * 1024;
-/** Bytes of transcript one chunk of a chunked sync carries: the head of an
- *  oversized FULL sync, and each append. */
-export const SYNC_CHUNK_BYTES = 8 * 1024 * 1024;
-
-/**
- * Secret findings for a whole transcript, read one chunk at a time.
- *
- * A chunked session never holds its full text, so it cannot use the one-pass
- * scan of the in-memory build. Line numbers are absolute: each chunk's
- * findings are shifted by the lines of the chunks before it. A line longer
- * than a chunk is skipped by the reader, and it counts as one line.
- */
-export async function scanTranscriptFindingsChunked(
-  ref: SessionRef,
-  tenantRules?: Array<{ name: string; regex: string }>,
-): Promise<BuiltConversation['findings']> {
-  const backend = getBackendForId(ref.prefixedId);
-  const findings: BuiltConversation['findings'] = [];
-  if (!backend?.readFromOffset) return findings;
-  let offset = 0;
-  let lineBase = 0;
-  for (;;) {
-    // Each chunk is a scan of 8 MB of text, and readFromOffset settles without a wait for I/O,
-    // so without this turn the chunks of a 150 MB session ran as one block of 7 s.
-    await yieldToEventLoop();
-    const chunk = await backend.readFromOffset(ref.prefixedId, offset, SYNC_CHUNK_BYTES);
-    if (chunk.newOffset <= offset) break;
-    offset = chunk.newOffset;
-    if (chunk.skippedBytes) { lineBase += 1; continue; }
-    try {
-      for (const f of scanTextForFindings(chunk.text)) {
-        findings.push({ session_id: ref.prefixedId, detector: 'builtin', rule: f.rule, line: lineBase + f.line, preview: f.preview });
-      }
-      if (tenantRules && tenantRules.length > 0) {
-        for (const f of scanTenantRules(chunk.text, tenantRules)) {
-          findings.push({ session_id: ref.prefixedId, detector: f.detector, rule: f.rule, line: lineBase + f.line, preview: f.preview });
-        }
-      }
-    } catch { /* best-effort */ }
-    for (let i = chunk.text.indexOf('\n'); i >= 0; i = chunk.text.indexOf('\n', i + 1)) lineBase++;
-  }
-  return dropFuzzyFindings(findings, (f) => ({ detector: f.detector, rule: f.rule }));
-}
 
 /** Ceiling on PRE-REDACTION session text materialized on disk at any one moment
  *  by the optional external-detector batch scan. The batch dir is flushed and
@@ -2672,6 +2631,58 @@ export function sessionBuildBytes(ref: SessionRef): number {
   const main = sessionFileBytes(ref);
   if (main === 0) return 0;
   return Math.max(main, shadowUncompressedBytes(ref.toolId as any, ref.rawId));
+}
+
+/**
+ * Secret findings of a session read in chunks, computed on the scan worker.
+ *
+ * The worker reads the session itself and returns only the findings, so a
+ * session of any size costs the main thread one message in and one out. When
+ * the pool is off or the task fails, the same function runs here.
+ */
+async function scanFindingsOffloaded(
+  ref: SessionRef,
+  tenantRules?: Array<{ name: string; regex: string }>,
+): Promise<Awaited<ReturnType<typeof scanTranscriptFindingsChunked>>> {
+  const pool = scanPool();
+  if (pool.enabled) {
+    const packVersion = lastServerPackSpec?.version ?? '';
+    const sendPack = lastServerPackSpec !== null && pool.needsPack(packVersion);
+    const result = await pool.runFindings({
+      ref: { prefixedId: ref.prefixedId, rawId: ref.rawId, toolId: ref.toolId },
+      tenantRules,
+      pack: sendPack && lastServerPackSpec ? { version: packVersion, rules: lastServerPackSpec.rules } : undefined,
+      packVersion,
+    });
+    if (result) {
+      if (sendPack) pool.markPackSent(packVersion);
+      return result.findings;
+    }
+  }
+  return scanTranscriptFindingsChunked(ref, tenantRules);
+}
+
+/**
+ * The redacted raw archive of a streamed session, written to a temp file on the scan worker.
+ * `count.redactions` grows by the redactions the archive needed.
+ */
+async function writeStreamedArchiveOffloaded(ref: SessionRef, count: { redactions: number }): Promise<ArchiveFile | null> {
+  const pool = scanPool();
+  if (pool.enabled) {
+    const packVersion = lastServerPackSpec?.version ?? '';
+    const sendPack = lastServerPackSpec !== null && pool.needsPack(packVersion);
+    const result = await pool.runArchive({
+      ref: { prefixedId: ref.prefixedId, rawId: ref.rawId, toolId: ref.toolId, mtime: ref.mtime },
+      pack: sendPack && lastServerPackSpec ? { version: packVersion, rules: lastServerPackSpec.rules } : undefined,
+      packVersion,
+    });
+    if (result) {
+      if (sendPack) pool.markPackSent(packVersion);
+      count.redactions += result.redactions;
+      return result.archive;
+    }
+  }
+  return writeStreamedArchive(ref, (t) => redactSecrets(t, { force: true, count }));
 }
 
 export async function buildConversationSync(
@@ -2736,7 +2747,7 @@ export async function buildConversationSync(
       if (messages.length > 0) transcript = { messages, subagents: [] };
     } catch { /* unreadable head */ }
     includeRaw = false;   // exportRawSession would read the whole file
-    oversizedFindings = await scanTranscriptFindingsChunked(ref, opts.tenantRules);
+    oversizedFindings = await scanFindingsOffloaded(ref, opts.tenantRules);
     // NB: oversized sessions are NOT shadowed — a full export would OOM the
     // walk (the very reason for the tail path). A session truncated FROM
     // oversized down to normal falls back to a fresh 'created' shadow; the
@@ -3109,17 +3120,13 @@ export async function buildConversationSync(
   if (wantRaw && !raw_b64) {
     try {
       const redact = (t: string) => redactSecrets(t, { force: true, count });
-      let source: ArchiveSource | null = null;
-      let archiveMtime = Math.floor(ref.mtime) || 0;
-      let archiveTool: string = ref.toolId;
       if (container) {
-        source = { kind: 'memory', files: container.files };
-        archiveMtime = container.mtime;
-        archiveTool = container.tool;
+        const source: ArchiveSource = { kind: 'memory', files: container.files };
+        archive = { file: await writeArchiveFile(source, { tool: container.tool, mtime: container.mtime }, redact), tool: container.tool, mtime: container.mtime };
       } else if (oversized || exportOverCeiling) {
-        source = streamedArchiveSource(ref);
+        const file = await writeStreamedArchiveOffloaded(ref, count);
+        if (file) archive = { file, tool: ref.toolId, mtime: Math.floor(ref.mtime) || 0 };
       }
-      if (source) archive = { file: await writeArchiveFile(source, { tool: archiveTool, mtime: archiveMtime }, redact), tool: archiveTool, mtime: archiveMtime };
     } catch (err) {
       console.error(`[sync] raw archive for ${ref.prefixedId} not written: ${err instanceof Error ? err.message : err}`);
     }
@@ -3161,29 +3168,6 @@ export async function buildConversationSync(
   };
 }
 
-/**
- * The files of a session too large to export, to stream from disk. Claude
- * only, and only when each logical file has one copy: copies in two profile
- * homes must be unioned record by record, which needs them in memory.
- */
-function streamedArchiveSource(ref: SessionRef): ArchiveSource | null {
-  const disk = diskArchiveSource(ref);
-  if (disk) return disk;
-  // A tool with a database gives its dump one row at a time, in the order and with the name of the export.
-  const backend = getBackendForId(ref.prefixedId);
-  if (ref.toolId === 'claude' || !backend?.iterateRawSessionLines) return null;
-  return { kind: 'lines', files: [{ name: `${ref.rawId}.dump.jsonl`, lines: () => backend.iterateRawSessionLines!(ref.prefixedId) }] };
-}
-
-function diskArchiveSource(ref: SessionRef): ArchiveSource | null {
-  if (ref.toolId !== 'claude') return null;
-  const groups = resolveSessionContentGroups(ref.rawId);
-  if (groups.length === 0 || groups.some((g) => g.paths.length !== 1)) return null;
-  return {
-    kind: 'disk',
-    files: groups.map((g) => ({ name: g.name === 'main' ? `${ref.rawId}.jsonl` : g.name, path: g.paths[0] })),
-  };
-}
 
 /**
  * Parse raw JSONL tail text into canonical messages for one tool. The tail is

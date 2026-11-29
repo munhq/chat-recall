@@ -35,7 +35,10 @@ import { Worker } from 'node:worker_threads';
 import { existsSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { cpus } from 'node:os';
-import type { ScanTask, ScanResult, DerivedTask, DerivedResult } from './scan-worker.js';
+import type { ScanTask, ScanResult, DerivedTask, DerivedResult, FindingsTask, FindingsResult, ArchiveTask, ArchiveResult } from './scan-worker.js';
+
+type AnyTask = ScanTask | DerivedTask | FindingsTask | ArchiveTask;
+type AnyResult = ScanResult | DerivedResult | FindingsResult | ArchiveResult;
 
 /**
  * Per-worker heap ceiling. One session's text plus its gzip, with headroom.
@@ -95,7 +98,7 @@ function workerScript(): string | null {
 interface Slot {
   worker: Worker;
   /** Resolver for the task in flight, if any. Either task kind. */
-  pending: ((r: ScanResult | DerivedResult) => void) | null;
+  pending: ((r: AnyResult) => void) | null;
   /** Tasks this worker has answered. It is retired at MAX_TASKS_PER_WORKER. */
   tasks: number;
   /** True once the pool ended this worker on purpose; its exit is not a death. */
@@ -104,7 +107,7 @@ interface Slot {
 
 export class ScanPool {
   private slots: Slot[] = [];
-  private queue: Array<{ task: ScanTask | DerivedTask; resolve: (r: ScanResult | DerivedResult) => void }> = [];
+  private queue: Array<{ task: AnyTask; resolve: (r: AnyResult) => void }> = [];
   private nextId = 1;
   private started = false;
   private disabled = false;
@@ -149,7 +152,7 @@ export class ScanPool {
         });
         const slot: Slot = { worker, pending: null, tasks: 0, retiring: false };
         this.gen += 1;
-        worker.on('message', (r: ScanResult) => {
+        worker.on('message', (r: AnyResult) => {
           const resolve = slot.pending;
           slot.pending = null;
           resolve?.(r);
@@ -166,7 +169,7 @@ export class ScanPool {
           if (this.slots.length === 0) this.disabled = true;
           // Shaped to satisfy both result types: the caller only reads `error`
           // on this path and falls back inline either way.
-          resolve?.({ id: -1, findings: [], redactions: 0, rows: null, error: `scan worker died: ${err}` } as ScanResult & DerivedResult);
+          resolve?.({ id: -1, findings: [], redactions: 0, rows: null, archive: null, error: `scan worker died: ${err}` } as unknown as ScanResult & DerivedResult & FindingsResult & ArchiveResult);
           this.pump();
         };
         worker.on('error', die);
@@ -252,11 +255,29 @@ export class ScanPool {
     return this.dispatch({ ...task, task: 'derived', id: 0 } as DerivedTask) as Promise<DerivedResult | null>;
   }
 
-  private async dispatch(task: ScanTask | DerivedTask): Promise<ScanResult | DerivedResult | null> {
+  /**
+   * The secret scan of a session read in chunks, on a worker.
+   *
+   * The worker reads the session itself. Null means the caller scans inline.
+   */
+  async runFindings(task: Omit<FindingsTask, 'id' | 'task'>): Promise<FindingsResult | null> {
+    return this.dispatch({ ...task, task: 'findings', id: 0 } as FindingsTask) as Promise<FindingsResult | null>;
+  }
+
+  /**
+   * The redacted raw archive of a streamed session, written to a temp file on a worker.
+   *
+   * Null means the caller writes it inline.
+   */
+  async runArchive(task: Omit<ArchiveTask, 'id' | 'task'>): Promise<ArchiveResult | null> {
+    return this.dispatch({ ...task, task: 'archive', id: 0 } as ArchiveTask) as Promise<ArchiveResult | null>;
+  }
+
+  private async dispatch(task: AnyTask): Promise<AnyResult | null> {
     this.start();
     if (this.disabled) return null;
     task.id = this.nextId++;
-    const result = await new Promise<ScanResult | DerivedResult>((resolve) => {
+    const result = await new Promise<AnyResult>((resolve) => {
       this.queue.push({ task, resolve });
       this.pump();
     });
