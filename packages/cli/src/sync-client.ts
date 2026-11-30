@@ -220,7 +220,7 @@ let lastServerPackSpec: { version: string; rules: Array<{ name: string; regex: s
 import { reportWalkProgress, readCollectorHealth, updateCollectorHealth } from '@chat-recall/engine/core/collector-health.js';
 import { withSessionReadCache , withSessionScanScope, resolveSessionContentGroups } from '@chat-recall/engine/core/live-session-scan.js';
 import { scanSessionGroupsChunked, scanLinesChunked, sessionGroupsBytes } from './session-file-scan.js';
-import { writeArchiveFile, uploadArchiveFile, type ArchiveSource, type ArchiveFile } from './raw-archive-parts.js';
+import { writeArchiveFile, uploadArchiveFile, releaseArchive, sweepOrphanArchives, type ArchiveSource, type ArchiveFile } from './raw-archive-parts.js';
 import { yieldToEventLoop } from './yield-loop.js';
 import { SYNC_CHUNK_BYTES, scanTranscriptFindingsChunked, writeStreamedArchive } from './heavy-session-work.js';
 export { SYNC_CHUNK_BYTES, scanTranscriptFindingsChunked };
@@ -1660,6 +1660,8 @@ const refs = listAvailableBackends().flatMap((b) => {
   /** Archives too large for the sync request, uploaded once the walk's
    *  conversations have landed (an archive row is read through its session). */
   const pendingArchives: Array<{ id: string; file: ArchiveFile; tool: string; mtime: number; projectId?: string; projectPath?: string }> = [];
+  // A process that stopped between a write and its upload left the archive on disk. Nothing else removes it.
+  try { const swept = sweepOrphanArchives(); if (swept > 0) console.error(`[sync] removed ${swept} temp archive(s) that a stopped process left`); } catch { /* housekeeping */ }
   const postAppend = async (convs: Array<Record<string, unknown>>): Promise<void> => {
     const headers: Record<string, string> = { 'content-type': 'application/json' };
     if (cred.token) headers.authorization = `Bearer ${cred.token}`;
@@ -2422,7 +2424,7 @@ const refs = listAvailableBackends().flatMap((b) => {
       console.error(`[sync] raw archive for ${a.id} not uploaded (tried again when the session is next quiet): ${err instanceof Error ? err.message : err}`);
       try { forgetFullCoverage(base, a.id); } catch { /* ledger — best-effort */ }
     } finally {
-      rmSync(a.file.path, { force: true });
+      releaseArchive(a.file.path);
     }
   }
 
