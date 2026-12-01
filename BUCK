@@ -73,6 +73,15 @@ CHECKS += vitest_shards(
     srcs = ROOT_FILES + SHARED_DIRS + SERVER_FILES + ENGINE_FILES + CLI_FILES,
 )
 
+# The headless e2e suites against the twins of @munhq/twins (munhq/desk#264): the check `e2e`, which the images need.
+node_action(
+    name = "e2e",
+    srcs = ROOT_FILES + SHARED_DIRS + SERVER_FILES + ENGINE_FILES + CLI_FILES,
+    cmd = "npx vitest run --config vitest.e2e.config.ts --maxWorkers=2 --testTimeout=60000",
+    node_modules_target = ":node_modules",
+    priority = 3,
+)
+
 # node --check of every script of the packages, as the checks `packages/<name>:syntax` ran.
 node_action(
     name = "syntax",

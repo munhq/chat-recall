@@ -1,4 +1,4 @@
-import { defineConfig } from 'vitest/config';
+import { configDefaults, defineConfig } from 'vitest/config';
 import { fileURLToPath } from 'node:url';
 
 // Tests run against engine SOURCE (not built dist) via these aliases, so the
@@ -26,6 +26,8 @@ export default defineConfig({
     // which the first misses — its sources live at packages/server/client/src.
     // Component files stay untested here; this is for the logic underneath them.
     include: ['packages/*/src/**/*.test.ts', 'packages/*/client/src/**/*.test.ts'],
+    // The e2e suites against the twins of @munhq/twins run in their own check, `e2e` (vitest.e2e.config.ts).
+    exclude: [...configDefaults.exclude, '**/*.e2e.test.ts'],
     // Postgres runs connect as a role that RLS applies to; see the file.
     globalSetup: ['./vitest.global-setup.ts'],
     setupFiles: ['./vitest.setup.ts'],

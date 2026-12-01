@@ -70,6 +70,9 @@
         "scripts/image-selfhost.sh",
         "tsconfig.base.json",
         "tsconfig.json"
+      ],
+      "needs": [
+        "e2e"
       ]
     },
     {
@@ -116,6 +119,9 @@
         "tsconfig.base.json",
         "tsconfig.json",
         "web-standards/bin/**"
+      ],
+      "needs": [
+        "e2e"
       ]
     }
   ],
@@ -141,6 +147,27 @@
         ".buckconfig",
         ".desk/config.json"
       ]
+    },
+    {
+      "name": "e2e",
+      "command": "sh .desk/workflows/buck-base/scripts/buck-run.sh build //:e2e",
+      "paths": [
+        "packages/**",
+        "package.json",
+        "package-lock.json",
+        "tsconfig.base.json",
+        "tsconfig.json",
+        "vitest.config.ts",
+        "vitest.setup.ts",
+        "vitest.global-setup.ts",
+        "scripts/**",
+        "BUCK",
+        ".buckconfig",
+        ".desk/config.json"
+      ],
+      "secrets": {
+        "NODE_AUTH_TOKEN": "npmtoken"
+      }
     },
     {
       "name": "selfhost",

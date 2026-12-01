@@ -33,6 +33,7 @@ import express from 'express';
 import { randomBytes, createPrivateKey, sign } from 'node:crypto';
 import { createControlPlane } from '../imports.js';
 import { createLogger } from '@chat-recall/engine/core/logger.js';
+import { stripeOptions } from '../util/stripe-client.js';
 
 const log = createLogger('licence-service');
 const router = express.Router();
@@ -228,7 +229,7 @@ router.get('/for-session', async (req, res) => {
   const cp = await createControlPlane();
   try {
     const { default: Stripe } = await import('stripe');
-    const stripe = new Stripe(process.env.STRIPE_SECRET_KEY);
+    const stripe = new Stripe(process.env.STRIPE_SECRET_KEY, stripeOptions());
     const session = await stripe.checkout.sessions.retrieve(sessionId);
     const subId = typeof session.subscription === 'string'
       ? session.subscription
@@ -284,7 +285,7 @@ router.post('/resend', express.json({ limit: '2kb' }), async (req, res) => {
   const cp = await createControlPlane();
   try {
     const { default: Stripe } = await import('stripe');
-    const stripe = new Stripe(process.env.STRIPE_SECRET_KEY);
+    const stripe = new Stripe(process.env.STRIPE_SECRET_KEY, stripeOptions());
     const session = await stripe.checkout.sessions.retrieve(sessionId);
     const subId = typeof session.subscription === 'string'
       ? session.subscription
@@ -321,7 +322,7 @@ async function subscriptionIsPaid(subscriptionId: string): Promise<boolean> {
   if (!process.env.STRIPE_SECRET_KEY) return true;
   try {
     const { default: Stripe } = await import('stripe');
-    const stripe = new Stripe(process.env.STRIPE_SECRET_KEY);
+    const stripe = new Stripe(process.env.STRIPE_SECRET_KEY, stripeOptions());
     const sub = await stripe.subscriptions.retrieve(subscriptionId);
     return sub.status === 'active' || sub.status === 'trialing' || sub.status === 'past_due';
   } catch (e) {

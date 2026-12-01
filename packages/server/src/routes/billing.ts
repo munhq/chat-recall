@@ -51,6 +51,7 @@ import { planCatalogue, resolveLine, isPlanError, trialDays, resolvePlanKey } fr
 import type { PlanLimits } from '../util/entitlements.js';
 import { growth } from '../util/growth.js';
 import { publicOrigin, UnsafeOriginError } from './install.js';
+import { stripeOptions } from '../util/stripe-client.js';
 
 const router = express.Router();
 
@@ -92,7 +93,7 @@ async function getStripe(): Promise<Stripe | null> {
   if (!billingEnabled()) return null;
   if (_stripeLoaded) return _stripe;
   const { default: StripeCtor } = await import('stripe');
-  _stripe = new StripeCtor(process.env.STRIPE_SECRET_KEY as string);
+  _stripe = new StripeCtor(process.env.STRIPE_SECRET_KEY as string, stripeOptions());
   _stripeLoaded = true;
   return _stripe;
 }
