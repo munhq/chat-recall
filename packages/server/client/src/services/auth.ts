@@ -465,7 +465,23 @@ export async function verifyEmailWithOtp(email: string, otp: string): Promise<Au
 /** Approve or deny a CLI device-login request (?user_code=… on /device).
  *  GET /device first: it binds the pending code to THIS session, which the
  *  approve/deny endpoints require. Both calls carry the session cookie. */
-export async function deviceDecision(userCode: string, approve: boolean): Promise<AuthResult> {
+/**
+ * The ids that join a CLI login to its setup steps and to this browser: the
+ * install id the CLI put in the link (`install=`), and the visitor id the site's
+ * tracker keeps in this origin's storage (`_cq`). Each is sent only when it has
+ * the expected shape; a browser that keeps no visitor id sends none.
+ */
+export function deviceFunnelHeaders(search: string, storage: Pick<Storage, 'getItem'> | null): Record<string, string> {
+  const h: Record<string, string> = {};
+  const install = new URLSearchParams(search).get('install') ?? '';
+  if (/^[A-Za-z0-9_-]{16,64}$/.test(install)) h['x-install-id'] = install;
+  let visitor = '';
+  try { visitor = storage?.getItem('_cq') ?? ''; } catch { visitor = ''; }
+  if (/^[A-Za-z0-9_-]{8,64}$/.test(visitor)) h['x-visitor-id'] = visitor;
+  return h;
+}
+
+export async function deviceDecision(userCode: string, approve: boolean, funnelHeaders: Record<string, string> = {}): Promise<AuthResult> {
   const init: RequestInit = {
     credentials: 'include',
     headers: { 'content-type': 'application/json' },
@@ -474,6 +490,7 @@ export async function deviceDecision(userCode: string, approve: boolean): Promis
   if (!verify.ok) return { ok: false, error: await authError(verify, 'device code lookup failed') };
   const res = await fetch(authUrl(approve ? '/device/approve' : '/device/deny'), {
     ...init,
+    headers: { 'content-type': 'application/json', ...funnelHeaders },
     method: 'POST',
     body: JSON.stringify({ userCode }),
   });

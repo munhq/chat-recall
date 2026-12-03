@@ -22,7 +22,7 @@
     "@munhq/data-kit": "^0.2.0",
     "@munhq/mailkit": "^0.2.0",
     "@munhq/mcp-kit": "^0.23.3",
-    "@munhq/product-kit": "^0.4.6",
+    "@munhq/product-kit": "^0.4.8",
     "@opentelemetry/exporter-trace-otlp-proto": "^0.222.0",
     "@opentelemetry/instrumentation-express": "^0.70.0",
     "@opentelemetry/instrumentation-http": "^0.222.0",

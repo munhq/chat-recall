@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { useDocumentScroll } from '../hooks/useDocumentScroll';
-import { deviceDecision } from '../services/auth';
+import { deviceDecision, deviceFunnelHeaders } from '../services/auth';
 
 /**
  * Device-login approval (/device?user_code=…) — RFC 8628's human step.
@@ -38,7 +38,9 @@ export default function DeviceApprovePage() {
 
   const decide = async (approve: boolean) => {
     setState('busy');
-    const r = await deviceDecision(userCode, approve);
+    let storage: Storage | null = null;
+    try { storage = window.localStorage; } catch { storage = null; }
+    const r = await deviceDecision(userCode, approve, deviceFunnelHeaders(window.location.search, storage));
     if (r.ok) setState(approve ? 'approved' : 'denied');
     else { setState('error'); setError(r.error); }
   };

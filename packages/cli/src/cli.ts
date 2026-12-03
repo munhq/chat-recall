@@ -385,6 +385,7 @@ program
       });
       rep.start();
 
+      let localSessions: import('./funnel-telemetry.js').LocalSessions | null = null;
       // Step 1: Detect available AI CLIs (so the user can see which tools'
       // sessions this machine will ship). No summary generation happens in the
       // thin collector — that's the server's job.
@@ -425,8 +426,20 @@ program
         // reading this terminal.
         try {
           const { listAvailableBackends } = await import('@chat-recall/engine/core/tool-backend.js');
-          const transcripts = listAvailableBackends()
-            .reduce((n, b) => n + (b.listSessions?.({ limit: 1 })?.length ?? 0), 0);
+          const { countLocalSessions } = await import('./funnel-telemetry.js');
+          const backends = listAvailableBackends();
+          localSessions = countLocalSessions(backends.map((b) => ({ id: b.id, listSessions: () => b.listSessions?.() ?? [] })));
+          const transcripts = localSessions.total;
+          // WHAT IS HERE, BEFORE ANY SIGN-IN. The person sees what chat-recall
+          // will make searchable before they are asked for anything, and the
+          // line says that nothing has left the machine yet.
+          if (transcripts > 0) {
+            const names: Record<string, string> = Object.fromEntries(backends.map((b) => [b.id, b.displayName ?? b.id]));
+            const parts = Object.entries(localSessions.byTool).sort((a, b) => b[1] - a[1]).map(([t, n]) => `${names[t] ?? t} ${n}`);
+            const since = localSessions.oldest ? `, from ${new Date(localSessions.oldest).toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric' })}` : '';
+            rep.note(`${chalk.green('✓')} Found ${chalk.bold(`${transcripts} sessions`)} on this machine${since}: ${parts.join(', ')}`);
+            rep.note(chalk.dim('  Passwords and keys are removed before upload. Nothing was sent yet.'));
+          }
           if (transcripts === 0) {
             rep.warn(chalk.yellow(
               `Found ${foundTools.join(', ')} but no conversations yet — chat-recall indexes the transcripts your AI tools write as you work. Use one for a while, then run ${chalk.bold('chat-recall sync')}.`,
@@ -444,6 +457,15 @@ program
       // user has to be told, so it goes through warn().
       const serverBad = (text: string) => rep.warn(`${chalk.yellow('Not connected')} — ${text}`);
       let target = firstTarget();
+      {
+        // The setup steps, before the sign-in: counts only (funnel-telemetry.ts).
+        const { sendFunnelStep } = await import('./funnel-telemetry.js');
+        const funnelServer = options.server ?? target?.base ?? DEFAULT_SERVER;
+        sendFunnelStep(funnelServer, 'cli_init_started', { os: process.platform, version: pkgVersion });
+        if (localSessions) {
+          sendFunnelStep(funnelServer, 'cli_sources_found', { sessions: localSessions.total, tools: localSessions.byTool });
+        }
+      }
       /** Set when step 2 PROVES the saved server is not chat-recall any more, so
        *  step 5 does not spend a walk uploading into a 404 and then bury the
        *  cause under a transport error. */

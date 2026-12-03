@@ -6,6 +6,16 @@ import { optionalKit, type Host } from '@chat-recall/engine/core/optional-kit.js
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import { describeWhere, keepDeviceToken, registerRelay, relayCommand, signIn, tokenName } from './kit-store.js';
 
+// The sign-in reads the install id of funnel-telemetry.ts. Off by default here,
+// so no case writes an id into the data folder of the machine that runs it.
+const savedTelemetry = process.env.CHAT_RECALL_TELEMETRY;
+beforeEach(() => { process.env.CHAT_RECALL_TELEMETRY = '0'; });
+afterEach(() => {
+  if (savedTelemetry === undefined) delete process.env.CHAT_RECALL_TELEMETRY;
+  else process.env.CHAT_RECALL_TELEMETRY = savedTelemetry;
+});
+
+
 const DEFAULT = 'https://recall.example.com';
 
 /** The kit is private: a machine without it (the public CI) skips the tests of the kit's own behaviour. */
@@ -100,6 +110,33 @@ describe.runIf(HAS_KIT)('signIn, with the kit', () => {
     expect(prompts).toEqual([{ url: `${DEFAULT}/device?user_code=ABCD-EFGH`, userCode: 'ABCD-EFGH', verificationUri: `${DEFAULT}/device` }]);
     expect(seen[0]).toBe(`${DEFAULT}/api/auth/device/code`);
     expect(seen[1]).toBe(`${DEFAULT}/api/auth/device/token`);
+  });
+
+  test('with telemetry on, the link and the code request carry the install id', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'cr-install-'));
+    const savedDir = process.env.CHAT_RECALL_DATA_DIR;
+    process.env.CHAT_RECALL_DATA_DIR = dir;
+    process.env.CHAT_RECALL_TELEMETRY = '1';
+    try {
+      const headers: Array<string | null> = [];
+      const answers = [
+        { status: 200, body: { device_code: 'dc', user_code: 'ABCD-EFGH', verification_uri: `${DEFAULT}/device`, verification_uri_complete: `${DEFAULT}/device?user_code=ABCD-EFGH`, expires_in: 600, interval: 1 } },
+        { status: 200, body: { access_token: 'session_token' } },
+      ];
+      const f = (async (_input: string, init?: RequestInit) => {
+        headers.push(new Headers(init?.headers).get('x-install-id'));
+        const a = answers.shift()!;
+        return new Response(JSON.stringify(a.body), { status: a.status });
+      }) as unknown as typeof fetch;
+      const prompts: Array<{ url: string }> = [];
+      await signIn(DEFAULT, (p) => prompts.push(p), { fetch: f, sleep: async () => undefined });
+      const id = readFileSync(join(dir, 'install-id'), 'utf8').trim();
+      expect(new URL(prompts[0]!.url).searchParams.get('install')).toBe(id);
+      expect(headers[0]).toBe(id);
+    } finally {
+      if (savedDir === undefined) delete process.env.CHAT_RECALL_DATA_DIR; else process.env.CHAT_RECALL_DATA_DIR = savedDir;
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   test('a server with no device login is named in the error', async () => {

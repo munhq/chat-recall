@@ -220,6 +220,10 @@ const MANIFEST: Record<string, { gates: string[]; reason: string }> = {
     gates: ['<inline>'],
     reason: 'Static files under /.well-known, and ONLY under it. serve-static defaults dotfiles to \'ignore\', so the general express.static mount 404s every dot-prefixed path — correct for a stray .env in dist/, wrong for /.well-known, which is where the spec tells third parties to look for verification tokens. Mounting the directory strips the prefix before serve-static sees it, so the dotfile default still protects the rest of dist/. Registered AFTER the two OAuth discovery routes so those per-request documents win over any same-named file on disk. DELIBERATELY UNGATED: the readers are unauthenticated crawlers and platform verifiers by definition, and the only thing served is a token whose entire purpose is to be publicly fetchable (currently the OpenAI ChatGPT app challenge, written by the marketing build). no-store, because a verification token cached at the edge outlives the one being checked for.',
   },
+  'use /api/telemetry/funnel': {
+    gates: ["rl('sensitive')", 'telemetryFunnelRouter'],
+    reason: 'The setup steps of `init` before any login: public by necessity (no account exists yet), counts only, validated by the kit catalog, and rate-limited per IP as sensitive because it is anonymous.',
+  },
   'use /api/contact': {
     gates: ["rl('sensitive')", 'contactRouter'],
     reason: 'Enterprise enquiries: public and pre-auth (the sender has no account yet); rate-limited as sensitive because it is anonymous and sends mail.',

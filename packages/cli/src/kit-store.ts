@@ -12,6 +12,7 @@
  * The kit is private and the published package holds none of its code: `optionalKit()` loads it at run time when the
  * machine has it installed.
  */
+import { installId, INSTALL_ID_HEADER } from './funnel-telemetry.js';
 import { join } from 'node:path';
 import { getDataDir } from '@chat-recall/engine/core/data-dir.js';
 import { resolveOnPath } from '@chat-recall/engine/core/which.js';
@@ -121,16 +122,35 @@ export async function signIn(
   onPrompt: (p: DeviceLoginPrompt) => void,
   o: { fetch?: typeof fetch; sleep?: (ms: number) => Promise<void>; env?: NodeJS.ProcessEnv } = {},
 ): Promise<string> {
+  // The install id joins this login to the setup steps sent before it and to the
+  // browser that approves it (funnel-telemetry.ts). The device page reads it
+  // from the link; the server reads it from the header. Absent when the person
+  // turned telemetry off.
+  const install = installId(o.env ?? process.env);
+  const headers: Record<string, string> = install ? { [INSTALL_ID_HEADER]: install } : {};
+  const prompt = (p: DeviceLoginPrompt): void => {
+    if (!install) return onPrompt(p);
+    try {
+      const u = new URL(p.url);
+      u.searchParams.set('install', install);
+      onPrompt({ ...p, url: u.toString() });
+    } catch { onPrompt(p); }
+  };
   const kit = optionalKit(o.env ?? process.env);
-  if (!kit) return (await betterAuthDeviceLogin(server, onPrompt)).accessToken;
+  if (!kit) return (await betterAuthDeviceLogin(server, prompt, headers)).accessToken;
   const f = o.fetch ?? fetch;
   const watching: typeof fetch = async (input, init) => {
+    if (install && String(input).endsWith('/api/auth/device/code')) {
+      const h = new Headers(init?.headers);
+      h.set(INSTALL_ID_HEADER, install);
+      init = { ...init, headers: h };
+    }
     const res = await f(input, init);
     if (String(input).endsWith('/api/auth/device/code') && res.ok) {
       try {
         const j = await res.clone().json() as { user_code?: string; verification_uri?: string; verification_uri_complete?: string };
         if (j.user_code && j.verification_uri) {
-          onPrompt({ url: j.verification_uri_complete ?? j.verification_uri, userCode: j.user_code, verificationUri: j.verification_uri });
+          prompt({ url: j.verification_uri_complete ?? j.verification_uri, userCode: j.user_code, verificationUri: j.verification_uri });
         }
       } catch { /* the kit reports a response that is not a device code */ }
     }

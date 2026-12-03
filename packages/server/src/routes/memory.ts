@@ -17,6 +17,7 @@ import { createLogger } from '@chat-recall/engine/core/logger.js';
 import { TenantTtlCache } from '../util/tenant-cache.js';
 import { tenantLimits, searchWindow, windowMeta } from '../util/billing.js';
 import { countLockedOlder } from './search.js';
+import { growth } from '../util/growth.js';
 
 const log = createLogger('memory');
 
@@ -124,6 +125,11 @@ router.post('/search', async (req, res) => {
         : Promise.resolve(undefined),
     ]);
 
+    // A search that found something is the first useful recall of the funnel
+    // (brief section 5). One row per tenant per day; the cockpit counts people.
+    if (results.length > 0 && req.tenant) {
+      growth('funnel', { tenant: req.tenant, extra: { step: 'first_recall' }, oncePerDay: true });
+    }
     res.json({
       query,
       results,

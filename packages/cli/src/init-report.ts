@@ -26,6 +26,8 @@ export interface InitReporter {
   start: () => void;
   /** Something the user must act on. ALWAYS printed, on its own line. */
   warn: (text: string) => void;
+  /** A result the user reads before a decision, such as what was found before the sign-in. Printed on its own line. */
+  note: (text: string) => void;
   /** Clear the status line and print the closing line. */
   done: (text: string) => void;
 }
@@ -55,6 +57,10 @@ export function createInitReporter(opts: ReporterOpts): InitReporter {
     },
     warn(text) {
       // Clear first, or the warning lands on top of the status line.
+      clear();
+      opts.line(text);
+    },
+    note(text) {
       clear();
       opts.line(text);
     },

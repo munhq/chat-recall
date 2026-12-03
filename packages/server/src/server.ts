@@ -44,6 +44,7 @@ import { licenceFeatures, ssoAllowed } from './util/entitlements.js';
 import projectsRouter from './routes/projects.js';
 import ledgersRouter from './routes/ledgers.js';
 import contactRouter from './routes/contact.js';
+import telemetryFunnelRouter from './routes/telemetry-funnel.js';
 import kgRouter from './routes/kg.js';
 import decisionsRouter from './routes/decisions.js';
 import kvRouter from './routes/kv.js';
@@ -469,6 +470,8 @@ if (authProviderName() === 'better-auth') {
 // /api/licence: the sender has no account here yet. Rate limited as 'sensitive'
 // because it is anonymous and it sends mail.
 app.use('/api/contact', rl('sensitive'), contactRouter);
+// The setup steps of `init`, before any login: public, rate limited, counts only.
+app.use('/api/telemetry/funnel', rl('sensitive'), telemetryFunnelRouter);
 app.use('/api/licence', licenceRouter);
 app.get('/api/capabilities', (_req, res) => res.json({ ...capabilities(), cli: cliRelease(), authProvider: authProviderName(), oidcIssuer: process.env.OIDC_ISSUER || null, socialProviders: socialProviderNames(), limits: advertisedLimits() }));
 

@@ -3,6 +3,7 @@
  */
 
 import express from 'express';
+import { growth } from '../util/growth.js';
 import { SearchService } from '../services/search.js';
 import { sanitizeQuery } from '@chat-recall/engine/core/query-sanitizer.js';
 import { createLogger } from '@chat-recall/engine/core/logger.js';
@@ -117,6 +118,10 @@ router.post('/', async (req, res) => {
     ]);
     const memoryCount = memoryResults?.length ?? 0;
 
+    // The first useful recall of the funnel (brief section 5); see routes/memory.ts.
+    if ((results.length > 0 || memoryCount > 0) && req.tenant) {
+      growth('funnel', { tenant: req.tenant, extra: { step: 'first_recall' }, oncePerDay: true });
+    }
     res.json({
       // Echo what actually ran, not what was typed, so the caller can see when
       // sanitisation changed the query.

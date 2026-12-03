@@ -181,11 +181,12 @@ export const BETTER_AUTH_CLI_CLIENT_ID = 'chat-recall-cli';
 export async function betterAuthDeviceLogin(
   serverUrl: string,
   onPrompt: (p: { url: string; userCode: string; verificationUri: string }) => void,
+  extraHeaders: Record<string, string> = {},
 ): Promise<DeviceTokens> {
   const base = serverUrl.replace(/\/+$/, '');
   const startRes = await fetch(`${base}/api/auth/device/code`, {
     method: 'POST',
-    headers: { 'content-type': 'application/json' },
+    headers: { 'content-type': 'application/json', ...extraHeaders },
     body: JSON.stringify({ client_id: BETTER_AUTH_CLI_CLIENT_ID }),
   });
   if (!startRes.ok) {

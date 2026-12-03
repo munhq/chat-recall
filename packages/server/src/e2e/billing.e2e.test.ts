@@ -6,6 +6,7 @@
  * test drives the product the way a user and Stripe do: make a team, start a checkout, pay, and read the account.
  * The only change in the product is its base URL, STRIPE_API_BASE (util/stripe-client.ts).
  */
+import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, test } from 'vitest';
 import express from 'express';
 import type { AddressInfo } from 'node:net';
@@ -18,7 +19,10 @@ let server: Server;
 let base = '';
 let stripe: Stripe;
 
-const USER = 'e2e-billing-owner';
+// One owner per run. The control plane of a runner keeps the teams of earlier
+// runs, and a second team of the same owner makes /api/billing answer 400
+// "multiple teams — pass the x-team header", which failed all five cases.
+const USER = `e2e-billing-owner-${randomUUID().slice(0, 8)}`;
 
 async function api(method: string, path: string, body?: unknown, user = USER): Promise<{ status: number; json: any }> {
   const res = await fetch(`${base}${path}`, {
