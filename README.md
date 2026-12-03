@@ -271,9 +271,11 @@ tell me when both are done".
 
 - `recall_session_spawn` starts a child as a Claude Code background session,
   linked to its parent. `claude attach <id>` opens it.
-- `recall_message_send` sends to a session by id or name, or to `parent`,
-  `children` or `group`. The message wakes the recipient within about a second,
-  also when it waits for input.
+- `recall_message_send` sends to a session by id, name or folder, or to
+  `parent`, `children` or `group`, also in another AI tool. Claude Code wakes an
+  idle recipient within about a second, and OpenCode and pi within a few
+  seconds. Codex and Antigravity read the message at the next prompt, and Cursor
+  when the agent stops.
 - `recall_session_status` lists the sessions: what each works on, its board
   cards, and whether it is working, idle, waiting for a permission prompt, or
   ended.
@@ -283,6 +285,9 @@ tell me when both are done".
 A message from another session is not a message from you. A child acts on its
 parent's messages because its parent started it with that instruction. Any
 other session treats a message as information and checks with you first.
+
+The guide is [docs/SESSIONS.md](docs/SESSIONS.md); the overview is
+[chatrecall.dev/sessions](https://chatrecall.dev/sessions/).
 
 ## The decision guard
 
