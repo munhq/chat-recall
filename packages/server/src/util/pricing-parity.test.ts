@@ -26,7 +26,8 @@ describe('entitlement resolver — the floor and the self-host grant', () => {
   test('the cloud floor stays fail-closed', () => {
     // Guards the regression that widening self-host could have caused: handing
     // the paid tier to every cloud tenant whose plan failed to record.
-    expect([...FREE_FEATURES].sort()).toEqual(['memory', 'scan']);
+    // The floor syncs, metered by dormantLimits (2026-12-03); nothing paid is in it.
+    expect([...FREE_FEATURES].sort()).toEqual(['memory', 'scan', 'sync']);
     expect([...planFeatures(null)].sort()).toEqual([...FREE_FEATURES].sort());
     expect([...planFeatures('nonsense-plan')].sort()).toEqual([...FREE_FEATURES].sort());
   });

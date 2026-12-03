@@ -54,7 +54,7 @@ const LICENSABLE: readonly LicenseFeature[] =
   ['sync', 'alerts', 'findings', 'insights', 'tasks', 'team', 'toolkit', 'sso', 'audit'];
 
 /** Free everywhere, in every edition, licensed or not. */
-export const FREE_FEATURES: readonly Feature[] = ['memory', 'scan'];
+export const FREE_FEATURES: readonly Feature[] = ['memory', 'scan', 'sync'];
 
 /**
  * PLAN → features, for the hosted service. The single place packaging lives:
@@ -75,25 +75,17 @@ const PLAN_FEATURES: Array<{ prefix: string; features: readonly Feature[]; purch
   // purchasable:false — a trial is granted, never bought, so featureRequired()
   // must not offer it as the tier to upgrade to.
   { prefix: 'trial',      features: ['memory', 'scan', 'sync', 'alerts', 'findings', 'insights', 'tasks', 'toolkit'], purchasable: false },
-  // DORMANT — what a lapsed no-card trial resolves to (see effectivePlan in
-  // util/billing.ts). Never bought, never granted by a webhook: it is the floor a
-  // cloud tenant lands on when their entitlement stops being live.
+  // FREE — what an account resolves to when no trial or subscription is live
+  // (see effectivePlan in util/billing.ts). Never bought, never granted by a
+  // webhook.
   //
-  // It grants NOTHING. Two earlier shapes were tried and both were worse:
-  // sync metered with search windowed to seven days (2026-08-21), then the whole
-  // corpus readable with ingest stopped (2026-08-22). The second kept a memory
-  // product answering from a memory that stopped growing. The banner said so on
-  // every tool result, and an agent that ignores a banner answers confidently
-  // from a frozen corpus — which reads as a broken product at the exact moment
-  // someone decides whether to pay.
-  //
-  // So a lapsed account gets a refusal that names the state, not a degraded
-  // answer. Nothing is lost by it: the transcripts live on the user's disk, and
-  // `chat-recall sync --full` re-ships everything the day they subscribe.
-  // EXPORT AND DELETE ARE NOT GATED — see the /api/data mount in server.ts.
-  // Refusing to hand back data someone uploaded is a different category of
-  // problem from withholding a feature.
-  { prefix: 'free',       features: [], purchasable: false },
+  // It keeps the product working, metered (owner decision of 2026-12-03,
+  // chat-recall#38): search, notes and the scan, and sync on two machines with
+  // the last 30 days searchable (dormantLimits). The corpus keeps growing, so an
+  // answer is never from a memory that stopped; a result list that ends at the
+  // window says how many older results exist and which plan shows them.
+  // Export and delete are not gated — see the /api/data mount in server.ts.
+  { prefix: 'free',       features: ['memory', 'scan', 'sync'], purchasable: false },
   // The SELF-HOST licence. Same grant as Solo, bought as a subscription, delivered
   // as a licence key rather than as access to our servers. Listed last so the
   // cheapest-tier scan in featureRequired() still names 'solo' for a cloud user —
@@ -318,6 +310,8 @@ export interface PlanLimits {
   embeddings: boolean;
   /** Multiplier on the per-tenant rate-limit budgets (middleware/rate-limit). */
   rateMultiplier: number;
+  /** Machines that may hold a sync token at once. null = unlimited. */
+  maxMachines: number | null;
 }
 
 const MB = 1024 * 1024;
@@ -333,26 +327,40 @@ export const FULL_LIMITS: PlanLimits = Object.freeze({
   summaries: true,
   embeddings: true,
   rateMultiplier: 1,
+  maxMachines: null,
 });
 
 /**
- * The DORMANT tenant's limits: a lapsed trial, or any plan we cannot resolve.
+ * The FREE plan: a lapsed trial, an account that never paid, or any plan we
+ * cannot resolve.
  *
- * No window and no meters, because neither applies once 'sync' is withheld — the
- * corpus is frozen, so there is nothing left to ration. What stays withheld is
- * the pair that actually costs money per tenant: summaries and embeddings. The
- * rate multiplier stays low, since a dormant tenant reads a corpus that cannot
- * grow.
+ * Metered, not withheld (owner decision of 2026-12-03, chat-recall#38): one
+ * person on two machines keeps syncing and searches the last 30 days; older
+ * results stay stored and are counted as `locked_older`. The two costs that are
+ * paid per tenant upstream, summaries and embeddings, stay off. Each number is
+ * read from env, so a change is a config edit.
  */
 export function dormantLimits(): PlanLimits {
   return {
-    searchWindowDays: null,
-    syncBytesPerMonth: null,
-    syncStorageBytes: null,
+    searchWindowDays: envNum('FREE_SEARCH_DAYS', 30),
+    syncBytesPerMonth: envNum('FREE_SYNC_MB_MONTH', 1024) * MB,
+    syncStorageBytes: envNum('FREE_STORAGE_MB', 1024) * MB,
     summaries: false,
     embeddings: false,
     rateMultiplier: 0.2,
+    maxMachines: envNum('FREE_MACHINES', 2),
   };
+}
+
+/**
+ * A paid plan: everything on, and a fair-use cap on what is stored, per seat
+ * (PAID_STORAGE_MB_PER_SEAT, 20 GB). A heavy machine writes about 500 MB of
+ * transcript a month, so the cap stops a scripted upload, never a real user.
+ * Sync pauses at the cap; what is stored stays searchable.
+ */
+export function paidLimits(seats: number | null | undefined): PlanLimits {
+  const n = Math.max(1, Math.floor(Number(seats) || 1));
+  return { ...FULL_LIMITS, syncStorageBytes: envNum('PAID_STORAGE_MB_PER_SEAT', 20480) * MB * n };
 }
 
 /** Kept for callers that predate the rename. Dormant IS the free tier now. */
@@ -376,6 +384,7 @@ export function trialLimits(): PlanLimits {
     summaries: true,
     embeddings: true,
     rateMultiplier: 1,
+    maxMachines: null,
   };
 }
 
@@ -395,7 +404,9 @@ export function limitsFor(plan: string | null | undefined): PlanLimits {
   // that needs a ceiling.
   if (p.startsWith('trial')) return trialLimits();
   // Any OTHER known plan is unmetered; unknown plans fail closed to dormant.
-  return PLAN_FEATURES.some((e) => p.startsWith(e.prefix)) ? FULL_LIMITS : dormantLimits();
+  // Enterprise is by contract and self-host runs on the operator's hardware: no cap.
+  if (p.startsWith('enterprise') || p.startsWith('selfhost')) return FULL_LIMITS;
+  return PLAN_FEATURES.some((e) => p.startsWith(e.prefix)) ? paidLimits(null) : dormantLimits();
 }
 
 /**

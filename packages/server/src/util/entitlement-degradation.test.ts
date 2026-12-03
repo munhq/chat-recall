@@ -63,41 +63,24 @@ async function seed(tenant: string, patch: Record<string, unknown>) {
   try { await cp.setEntitlement(tenant, patch as any); } finally { await cp.close(); }
 }
 
-describe('requireEntitlement hard stop', () => {
-  test('a LAPSED tenant is REFUSED on a read', async () => {
-    // This asserted 200 until 2026-08-25. The read is the whole point: a lapsed
-    // account that still answers searches is the failure, not the courtesy.
+describe('requireEntitlement and the Free plan', () => {
+  // From 2026-12-03 (chat-recall#38) a lapsed account is on the Free plan: the
+  // gate admits it, requireFeature refuses what Free does not include, and
+  // tenantLimits windows search to 30 days and meters sync.
+  test('a LAPSED tenant is served on a read, as Free', async () => {
     await seed('lapsed-read', { status: 'trialing', currentPeriodEnd: Date.now() - 1000 });
-    const res = await request(appFor('lapsed-read')).get('/thing');
-    expect(res.status).toBe(402);
-    expect(res.body.kind).toBe('no_plan');
+    expect((await request(appFor('lapsed-read')).get('/thing')).status).toBe(200);
   });
 
-  test('the refusal names the state, not a feature', async () => {
-    // featureRequired('memory') would say "this feature requires the solo plan",
-    // which invites the reader to think the rest still works. A dormant account
-    // does not lack one capability; it lacks a plan.
-    await seed('lapsed-msg', { status: 'trialing', currentPeriodEnd: Date.now() - 1000 });
-    const res = await request(appFor('lapsed-msg')).get('/thing');
-    expect(res.body.error).toMatch(/no active plan/i);
-    // It must still say nothing was lost, or a 402 on your own history reads as
-    // deletion — and point at the two things that survive.
-    expect(String(res.body.detail)).toMatch(/export/i);
-    expect(String(res.body.detail)).toMatch(/sync --full/);
-    expect(res.body.upgradeUrl).toBeTruthy();
-  });
-
-  test('a LAPSED tenant is refused on a write too', async () => {
+  test('a LAPSED tenant is served on a write too, as Free', async () => {
     await seed('lapsed-write', { status: 'trialing', currentPeriodEnd: Date.now() - 1000 });
-    const res = await request(appFor('lapsed-write')).post('/thing');
-    expect(res.status).toBe(402);
-    expect(res.body.kind).toBe('no_plan');
+    expect((await request(appFor('lapsed-write')).post('/thing')).status).toBe(200);
   });
 
-  test('a CANCELLED subscriber lands on the same hard stop', async () => {
+  test('a CANCELLED subscriber lands on Free', async () => {
     await seed('churned', { status: 'canceled' });
-    expect((await request(appFor('churned')).get('/thing')).status).toBe(402);
-    expect((await request(appFor('churned')).post('/thing')).status).toBe(402);
+    expect((await request(appFor('churned')).get('/thing')).status).toBe(200);
+    expect((await request(appFor('churned')).post('/thing')).status).toBe(200);
   });
 
   test('CORS preflight is never the thing that fails', async () => {

@@ -42,8 +42,8 @@ describe('the free base is never withholdable', () => {
     }
   });
 
-  test('FREE_FEATURES is exactly memory + scan', () => {
-    expect([...FREE_FEATURES].sort()).toEqual(['memory', 'scan']);
+  test('FREE_FEATURES is exactly memory, scan and metered sync', () => {
+    expect([...FREE_FEATURES].sort()).toEqual(['memory', 'scan', 'sync']);
   });
 });
 
@@ -53,7 +53,7 @@ describe('cloud: plan → features', () => {
   test('a NULL plan grants nothing beyond free — fail closed', () => {
     // This is the realistic input: every entitlement held plan=NULL while the
     // webhook was dropping it. It must not grant paid features.
-    expect([...planFeatures(null)].sort()).toEqual(['memory', 'scan']);
+    expect([...planFeatures(null)].sort()).toEqual(['memory', 'scan', 'sync']);
   });
 
   test("the TRIAL grants the Solo set — it must demonstrate the product", () => {
@@ -79,7 +79,7 @@ describe('cloud: plan → features', () => {
   });
 
   test('an UNKNOWN plan grants nothing beyond free', () => {
-    expect([...planFeatures('mystery-tier')].sort()).toEqual(['memory', 'scan']);
+    expect([...planFeatures('mystery-tier')].sort()).toEqual(['memory', 'scan', 'sync']);
   });
 
   test('Solo gets the single-player set, but never collaboration', () => {
@@ -164,7 +164,8 @@ describe('self-host: licence → features', () => {
     // would hand the product away to every NULL-plan row.
     cloud();
     expect([...planFeatures(null)].sort()).toEqual([...FREE_FEATURES].sort());
-    expect(planFeatures(null).has('sync')).toBe(false);
+    // Sync is in the floor since 2026-12-03, metered by dormantLimits; nothing paid is.
+    expect(planFeatures(null).has('insights')).toBe(false);
   });
 });
 
@@ -273,7 +274,8 @@ describe('a plan recorded as a raw Stripe price id', () => {
   test('an unknown price id still fails closed', () => {
     // Fail-closed is the FEATURE, not a byte meter: dormancy carries no meters
     // since 2026-08-22, so withholding 'sync' is what stops unpaid ingest.
-    expect(planFeatures('price_not_ours').has('sync')).toBe(false);
+    // The brake is the Free meters (2026-12-03): sync works, windowed and capped.
+    expect(planFeatures('price_not_ours').has('insights')).toBe(false);
     expect(limitsFor('price_not_ours')).toEqual(dormantLimits());
   });
 });

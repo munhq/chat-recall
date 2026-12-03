@@ -28,8 +28,8 @@ import { isOperatorRequest, requireUser } from '../middleware/auth.js';
 import { loadMemberships, createTeamFor } from '../util/memberships.js';
 import { firstTouchFromCookieHeader, countryFromHeaders } from '@chat-recall/engine/core/attribution.js';
 import { sensitiveLimiter } from '../middleware/rate-limit.js';
-import { featureRequired, allows } from '../util/entitlements.js';
-import { tenantPlan } from '../util/billing.js';
+import { featureRequired } from '../util/entitlements.js';
+import { tenantLimits } from '../util/billing.js';
 
 const router = express.Router();
 
@@ -111,15 +111,17 @@ router.post('/teams/:slug/tokens', sensitiveLimiter, async (req, res) => {
     //
     // Re-minting an existing device id is a rotation, not a new machine. Revoked
     // tokens do not count, so retiring a machine frees its slot.
-    const FREE_DEVICES = 2;
-    if (!allows(await tenantPlan(req.params.slug), 'sync')) {
+    // The ceiling is a plan limit (tenantLimits().maxMachines): two on Free,
+    // none on a trial or a paid plan, and none when billing is off (self-host).
+    const FREE_DEVICES = (await tenantLimits(req.params.slug)).maxMachines;
+    if (FREE_DEVICES !== null) {
       const existing = (await cp.listAgentTokens(req.params.slug))
         .filter((t) => !t.revoked)
         .map((t) => t.deviceId);
       if (!existing.includes(deviceId) && existing.length >= FREE_DEVICES) {
         return res.status(402).json({
           ...featureRequired('sync'),
-          error: `syncing more than ${FREE_DEVICES} machines needs a paid plan or a licence`,
+          error: `Free syncs ${FREE_DEVICES} machines. Solo has no machine limit.`,
           devices: existing.length,
           limit: FREE_DEVICES,
           hint: `${FREE_DEVICES} machines are free. Revoke a device token to move machines, or upgrade to sync more.`,

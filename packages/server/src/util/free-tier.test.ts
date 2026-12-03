@@ -55,7 +55,7 @@ vi.mock('../imports.js', async (importOriginal) => ({
 }));
 
 import {
-  planFeatures, limitsFor, dormantLimits, trialLimits, FULL_LIMITS, featureRequired, limitReached,
+  planFeatures, limitsFor, dormantLimits, trialLimits, paidLimits, FULL_LIMITS, featureRequired, limitReached,
 } from './entitlements.js';
 import {
   effectivePlan, tenantLimits, syncAdmission, recordSyncUsage,
@@ -137,17 +137,12 @@ describe('OPERATOR_TENANTS — the people who run the service are not locked out
 
 // ── 1. Packaging ─────────────────────────────────────────────────────────────
 describe("the 'free' plan in the packaging map", () => {
-  test('grants nothing at all', () => {
-    // 'memory' and 'scan' left this set on 2026-08-25. Reading a corpus that
-    // stopped growing is not a cheaper product, so a lapsed account is refused
-    // rather than degraded. requireEntitlement sends the 402 before any feature
-    // gate is consulted; this asserts the map agrees, so a route that somehow
-    // reaches the gate cannot quietly serve a dormant tenant.
+  test('grants search, the scan and metered sync, and nothing paid', () => {
     const f = planFeatures('free');
-    for (const not of ['memory', 'scan', 'sync', 'insights', 'findings', 'alerts', 'tasks', 'toolkit', 'team', 'sso', 'audit']) {
+    expect([...f].sort()).toEqual(['memory', 'scan', 'sync']);
+    for (const not of ['insights', 'findings', 'alerts', 'tasks', 'toolkit', 'team', 'sso', 'audit']) {
       expect(f.has(not as never), `'free' must not grant ${not}`).toBe(false);
     }
-    expect(f.size).toBe(0);
   });
 
   test('an UNRECORDED plan still grants memory + scan — that safety net is separate', () => {
@@ -157,7 +152,8 @@ describe("the 'free' plan in the packaging map", () => {
     const f = planFeatures(null);
     expect(f.has('memory')).toBe(true);
     expect(f.has('scan')).toBe(true);
-    expect(f.has('sync')).toBe(false);
+    expect(f.has('sync')).toBe(true);
+    expect(f.has('insights')).toBe(false);
   });
 
   test('is never named as the tier to buy', () => {
@@ -171,47 +167,58 @@ describe("the 'free' plan in the packaging map", () => {
 
 // ── 2. Limits ────────────────────────────────────────────────────────────────
 describe('limitsFor', () => {
-  test('dormancy has no window and no meters — nothing left to ration', () => {
+  test('Free is metered, not withheld: 30 days, 1 GB a month, 1 GB stored, 2 machines', () => {
     const l = limitsFor('free');
-    expect(l.searchWindowDays).toBeNull();
-    expect(l.syncBytesPerMonth).toBeNull();
-    expect(l.syncStorageBytes).toBeNull();
+    expect(l.searchWindowDays).toBe(30);
+    expect(l.syncBytesPerMonth).toBe(1024 * MB);
+    expect(l.syncStorageBytes).toBe(1024 * MB);
+    expect(l.maxMachines).toBe(2);
     // The two things that actually cost money per tenant stay withheld.
     expect(l.summaries).toBe(false);
     expect(l.embeddings).toBe(false);
     expect(l.rateMultiplier).toBe(0.2);
   });
 
-  test.each(['solo-monthly', 'team-yearly', 'enterprise', 'selfhost'])(
-    'leaves %s unmetered', (plan) => {
-      expect(limitsFor(plan)).toEqual(FULL_LIMITS);
-    });
+  test.each(['enterprise', 'selfhost'])('leaves %s unmetered', (plan) => {
+    expect(limitsFor(plan)).toEqual(FULL_LIMITS);
+  });
 
-  test('meters the TRIAL on total ingest only — the one unpaid plan that syncs', () => {
+  test.each(['solo-monthly', 'team-yearly'])('caps %s at 20 GB stored per seat, and meters nothing else', (plan) => {
+    const l = limitsFor(plan);
+    expect(l).toEqual({ ...FULL_LIMITS, syncStorageBytes: 20480 * MB });
+    expect(paidLimits(3).syncStorageBytes).toBe(3 * 20480 * MB);
+  });
+
+  test('meters the TRIAL on total ingest only', () => {
     const l = limitsFor('trial');
     expect(l.syncStorageBytes).toBe(5120 * MB);
     expect(l.syncBytesPerMonth).toBeNull();
     expect(l.searchWindowDays).toBeNull();
+    expect(l.maxMachines).toBeNull();
     // A trial has to demonstrate the product, so it is embedded and summarised.
     expect(l.summaries).toBe(true);
     expect(l.embeddings).toBe(true);
   });
 
-  test('the trial cap is an env knob, not a deploy', () => {
+  test('each limit is an env knob, not a deploy', () => {
     process.env.TRIAL_STORAGE_MB = '64';
+    process.env.FREE_SEARCH_DAYS = '45';
+    process.env.PAID_STORAGE_MB_PER_SEAT = '100';
     expect(trialLimits().syncStorageBytes).toBe(64 * MB);
+    expect(dormantLimits().searchWindowDays).toBe(45);
+    expect(paidLimits(2).syncStorageBytes).toBe(200 * MB);
+    delete process.env.FREE_SEARCH_DAYS;
+    delete process.env.PAID_STORAGE_MB_PER_SEAT;
   });
 
   test.each([null, undefined, '', 'platinum-unlimited'])(
-    'fails CLOSED on %s — an unrecorded plan must not mean ingest', (plan) => {
-      // The brake is the FEATURE now, not a byte meter: dormancy has no meters,
-      // so a fail-closed that only checked bytes would admit everything.
-      expect(planFeatures(plan as string | null).has('sync')).toBe(false);
+    'fails CLOSED on %s — an unrecorded plan gets the Free meters', (plan) => {
       expect(limitsFor(plan as string | null)).toEqual(dormantLimits());
     });
 
-  test('NO plan windows search — the window was removed on 2026-08-22', () => {
-    for (const plan of ['free', 'trial', 'solo-monthly', 'team-yearly', 'enterprise', 'selfhost', null]) {
+  test('only Free windows search', () => {
+    expect(limitsFor('free').searchWindowDays).toBe(30);
+    for (const plan of ['trial', 'solo-monthly', 'team-yearly', 'enterprise', 'selfhost']) {
       expect(limitsFor(plan).searchWindowDays, `${plan} must not window search`).toBeNull();
     }
   });
@@ -233,9 +240,9 @@ describe('effectivePlan — the one switch every gate resolves through', () => {
     state.ent = { status: 'trialing', plan: 'trial', currentPeriodEnd: Date.now() - DAY };
     const t = tenant();
     expect(await effectivePlan(t)).toBe('free');
-    // The downgrade takes away everything: since 2026-08-25 'free' grants none.
-    expect(planFeatures(await effectivePlan(t)).size).toBe(0);
-    expect((await tenantLimits(t)).searchWindowDays).toBeNull();
+    // The downgrade keeps search and sync, metered (2026-12-03): 30 days, 2 machines.
+    expect([...planFeatures(await effectivePlan(t))].sort()).toEqual(['memory', 'scan', 'sync']);
+    expect((await tenantLimits(t)).searchWindowDays).toBe(30);
   });
 
   test("cancelled Solo → 'free' — a lapsed paid plan keeps nothing paid", async () => {
@@ -243,16 +250,16 @@ describe('effectivePlan — the one switch every gate resolves through', () => {
     expect(await effectivePlan(tenant())).toBe('free');
   });
 
-  test('ENTITLED with an unrecorded/unknown plan is NEVER metered', async () => {
+  test('ENTITLED with an unrecorded/unknown plan gets the paid limits, never the Free meters', async () => {
     // Payment-link and dashboard subscriptions record a raw price id (or null)
     // as the plan. Meters key on entitlement, not on plan-string parsing —
     // taking someone's money while metering them is the one failure this
     // block exists to prevent.
     state.ent = { status: 'active', plan: 'price_1AbCdEfGhIjKl', currentPeriodEnd: Date.now() + 20 * DAY };
-    expect(await tenantLimits(tenant())).toEqual(FULL_LIMITS);
+    expect(await tenantLimits(tenant())).toEqual(paidLimits(null));
     clearEntitlementCache();
     state.ent = { status: 'active', plan: null, currentPeriodEnd: Date.now() + 20 * DAY };
-    expect(await tenantLimits(tenant())).toEqual(FULL_LIMITS);
+    expect(await tenantLimits(tenant())).toEqual(paidLimits(null));
   });
 
   test('self-host (billing off) → null plan, FULL limits', async () => {
@@ -295,28 +302,25 @@ describe('syncAdmission — the gate /api/sync never had', () => {
     expect(state.ent?.status).toBe('trialing');
   });
 
-  test('DORMANT tenant: refused with sync_off, whatever the meters say', async () => {
+  test('FREE tenant: admitted under its meters', async () => {
     state.ent = { status: 'trialing', plan: 'trial', currentPeriodEnd: Date.now() - DAY };
-    state.usage = { monthBytes: 0, totalBytes: 0 };   // wide open, and still refused
+    state.usage = { monthBytes: 0, totalBytes: 0 };
+    state.storedBytes = 0;
+    const a = await syncAdmission(tenant(), 1 * MB);
+    expect(a.ok).toBe(true);
+    if (a.ok) expect(a.limits.syncStorageBytes).toBe(1024 * MB);
+  });
+
+  test('FREE tenant over its monthly quota: 402 sync_quota with the reset date', async () => {
+    state.ent = { status: 'canceled', plan: 'solo-monthly', currentPeriodEnd: Date.now() - DAY };
+    state.usage = { monthBytes: 1024 * MB, totalBytes: 1024 * MB };
+    state.storedBytes = 0;
     const a = await syncAdmission(tenant(), 1 * MB);
     expect(a.ok).toBe(false);
     if (!a.ok) {
       expect(a.status).toBe(402);
-      expect(a.body.kind).toBe('sync_off');
-      // The refusal has to say what still works, or it reads as data loss.
-      // 'searchable' left this assertion on 2026-08-25: a dormant account is no
-      // longer searchable, so promising it here would be the drift this test
-      // exists to catch. Export and the one restoring command are what remain.
-      expect(String(a.body.detail)).toMatch(/export/i);
-      expect(String(a.body.detail)).toMatch(/sync --full/);
+      expect(a.body.kind).toBe('sync_quota');
     }
-  });
-
-  test('a lapsed PAID plan is dormant too — not metered, refused', async () => {
-    state.ent = { status: 'canceled', plan: 'solo-monthly', currentPeriodEnd: Date.now() - DAY };
-    const a = await syncAdmission(tenant(), 1 * MB);
-    expect(a.ok).toBe(false);
-    if (!a.ok) expect(a.body.kind).toBe('sync_off');
   });
 
   test('TRIAL over the storage cap: 402 sync_storage, no reset date — the cap does not turn over', async () => {

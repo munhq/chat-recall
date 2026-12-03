@@ -29,8 +29,9 @@ describe('the install nudge', () => {
   });
 
   test('is not due on the day of signup or the day after', () => {
-    expect(nudgeDue(7)).toBe(false);
-    expect(nudgeDue(6)).toBe(false);
+    // A 14-day trial: the day of signup has 14 days left, the day after 13.
+    expect(nudgeDue(14)).toBe(false);
+    expect(nudgeDue(13)).toBe(false);
   });
 
   test('yields to every deadline stage, so the urgent message wins', () => {
@@ -118,7 +119,7 @@ describe('the scheduler steps', () => {
   });
 
   test('outside every window nothing is due, and the counts are not read', async () => {
-    expect(await firstDue(7, IDLE)).toEqual({ id: null, key: null, reads: 0 });
+    expect(await firstDue(14, IDLE)).toEqual({ id: null, key: null, reads: 0 });
     expect(await firstDue(null, IDLE)).toEqual({ id: null, key: null, reads: 0 });
   });
 });

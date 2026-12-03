@@ -23,7 +23,7 @@ import { planGrantsTeam } from '../routes/billing.js';
 import { ensureTrial } from './trial.js';
 import {
   allows, featureRequired, featuresFor, dormantLimits, trialLimits, limitReached, syncOffPayload,
-  noPlanPayload, FULL_LIMITS, type Feature, type PlanLimits,
+  noPlanPayload, FULL_LIMITS, paidLimits, type Feature, type PlanLimits,
 } from './entitlements.js';
 
 /**
@@ -42,9 +42,11 @@ const entitlementCache = new TenantTtlCache<boolean>(30_000);
  * changes only when a webhook lands.
  */
 const planCache = new TenantTtlCache<string | null>(30_000);
+const seatsCache = new TenantTtlCache<number | null>(30_000);
 
 export function clearEntitlementCache(): void {
   entitlementCache.clear();
+  seatsCache.clear();
   planCache.clear();
   confirmationCache.clear();
 }
@@ -94,6 +96,7 @@ export async function tenantPlan(tenant: string): Promise<string | null> {
     const e = await cp.getEntitlement(tenant);
     const plan = e?.plan ?? null;
     planCache.set(tenant, plan);
+    seatsCache.set(tenant, e?.seats ?? null);
     return plan;
   } finally {
     await cp.close();
@@ -134,6 +137,8 @@ export async function effectivePlan(tenant: string): Promise<string | null> {
  */
 export async function tenantLimits(tenant: string): Promise<PlanLimits> {
   if (!billingEnabled()) return FULL_LIMITS;
+  // The people who run the service sync unmetered, whatever the row says.
+  if (operatorPlan(tenant)) return FULL_LIMITS;
   if (!(await isEntitled(tenant))) return dormantLimits();
   // One exception to "entitled means unmetered": OUR no-card trial, which is the
   // only plan that ingests without a card. It is safe to key on the plan string
@@ -141,7 +146,9 @@ export async function tenantLimits(tenant: string): Promise<PlanLimits> {
   // by nothing else. A Stripe CARD trial records its real plan (solo, team), so
   // it stays unmetered, which is the point: that customer gave us a card.
   const plan = (await tenantPlan(tenant))?.toLowerCase() ?? '';
-  return plan.startsWith('trial') ? trialLimits() : FULL_LIMITS;
+  if (plan.startsWith('trial')) return trialLimits();
+  // Seats come from the entitlement row that tenantPlan just read and cached.
+  return paidLimits(seatsCache.get(tenant) ?? null);
 }
 
 /**
@@ -349,7 +356,10 @@ export function requireEntitlement(req: Request, res: Response, next: NextFuncti
         });
         return;
       }
-      res.status(402).json(noPlanPayload());
+      // No live trial or subscription: the Free plan (2026-12-03, chat-recall#38).
+      // The route serves it; requireFeature refuses what Free does not include,
+      // and tenantLimits windows search and meters sync.
+      next();
     })
     .catch(next);
 }
