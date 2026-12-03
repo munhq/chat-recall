@@ -2,6 +2,13 @@
 
 All notable changes are tracked here, newest first. Versioning follows [SemVer](https://semver.org).
 
+## [0.7.86] — 2026-12-03
+### Added
+- **`init` says how many sessions hold a password or a key, before the sign-in.** It reads the newest transcripts with the redactor that the sync applies, for at most 2 seconds, and prints for example "8 of your 9 newest sessions hold 80 passwords or keys. They are removed before upload." The line names how many sessions it read. `cli_sources_found` carries the count of sessions with a secret.
+
+### Fixed
+- **`init` listed the sessions with previews**, which parses every file. On a history of 13,214 sessions the listing took 10.4 s; it takes 0.9 s now.
+
 ## [0.7.85] — 2026-12-03
 ### Added
 - **`init` shows what it found before the sign-in.** It prints the sessions on this machine per AI tool and the date of the oldest one, and says that nothing was sent yet. At the end it suggests a first question about the project with the most sessions, and names the messages between sessions.

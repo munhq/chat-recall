@@ -387,6 +387,7 @@ program
 
       let localSessions: import('./funnel-telemetry.js').LocalSessions | null = null;
       let localToolNames: string[] = [];
+      let localSecrets: number | null = null;
       const initStartedAt = Date.now();
       // Step 1: Detect available AI CLIs (so the user can see which tools'
       // sessions this machine will ship). No summary generation happens in the
@@ -430,7 +431,14 @@ program
           const { listAvailableBackends } = await import('@chat-recall/engine/core/tool-backend.js');
           const { countLocalSessions } = await import('./funnel-telemetry.js');
           const backends = listAvailableBackends();
-          localSessions = countLocalSessions(backends.map((b) => ({ id: b.id, listSessions: () => b.listSessions?.() ?? [] })));
+          const lists = backends.map((b) => {
+            let list: Array<{ created: string; projectPath?: string; fullPath?: string; mtime?: number }> = [];
+            // No previews: they parse every file, and they made this listing
+            // 10.4 s on a history of 13,214 sessions, against 0.9 s without.
+            try { list = b.listSessions?.({ previews: false }) ?? []; } catch { list = []; }
+            return { id: b.id, list };
+          });
+          localSessions = countLocalSessions(lists.map((l) => ({ id: l.id, listSessions: () => l.list })));
           localToolNames = Object.keys(localSessions.byTool).map((t) => backends.find((b) => b.id === t)?.displayName ?? t);
           const transcripts = localSessions.total;
           // WHAT IS HERE, BEFORE ANY SIGN-IN. The person sees what chat-recall
@@ -441,7 +449,11 @@ program
             const parts = Object.entries(localSessions.byTool).sort((a, b) => b[1] - a[1]).map(([t, n]) => `${names[t] ?? t} ${n}`);
             const since = localSessions.oldest ? `, from ${new Date(localSessions.oldest).toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric' })}` : '';
             rep.note(`${chalk.green('✓')} Found ${chalk.bold(`${transcripts} sessions`)} on this machine${since}: ${parts.join(', ')}`);
-            rep.note(chalk.dim('  Passwords and keys are removed before upload. Nothing was sent yet.'));
+            const { previewSecrets, secretPreviewLine } = await import('./secret-preview.js');
+            const preview = await previewSecrets(lists.flatMap((l) => l.list));
+            localSecrets = preview.withSecrets;
+            const line = secretPreviewLine(preview);
+            rep.note(chalk.dim(`  ${line ?? 'Passwords and keys are removed before upload.'} Nothing was sent yet.`));
           }
           if (transcripts === 0) {
             rep.warn(chalk.yellow(
@@ -466,7 +478,7 @@ program
         const funnelServer = options.server ?? target?.base ?? DEFAULT_SERVER;
         sendFunnelStep(funnelServer, 'cli_init_started', { os: process.platform, version: pkgVersion });
         if (localSessions) {
-          sendFunnelStep(funnelServer, 'cli_sources_found', { sessions: localSessions.total, tools: localSessions.byTool });
+          sendFunnelStep(funnelServer, 'cli_sources_found', { sessions: localSessions.total, tools: localSessions.byTool, ...(localSecrets != null ? { secrets: localSecrets } : {}) });
         }
       }
       /** Set when step 2 PROVES the saved server is not chat-recall any more, so
