@@ -91,31 +91,21 @@ export interface LocalSessions {
   total: number;
   byTool: Record<string, number>;
   oldest: string | null;
-  /** The folder name of the project with the most sessions. Printed on this machine only, never sent. */
-  topProject: string | null;
 }
 
 export function countLocalSessions(
-  backends: Array<{ id: string; listSessions?: () => Array<{ created: string; projectPath?: string }> }>,
+  backends: Array<{ id: string; listSessions?: () => Array<{ created: string }> }>,
 ): LocalSessions {
   const byTool: Record<string, number> = {};
-  const byProject = new Map<string, number>();
   let total = 0;
   let oldest: string | null = null;
   for (const b of backends) {
-    let list: Array<{ created: string; projectPath?: string }> = [];
+    let list: Array<{ created: string }> = [];
     try { list = b.listSessions?.() ?? []; } catch { list = []; }
     if (!list.length) continue;
     byTool[b.id] = list.length;
     total += list.length;
-    for (const s of list) {
-      if (s.created && (!oldest || s.created < oldest)) oldest = s.created;
-      const name = (s.projectPath ?? '').replace(/[\\/]+$/, '').split(/[\\/]/).pop() ?? '';
-      if (name) byProject.set(name, (byProject.get(name) ?? 0) + 1);
-    }
+    for (const s of list) if (s.created && (!oldest || s.created < oldest)) oldest = s.created;
   }
-  let topProject: string | null = null;
-  let most = 0;
-  for (const [name, n] of byProject) if (n > most) { most = n; topProject = name; }
-  return { total, byTool, oldest, topProject };
+  return { total, byTool, oldest };
 }

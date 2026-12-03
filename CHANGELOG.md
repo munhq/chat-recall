@@ -2,20 +2,6 @@
 
 All notable changes are tracked here, newest first. Versioning follows [SemVer](https://semver.org).
 
-## [0.7.85] — 2026-12-03
-### Added
-- **`init` shows what it found before the sign-in.** It prints the sessions on this machine per AI tool and the date of the oldest one, and says that nothing was sent yet. At the end it suggests a first question about the project with the most sessions, and names the messages between sessions.
-- **The setup steps are measured with an install id.** `init` sends `cli_init_started`, `cli_sources_found` and `cli_init_finished` to `POST /api/telemetry/funnel`, with counts only. The install id is random and is kept in `install-id` in the data folder. `CHAT_RECALL_TELEMETRY=0`, the `telemetry` setting or `DO_NOT_TRACK=1` turn it off; then no id is made and nothing is sent. The sign-in sends the id on `device/code` and in the link, and the device page sends it with the approval, so one person is one person from the visit to the first search.
-- **A search with results records the first recall** for the funnel of the operator's dashboard.
-
-### Changed
-- **The Free plan.** When no trial or subscription is live, an account is on Free: sync on 2 machines, 1 GB stored and 1 GB uploaded a month, and search over the last 30 days. Older results are kept and counted. Before, a lapsed account was refused on every read and write.
-- **The no-card trial is 14 days** (`FREE_TRIAL_DAYS`), and it falls back to Free.
-- **Paid plans have a fair-use cap of 20 GB stored per seat** (`PAID_STORAGE_MB_PER_SEAT`). Enterprise and self-hosting have none.
-
-### Fixed
-- `e2e/billing.e2e.test.ts` failed on a runner that had run it before: the second team of the same owner made `/api/billing` answer 400. Each run now has its own owner.
-
 ## Build and checks — 2026-11-17
 - **A shard of vitest reads its own package.** `BUCK` gave every shard nearly the whole repository as input, so a change in any file reran every shard without the cache: the `root` check took 63 s to 111 s on an uncached run, and desk refused a `fix` while the median of a check was over its budget of 60 s. Each shard now reads its own package, the packages it imports (the tests resolve `@chat-recall/engine` to its source), the tsconfig and package.json of every package, and the shared folders (`plugin/`, `skills/`, `hooks/`, `scripts/`, `docs/`, `docker/` and the plugin folders). The number of shards is unchanged at two for each package, and the budget of every check is unchanged at 60 s.
 - **The login probe backoff has a setting for tests.** `CHAT_RECALL_LOGIN_RETRY_UNIT_MS` (default 1000) is the first of the two waits between the three probes of a server in a login. `install-hostile.test.ts` sets it to 10 ms; the file took 33 s on the Ubuntu runner and 6 s on a developer machine after the change.

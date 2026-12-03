@@ -386,8 +386,6 @@ program
       rep.start();
 
       let localSessions: import('./funnel-telemetry.js').LocalSessions | null = null;
-      let localToolNames: string[] = [];
-      const initStartedAt = Date.now();
       // Step 1: Detect available AI CLIs (so the user can see which tools'
       // sessions this machine will ship). No summary generation happens in the
       // thin collector — that's the server's job.
@@ -431,7 +429,6 @@ program
           const { countLocalSessions } = await import('./funnel-telemetry.js');
           const backends = listAvailableBackends();
           localSessions = countLocalSessions(backends.map((b) => ({ id: b.id, listSessions: () => b.listSessions?.() ?? [] })));
-          localToolNames = Object.keys(localSessions.byTool).map((t) => backends.find((b) => b.id === t)?.displayName ?? t);
           const transcripts = localSessions.total;
           // WHAT IS HERE, BEFORE ANY SIGN-IN. The person sees what chat-recall
           // will make searchable before they are asked for anything, and the
@@ -904,22 +901,6 @@ program
 
       // Done
       rep.done(chalk.green.bold('✓ Done'));
-      // WHAT TO DO NEXT, from this person's own history. The first sync runs in
-      // the background, so the first answer comes from the AI tool, and the
-      // question names the project with the most sessions on this machine.
-      if (localSessions && localSessions.total > 0) {
-        const tool = localToolNames[0] ?? 'your AI tool';
-        const about = localSessions.topProject ?? 'this project';
-        console.log(`\n${chalk.bold('Try it now.')} Ask ${tool}: ${chalk.cyan(`"what did we decide about ${about} last week?"`)}`);
-        console.log(`Your sessions can also send messages to each other, across tools. Ask: ${chalk.cyan('"tell my other session what we found"')}`);
-      }
-      {
-        const { sendFunnelStep } = await import('./funnel-telemetry.js');
-        sendFunnelStep(options.server ?? firstTarget()?.base ?? DEFAULT_SERVER, 'cli_init_finished', {
-          seconds: Math.round((Date.now() - initStartedAt) / 1000),
-          tools_connected: localToolNames.length,
-        });
-      }
       // THE TOOL INVENTORY IS NOT A SETUP STEP, so it is no longer printed here.
       // It listed 59 recall_* names three per line and then 16 codeindex names —
       // about fourteen lines describing an API to someone who asked for their

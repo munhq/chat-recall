@@ -57,11 +57,11 @@ describe('sendFunnelStep', () => {
 describe('countLocalSessions', () => {
   test('counts per tool and finds the oldest start', () => {
     const r = countLocalSessions([
-      { id: 'claude', listSessions: () => [{ created: '2026-06-14T09:00:00Z', projectPath: '/home/user/code/example-app' }, { created: '2026-09-01T09:00:00Z', projectPath: '/home/user/code/example-app/' }] },
-      { id: 'cursor', listSessions: () => [{ created: '2026-07-01T09:00:00Z', projectPath: '/home/user/code/other' }] },
+      { id: 'claude', listSessions: () => [{ created: '2026-06-14T09:00:00Z' }, { created: '2026-09-01T09:00:00Z' }] },
+      { id: 'cursor', listSessions: () => [{ created: '2026-07-01T09:00:00Z' }] },
       { id: 'codex', listSessions: () => [] },
       { id: 'broken', listSessions: () => { throw new Error('unreadable'); } },
     ]);
-    expect(r).toEqual({ total: 3, byTool: { claude: 2, cursor: 1 }, oldest: '2026-06-14T09:00:00Z', topProject: 'example-app' });
+    expect(r).toEqual({ total: 3, byTool: { claude: 2, cursor: 1 }, oldest: '2026-06-14T09:00:00Z' });
   });
 });
