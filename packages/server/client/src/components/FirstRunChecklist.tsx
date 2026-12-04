@@ -39,6 +39,7 @@ export default function FirstRunChecklist({ devices, sessions, tools, firstRecal
       style={{ marginBottom: 24 }}
     >
       <Schedule
+        stack
         cols={[
           { key: 'state', kind: 'rt' },
           { key: 'item', kind: 'pn', head: 'Step' },

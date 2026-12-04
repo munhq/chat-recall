@@ -104,7 +104,9 @@ export default function Decisions({ project, embedded }: { project?: string | nu
           <BandHead
             title="Needs a decision"
             count={`${gaps.length} area${gaps.length === 1 ? '' : 's'}`}
-            note="Nothing is recorded, so every agent picks for itself and none of them agree."
+            note={decisions.length === 0
+              ? 'Nothing is recorded, so every agent picks for itself and none of them agree.'
+              : 'No decision is recorded for these areas, so every agent picks for itself on them.'}
           />
           <div>
             {gaps.map((g) => (

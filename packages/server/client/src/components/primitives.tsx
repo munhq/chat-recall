@@ -803,6 +803,8 @@ export type ScheduleCol = {
   width?: string;
   /** Dropped below 768px instead of forcing the whole schedule to pan. */
   optional?: boolean;
+  /** In a stacked schedule, this cell takes a line of its own. */
+  wide?: boolean;
 };
 
 export type ScheduleRow = {
@@ -823,13 +825,20 @@ interface ScheduleProps {
   empty?: React.ReactNode;
   /** Let a wide schedule pan inside its own frame instead of squeezing columns. */
   scroll?: boolean;
+  /** Below 640px, a row becomes a stacked block instead of six squeezed columns.
+   *  The wide screens keep the table. Only for a schedule whose cells survive
+   *  without a header row: each cell carries its head as a `data-label`. */
+  stack?: boolean;
   style?: React.CSSProperties;
   className?: string;
 }
 
-export function Schedule({ caption, cols, rows, empty, scroll, style, className }: ScheduleProps) {
+export function Schedule({ caption, cols, rows, empty, scroll, stack, style, className }: ScheduleProps) {
   const table = (
-    <table className={className ? `cr-schedule ${className}` : 'cr-schedule'} style={style}>
+    <table
+      className={['cr-schedule', stack ? 'cr-sched-stack' : '', className ?? ''].filter(Boolean).join(' ')}
+      style={style}
+    >
       {caption && <caption>{caption}</caption>}
       {cols.some((c) => c.head !== undefined) && (
         <thead>
@@ -865,7 +874,11 @@ export function Schedule({ caption, cols, rows, empty, scroll, style, className 
                 {...(r.onSelect ? pressableProps(r.onSelect) : {})}
               >
                 {cols.map((c) => (
-                  <td key={c.key} className={[c.kind || '', c.optional ? 'opt' : ''].filter(Boolean).join(' ') || undefined}>
+                  <td
+                    key={c.key}
+                    className={[c.kind || '', c.optional ? 'opt' : '', c.wide ? 'wide' : ''].filter(Boolean).join(' ') || undefined}
+                    data-label={typeof c.head === 'string' ? c.head : undefined}
+                  >
                     {r.cells[c.key]}
                   </td>
                 ))}

@@ -175,12 +175,13 @@ export function SessionsView() {
         >
           <Schedule
             scroll
+            stack
             caption="Sessions that are live now. Select one to read what it sent and received."
             cols={[
               { key: 'session', head: 'Session', kind: 'pn' },
               { key: 'tool', head: 'Tool' },
               { key: 'project', head: 'Project', optional: true },
-              { key: 'doing', head: 'Doing' },
+              { key: 'doing', head: 'Doing', wide: true },
               { key: 'seen', head: 'Last seen', kind: 'rt', optional: true },
               { key: 'unread', head: 'Unread', kind: 'no', width: '72px' },
             ]}

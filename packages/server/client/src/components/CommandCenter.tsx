@@ -51,7 +51,9 @@ export default function CommandCenter({ setView, onOpenProject, onFocusProjects,
     (async () => {
       try {
         const me = await getMe();
-        if (!on || me.user.sub === 'demo') return;
+        // The demo tenant answers `demo: true` for any address on its domain.
+        // Its id is not the literal `demo`, so test the flag, not the id.
+        if (!on || me.demo) return;
         const slug = me.teams[0]?.team_slug;
         // Each read fails soft: a checklist with one unknown value still beats
         // no checklist, and the plate disappears on its own rules.

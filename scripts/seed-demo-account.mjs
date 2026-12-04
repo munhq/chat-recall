@@ -1005,30 +1005,25 @@ try {
    * it instead of piling up beside it.
    */
   const DECISIONS = [
-    { area: 'api', project: '/home/user/code/acme-api',
+    { area: 'api', scope: 'account',
       value: 'Use cursor pagination on /search. Offset pagination skips rows when new rows arrive.',
       reason: 'Offset pagination skips rows when new rows arrive.',
       session_id: `codex_${CODEX_SESSIONS[0].id}` },
-    { area: 'database', project: '/home/user/code/example-app',
+    { area: 'database', scope: 'account',
       value: 'Cache prices in Redis with a 60-second TTL. An in-process cache drifts between the three replicas.',
       reason: 'An in-process cache drifts between the three replicas.',
       session_id: 'aa11bb22-cc33-4d44-8e55-f66600000002' },
   ];
-  // A decision is listed under the scope of its project: GET /api/decisions
-  // without `project` answers the account tier, where a project decision never
-  // appears. Ask for each project, so the read proves what the write did.
-  const decisionsOf = async (project) =>
-    (await api('GET', `/api/decisions?project=${encodeURIComponent(project)}`)).decisions ?? [];
-  const PROJECTS = [...new Set(DECISIONS.map((d) => d.project))];
-  for (const project of PROJECTS) {
-    const recorded = new Set((await decisionsOf(project)).map((d) => String(d.value)));
-    for (const d of DECISIONS.filter((x) => x.project === project)) {
-      if (!recorded.has(d.value)) await api('POST', '/api/decisions', d);
-    }
-  }
+  // The Decisions screen of the demo opens without a project, so it reads the
+  // account register: a decision held under a project does not appear there.
+  // Both are recorded at account scope, so the screen that the demo shows
+  // lists them, and the read here proves what the write did.
+  const decisionsOf = async () => (await api('GET', '/api/decisions')).decisions ?? [];
   let decisionCount = 0;
-  for (const project of PROJECTS) {
-    decisionCount += (await decisionsOf(project))
+  {
+    const recorded = new Set((await decisionsOf()).map((d) => String(d.value)));
+    for (const d of DECISIONS) if (!recorded.has(d.value)) await api('POST', '/api/decisions', d);
+    decisionCount = (await decisionsOf())
       .filter((d) => DECISIONS.some((x) => x.value === d.value)).length;
   }
 
