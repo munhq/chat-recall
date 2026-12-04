@@ -1,17 +1,34 @@
 /**
  * Capture the marketing figures from the DEMO account.
  *
- * The three figures on chatrecall.dev were taken from the maintainer's own
+ * The figures on chatrecall.dev were once taken from the maintainer's own
  * machine. One of them published 8392 real findings and the last four
  * characters of three live keys; another published 147 real session titles,
  * real internal file paths and a real knowledge graph. This script exists so
  * that never has to happen again: it drives the demo tenant only, and it
  * REFUSES to write a file if anything on the page looks like real data.
  *
- *   BASE=http://127.0.0.1:5174 OUT=./shots node scripts/capture-demo-figures.mjs
+ * It signs in through `${BASE}/demo` first, so the same command works against
+ * the live demo with no credentials:
+ *
+ *   BASE=https://chatrecall.dev OUT=./shots WIDTH=1440 THEME=dark \
+ *     node scripts/capture-demo-figures.mjs
+ *
+ * Capture every screen at 1440 px and at 390 px, in both themes:
+ *
+ *   for w in 1440 390; do for t in dark light; do
+ *     BASE=https://chatrecall.dev OUT=./shots WIDTH=$w THEME=$t \
+ *       node scripts/capture-demo-figures.mjs
+ *   done; done
+ *
+ * The script writes one log per width and theme next to the shots. A shot that
+ * holds real data is not written, and the script exits 1.
  */
 import { chromium } from 'playwright';
-import { mkdirSync } from 'node:fs';
+import { mkdirSync, appendFileSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { readFileSync, existsSync } from 'node:fs';
+import { join } from 'node:path';
 
 const BASE = process.env.BASE || 'http://127.0.0.1:5174';
 const OUT = process.env.OUT || 'shots';
@@ -20,7 +37,18 @@ const OUT = process.env.OUT || 'shots';
  * key the app actually reads. */
 const THEME = process.env.THEME === 'light' ? 'light' : 'dark';
 const SUFFIX = THEME === 'light' ? '-light' : '';
+/* WIDTH is the CSS width. The files keep the 2x pixel density of the earlier
+ * figures, so a 1440 shot is 2880 px wide on disk and the site can derive its
+ * 1600w and 800w copies by downscale. */
+const WIDTH = Number(process.env.WIDTH || 1440);
+const HEIGHT = WIDTH <= 500 ? 844 : 1000;
+const LOG = process.env.LOG || join(OUT, `capture-${WIDTH}${SUFFIX}.log`);
 mkdirSync(OUT, { recursive: true });
+
+function log(line) {
+  console.log(line);
+  appendFileSync(LOG, `${line}\n`);
+}
 
 /* WHAT COUNTS AS REAL DATA ON THE PAGE.
  *
@@ -34,10 +62,6 @@ mkdirSync(OUT, { recursive: true });
  * from a file outside the repository. A machine without that file still gets
  * the structural checks, which are the ones that catch a capture taken from a
  * real account by mistake. */
-import { homedir } from 'node:os';
-import { readFileSync, existsSync } from 'node:fs';
-import { join } from 'node:path';
-
 const extraNamesFile =
   process.env.CHAT_RECALL_PRIVATE_NAMES ||
   join(homedir(), '.config', 'chat-recall', 'private-names.txt');
@@ -53,30 +77,100 @@ const FORBIDDEN = [
     : []),
 ];
 
+log(`capture ${WIDTH}x${HEIGHT} ${THEME} from ${BASE}`);
+log(`log ${LOG}`);
+
 const b = await chromium.launch();
-const ctx = await b.newContext({ viewport: { width: 1600, height: 1000 }, deviceScaleFactor: 2 });
+const ctx = await b.newContext({ viewport: { width: WIDTH, height: HEIGHT }, deviceScaleFactor: 2 });
 await ctx.addInitScript(`try{localStorage.setItem('cr-theme','${THEME}')}catch{}`);
 const p = await ctx.newPage();
+
+/* SIGN IN ONCE. `/demo` starts a two-hour read-only session and lands on the
+ * Overview. A local server without DEMO_EMAIL answers 404 there; in that case
+ * continue unsigned, so the script still works against a seeded dev server. */
+let signedIn = false;
+try {
+  await p.goto(`${BASE}/demo`, { waitUntil: 'domcontentloaded', timeout: 60_000 });
+  await p.waitForLoadState('networkidle').catch(() => {});
+  await p.waitForTimeout(2000);
+  /* The cookie is the reliable signal; a redirect can still be in flight when
+   * the body is read, which threw the old check into its catch. */
+  signedIn = (await ctx.cookies()).some((c) => /session_token/i.test(c.name));
+  if (!signedIn) {
+    const seen = await p.evaluate(() => document.body.innerText || '').catch(() => '');
+    signedIn =
+      /This is the demo/i.test(seen) ||
+      (await p.locator('[data-testid="demo-bar"]').count().catch(() => 0)) > 0;
+  }
+} catch {
+  signedIn = false;
+}
+if (signedIn) {
+  log('signed in through /demo');
+} else {
+  log('no /demo session on this BASE; continuing without sign-in');
+  await p.goto(`${BASE}/?view=home`, { waitUntil: 'networkidle' });
+}
+await p.waitForTimeout(1500);
+
 let failed = 0;
+let captured = 0;
 
 async function shoot(name, go) {
   await go();
   const text = await p.evaluate(() => document.body.innerText || '');
   const hits = FORBIDDEN.filter((w) => text.includes(w));
   if (hits.length) {
-    console.error(`REFUSED ${name}: real data on the page — ${hits.join(', ')}`);
+    log(`REFUSED ${name}: real data on the page — ${hits.join(', ')}`);
     failed += 1;
     return;
   }
-  await p.screenshot({ path: `${OUT}/${name}${SUFFIX}.png`, fullPage: true });
-  console.log(`${(name + SUFFIX).padEnd(28)} captured, clean`);
+  /* A horizontal scrollbar means the shot cuts text at the right edge. Keep the
+   * capture and say so, so the review sees the defect. */
+  const overflow = await p.evaluate(
+    () => document.documentElement.scrollWidth - document.documentElement.clientWidth,
+  );
+  const file = `${name}-${WIDTH}${SUFFIX}`;
+  await p.screenshot({ path: `${OUT}/${file}.png`, fullPage: false });
+  captured += 1;
+  log(`${file.padEnd(36)} captured, clean${overflow > 1 ? ` (horizontal overflow ${overflow}px)` : ''}`);
 }
+
+await shoot('overview', async () => {
+  await p.goto(`${BASE}/?view=home`, { waitUntil: 'networkidle' });
+  await p.waitForTimeout(2500);
+});
+
+await shoot('decisions', async () => {
+  await p.goto(`${BASE}/?view=decisions`, { waitUntil: 'networkidle' });
+  await p.waitForTimeout(2500);
+});
+
+await shoot('tasks', async () => {
+  await p.goto(`${BASE}/?view=tasks`, { waitUntil: 'networkidle' });
+  await p.waitForTimeout(2500);
+});
+
+/* THE SESSIONS THREAD. Two sessions addressing each other, and the answer
+ * under the question it answers — the screen the demo never had. */
+await shoot('sessions-thread', async () => {
+  await p.goto(`${BASE}/?view=sessions`, { waitUntil: 'networkidle' });
+  await p.waitForTimeout(2000);
+  const row = p.locator('[data-testid="live-session-row"]').filter({ hasText: 'api-claude' }).first();
+  if (await row.count()) {
+    await row.click();
+    await p.waitForTimeout(1800);
+  }
+});
 
 await shoot('project-overview', async () => {
   await p.goto(`${BASE}/?view=projects`, { waitUntil: 'networkidle' });
   await p.waitForTimeout(1500);
   const row = p.locator('text=example-app').first();
-  if (await row.count()) { await row.click(); await p.waitForTimeout(2500); }
+  if (await row.count()) {
+    await row.click();
+    await p.waitForTimeout(2500);
+  }
 });
 
 /* THE TOOLKIT MATRIX. Skills, MCPs and commands against every tool on every
@@ -96,22 +190,17 @@ await shoot('security-scans', async () => {
 await shoot('conversation-overview', async () => {
   await p.goto(`${BASE}/?view=search`, { waitUntil: 'networkidle' });
   await p.waitForTimeout(2000);
-  // The long checkout session — the only one with real mass behind it.
   const item = p.locator('[data-testid="session-item"]').filter({ hasText: 'timing out' }).first();
   const target = (await item.count()) ? item : p.locator('[data-testid="session-item"]').first();
-  await target.click();
-  await p.waitForTimeout(3000);
-});
-
-/* THE SESSIONS THREAD. Two sessions addressing each other, and the answer
- * under the question it answers — the screen the demo never had. */
-await shoot('sessions-thread', async () => {
-  await p.goto(`${BASE}/?view=sessions`, { waitUntil: 'networkidle' });
-  await p.waitForTimeout(2000);
-  const row = p.locator('[data-testid="live-session-row"]').filter({ hasText: 'api-claude' }).first();
-  if (await row.count()) { await row.click(); await p.waitForTimeout(1500); }
+  if (await target.count()) {
+    await target.click();
+    await p.waitForTimeout(3000);
+  }
 });
 
 await b.close();
-if (failed) { console.error(`\n${failed} capture(s) refused.`); process.exit(1); }
-console.log(`\nall figures captured from the demo account (${THEME})`);
+if (failed) {
+  log(`\n${failed} capture(s) refused.`);
+  process.exit(1);
+}
+log(`\nall ${captured} figures captured, clean (${WIDTH}x${HEIGHT}, ${THEME})`);
