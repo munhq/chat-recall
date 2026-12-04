@@ -325,6 +325,7 @@ a:hover { text-decoration: underline; }
   background: var(--cr-ink-0);
   min-width: 0;
 }
+.cr-plate-err { border-color: var(--cr-err-500); }
 /* Flush stacking. This one selector is what stops the vocabulary being cards. */
 .cr-plate + .cr-plate,
 .cr-plate + .cr-schedule,

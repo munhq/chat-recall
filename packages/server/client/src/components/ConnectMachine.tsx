@@ -10,7 +10,7 @@
  *  - CommandCenter first-run hero (cloud edition, zero sessions)
  */
 import React, { useEffect, useRef, useState } from 'react';
-import { Card, Button, Chip } from './primitives';
+import { Button, Chip, Plate } from './primitives';
 import {
   getMe, createTeam, mintDeviceToken, listDevices, revokeDevice, getSyncStatus,
   getCapabilities, deviceHealth,
@@ -165,10 +165,7 @@ export default function ConnectMachine({ compact, onFirstData }: { compact?: boo
   const activeDevices = devices.filter(d => !d.revoked);
 
   return (
-    <Card style={{ padding: compact ? 16 : 22 }}>
-      <div style={{ fontSize: 16, fontWeight: 600, marginBottom: 6 }}>
-        {compact ? 'Connect your machine' : 'Connected devices'}
-      </div>
+    <Plate title={compact ? 'Connect your machine' : 'Connected devices'}>
       <div style={{ color: 'var(--cr-fg-2)', fontSize: 13, lineHeight: 1.55, marginBottom: 4 }}>
         chat-recall indexes the AI-coding sessions already on your machine (Claude Code, Codex,
         Cursor, OpenCode, Antigravity), removes passwords locally, and syncs them here. One command
@@ -319,6 +316,6 @@ export default function ConnectMachine({ compact, onFirstData }: { compact?: boo
           )}
         </div>
       )}
-    </Card>
+    </Plate>
   );
 }

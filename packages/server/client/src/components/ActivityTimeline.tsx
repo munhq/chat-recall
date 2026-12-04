@@ -15,7 +15,7 @@
  */
 
 import React, { useEffect, useMemo, useState } from 'react';
-import { Card, Chip, ToolBadge, Schedule, Metrics, Plate } from './primitives';
+import { Chip, ToolBadge, Schedule, Metrics, Note, Plate } from './primitives';
 import { getActivitySummary, type ActivitySummaryResponse, type AiTool } from '../services/api';
 import { VALID_TOOL_FILTERS } from '../services/tools';
 import { useSidebarExtrasRegister } from '../context/sidebar-extras';
@@ -171,13 +171,13 @@ export default function ActivityTimeline({ onSessionClick, toolFilter: toolFilte
         </span>
       </div>
 
-      {loading && !data && <Card style={{ padding: 20, color: 'var(--cr-fg-3)' }}>Loading activity…</Card>}
-      {error && <Card style={{ padding: 12, marginTop: 12, borderColor: 'var(--cr-err-500)' }}><span style={{ color: 'var(--cr-err-500)' }}>Error: {error}</span></Card>}
+      {loading && !data && <Note style={{ marginTop: 12 }}>Loading activity…</Note>}
+      {error && <Plate className="cr-plate-err" style={{ marginTop: 12 }}><span style={{ color: 'var(--cr-err-500)' }}>Error: {error}</span></Plate>}
 
       {data && !hasData && !loading && (
-        <Card style={{ padding: 20, color: 'var(--cr-fg-3)', marginTop: 12 }}>
+        <Note style={{ marginTop: 12 }}>
           No changes in this window. Widen it, or clear the project/tool filter.
-        </Card>
+        </Note>
       )}
 
       {data && hasData && t && (
@@ -247,8 +247,7 @@ export default function ActivityTimeline({ onSessionClick, toolFilter: toolFilte
 
           {/* Hottest files */}
           {data.hotFiles.length > 0 && (
-            <Card style={{ padding: 14, marginBottom: 18 }}>
-              <div style={{ fontSize: 12, color: 'var(--cr-fg-3)', textTransform: 'uppercase', letterSpacing: '0.05em', marginBottom: 8 }}>Hottest files</div>
+            <Plate title="Hottest files" style={{ marginBottom: 18 }}>
               <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
                 {data.hotFiles.map((h) => (
                   <div key={`${h.project}-${h.file}`} style={{ display: 'flex', justifyContent: 'space-between', gap: 10, fontSize: 12, padding: '3px 0', borderTop: '1px solid var(--cr-line-1)' }}>
@@ -259,36 +258,36 @@ export default function ActivityTimeline({ onSessionClick, toolFilter: toolFilte
                   </div>
                 ))}
               </div>
-            </Card>
+            </Plate>
           )}
 
           {/* Sessions — narrative rows */}
           {data.sessions.length > 0 && (
-            <div>
-              <div style={{ fontSize: 12, color: 'var(--cr-fg-3)', textTransform: 'uppercase', letterSpacing: '0.05em', margin: '0 4px 8px' }}>Sessions</div>
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-                {data.sessions.map((s) => {
+            <Plate title="Sessions">
+              <Schedule
+                cols={[
+                  { key: 'outcome', head: 'Outcome' },
+                  { key: 'tool', head: 'Tool', optional: true },
+                  { key: 'title', kind: 'pn', head: 'Session' },
+                  { key: 'files', kind: 'val', head: 'Files' },
+                  { key: 'lines', kind: 'rt', head: 'Lines', optional: true },
+                ]}
+                rows={data.sessions.map((s) => {
                   const om = OUTCOME_META[s.outcome] || OUTCOME_META.in_progress;
-                  return (
-                    <Card
-                      key={s.id}
-                      style={{ padding: '10px 14px', cursor: onSessionClick ? 'pointer' : 'default' }}
-                      onClick={() => onSessionClick?.(s.id)}
-                    >
-                      <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
-                        <Chip kind={om.kind} size="sm">{om.label}</Chip>
-                        <ToolBadge tool={s.tool} size="sm" />
-                        <span style={{ flex: 1, minWidth: 160, fontSize: 13, color: 'var(--cr-fg-1)', fontWeight: 500, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                          {s.title || <span style={{ color: 'var(--cr-fg-3)', fontStyle: 'italic' }}>(untitled session)</span>}
-                        </span>
-                        <span style={{ fontSize: 12, color: 'var(--cr-fg-3)', whiteSpace: 'nowrap' }}>{s.files} file{s.files === 1 ? '' : 's'}</span>
-                        {(s.linesAdded > 0 || s.linesRemoved > 0) && fmtLines(s.linesAdded, s.linesRemoved)}
-                      </div>
-                    </Card>
-                  );
+                  return {
+                    id: s.id,
+                    onSelect: onSessionClick ? () => onSessionClick(s.id) : undefined,
+                    cells: {
+                      outcome: <Chip kind={om.kind} size="sm">{om.label}</Chip>,
+                      tool: <ToolBadge tool={s.tool} size="sm" />,
+                      title: s.title || <span style={{ color: 'var(--cr-fg-3)', fontStyle: 'italic' }}>(untitled session)</span>,
+                      files: s.files,
+                      lines: (s.linesAdded > 0 || s.linesRemoved > 0) ? fmtLines(s.linesAdded, s.linesRemoved) : '—',
+                    },
+                  };
                 })}
-              </div>
-            </div>
+              />
+            </Plate>
           )}
         </>
       )}

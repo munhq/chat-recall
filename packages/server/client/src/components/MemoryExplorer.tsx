@@ -15,7 +15,7 @@ import React, { useState, useEffect, useMemo } from 'react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { SyntaxHighlighter, vscDarkPlus } from './CodeBlock';
-import { Icon, Button, Input, SourceBadge, ToolBadge, Card, Chip, Schedule, pressableProps } from './primitives';
+import { Icon, Button, Input, SourceBadge, ToolBadge, Chip, pressableProps, Schedule } from './primitives';
 import { useSidebarExtrasRegister } from '../context/sidebar-extras';
 import type {
   SourceType,
@@ -511,29 +511,28 @@ export function MemoryDetail({ item, onSessionClick, onOpenItem }: { item: Memor
 
       {links.length > 0 && (
         <div style={{ marginBottom: 28 }}>
-          <div style={{ fontSize: 12, fontWeight: 600, textTransform: 'uppercase', color: 'var(--cr-fg-3)', marginBottom: 12, letterSpacing: '0.04em' }}>
-            Connected across your memory
-          </div>
-          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
-            {links.map((link) => {
+          <Schedule
+            caption="Connected across your memory"
+            cols={[{ key: 'link', kind: 'pn' }]}
+            rows={links.map((link) => {
               const isTarget = link.source_id === item.id;
               const otherId = isTarget ? link.target_id : link.source_id;
               const otherType = isTarget ? link.target_type : link.source_type;
               const canOpen = otherType === 'session' ? !!onSessionClick : !!onOpenItem;
-              return (
-                <Card
-                  key={link.id}
-                  interactive={canOpen}
-                  onClick={canOpen ? () => (otherType === 'session' ? onSessionClick!(otherId) : onOpenItem!(otherType, otherId)) : undefined}
-                  title={canOpen ? `Open ${otherType} ${otherId}` : otherId}
-                  style={{ padding: '8px 12px', display: 'flex', alignItems: 'center', gap: 8 }}
-                >
-                  <SourceBadge source={otherType as any} />
-                  <span style={{ fontSize: 13, fontWeight: 500 }}>{otherId.slice(0, 20)}…</span>
-                </Card>
-              );
+              return {
+                id: String(link.id),
+                onSelect: canOpen ? () => (otherType === 'session' ? onSessionClick!(otherId) : onOpenItem!(otherType, otherId)) : undefined,
+                cells: {
+                  link: (
+                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
+                      <SourceBadge source={otherType as any} />
+                      <span style={{ fontSize: 13, fontWeight: 500 }}>{otherId.slice(0, 20)}…</span>
+                    </span>
+                  ),
+                },
+              };
             })}
-          </div>
+          />
         </div>
       )}
 

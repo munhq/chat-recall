@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { Icon, Chip, Metrics, Card, Avatar, IconButton, Plate, Schedule } from './primitives';
+import { Icon, Chip, Metrics, Avatar, IconButton, Plate, Schedule } from './primitives';
 import { getAnalytics, getPatterns, getSyncStatus, getSecretsSummary, type AnalyticsData, type PatternsResponse, type SyncStatus, type SecretsSummary } from '../services/api';
 
 type InsightsToolFilter = 'all' | 'claude' | 'opencode' | 'codex' | 'agy' | 'cursor' | 'hermes' | 'pi';
@@ -268,14 +268,16 @@ export default function Dashboard({ onJumpToSession, onJumpToSearch, toolFilter:
 
         {/* Cost chart */}
         {data.dailyCost.length > 0 && (
-          <Card style={{ padding: 24, marginBottom: 24 }}>
-            <div className="cr-wrap-mobile" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 18 }}>
-              <h3>Daily cost</h3>
+          <Plate
+            style={{ marginBottom: 24 }}
+            title="Daily cost"
+            tools={(
               <div style={{ display: 'flex', alignItems: 'center', gap: 14, fontSize: 12, color: 'var(--cr-fg-3)' }}>
                 <LegendDot color="var(--cr-brand-500)" label="Normal" />
                 <LegendDot color="var(--cr-warn-500)" label="Spike" />
               </div>
-            </div>
+            )}
+          >
             <div style={{ display: 'flex', alignItems: 'flex-end', gap: 3, height: 160, padding: '8px 0' }}>
               {data.dailyCost.map((v, i) => (
                 <div
@@ -305,14 +307,14 @@ export default function Dashboard({ onJumpToSession, onJumpToSearch, toolFilter:
               <span>30 days ago</span>
               <span>Today</span>
             </div>
-          </Card>
+          </Plate>
         )}
 
         {/* Two panels SHARING ONE FRAME, not two framed boxes with a gap
             between them. A gapped grid of ink frames is the card grid in
             heavier ink, which is worse than where this started. */}
         <div className="cr-plates" data-cols="2">
-          <Card style={{ padding: 24, border: 0, background: 'transparent' }}>
+          <div style={{ padding: 24 }}>
             <div className="cr-wrap-mobile" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 18 }}>
               <h3>Top tools</h3>
               <span style={{ fontSize: 12, color: 'var(--cr-fg-3)' }}>{data.tools.length} total</span>
@@ -361,9 +363,9 @@ export default function Dashboard({ onJumpToSession, onJumpToSearch, toolFilter:
                 );
               })}
             </div>
-          </Card>
+          </div>
 
-          <Card style={{ padding: 24, border: 0, background: 'transparent' }}>
+          <div style={{ padding: 24 }}>
             <div className="cr-wrap-mobile" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 18 }}>
               <h3>Top projects</h3>
               <span style={{ fontSize: 12, color: 'var(--cr-fg-3)' }}>{data.projects.length} total</span>
@@ -406,7 +408,7 @@ export default function Dashboard({ onJumpToSession, onJumpToSearch, toolFilter:
                   </div>
                 ))}
             </div>
-          </Card>
+          </div>
         </div>
 
         <PatternsSection
@@ -437,21 +439,23 @@ function PatternsSection({
 }) {
   if (!patterns) {
     return (
-      <Card style={{ padding: 24, marginTop: 24 }} data-testid="patterns-section">
-        <h3>Patterns</h3>
-        <p style={{ fontSize: 13, color: 'var(--cr-fg-3)', marginTop: 8 }}>Loading cross-session patterns…</p>
-      </Card>
+      <div data-testid="patterns-section" style={{ marginTop: 24 }}>
+        <Plate title="Patterns">
+          <p style={{ fontSize: 13, color: 'var(--cr-fg-3)', marginTop: 8 }}>Loading cross-session patterns…</p>
+        </Plate>
+      </div>
     );
   }
   const hasAnything = patterns.hotFiles.length || patterns.topics.length || patterns.redundancyPairs.length;
   if (!hasAnything) {
     return (
-      <Card style={{ padding: 24, marginTop: 24 }} data-testid="patterns-section">
-        <h3>Patterns</h3>
-        <p style={{ fontSize: 13, color: 'var(--cr-fg-3)', marginTop: 8 }}>
-          No patterns yet. They appear once your sessions have file activity behind them.
-        </p>
-      </Card>
+      <div data-testid="patterns-section" style={{ marginTop: 24 }}>
+        <Plate title="Patterns">
+          <p style={{ fontSize: 13, color: 'var(--cr-fg-3)', marginTop: 8 }}>
+            No patterns yet. They appear once your sessions have file activity behind them.
+          </p>
+        </Plate>
+      </div>
     );
   }
 
@@ -465,11 +469,12 @@ function PatternsSection({
       </div>
 
       {patterns.topics.length > 0 && (
-        <Card style={{ padding: 24, marginBottom: 16 }} data-testid="patterns-topics">
-          <h3 style={{ marginTop: 0 }}>Repeated work</h3>
-          <p style={{ fontSize: 12, color: 'var(--cr-fg-3)', margin: '4px 0 16px' }}>
-            The problem areas you keep coming back to.
-          </p>
+        <div data-testid="patterns-topics">
+        <Plate
+          title="Repeated work"
+          caption="The problem areas you keep coming back to."
+          style={{ marginBottom: 16 }}
+        >
           {/* Nine hand-rolled bordered boxes in a gapped grid — a card grid that
               did not even use the Card primitive. A schedule ranks the topics by
               how often they recur, which is the question the panel answers. */}
@@ -495,15 +500,17 @@ function PatternsSection({
               },
             }))}
           />
-        </Card>
+        </Plate>
+        </div>
       )}
 
       {patterns.hotFiles.length > 0 && (
-        <Card style={{ padding: 24, marginBottom: 16 }} data-testid="patterns-hot-files">
-          <h3 style={{ marginTop: 0 }}>Hot files</h3>
-          <p style={{ fontSize: 12, color: 'var(--cr-fg-3)', margin: '4px 0 16px' }}>
-            Touched by the most sessions. A hit in several projects is usually a copy-paste.
-          </p>
+        <div data-testid="patterns-hot-files">
+        <Plate
+          title="Hot files"
+          caption="Touched by the most sessions. A hit in several projects is usually a copy-paste."
+          style={{ marginBottom: 16 }}
+        >
           <div style={{ fontSize: 12, fontFamily: 'var(--cr-mono, monospace)' }}>
             {patterns.hotFiles.slice(0, 12).map((f) => {
               // Search by basename so the FTS5 hit lands on sessions whose
@@ -541,15 +548,17 @@ function PatternsSection({
               );
             })}
           </div>
-        </Card>
+        </Plate>
+        </div>
       )}
 
       {patterns.redundancyPairs.length > 0 && (
-        <Card style={{ padding: 24, marginBottom: 16 }} data-testid="patterns-redundancy">
-          <h3 style={{ marginTop: 0 }}>Redundancy alerts</h3>
-          <p style={{ fontSize: 12, color: 'var(--cr-fg-3)', margin: '4px 0 16px' }}>
-            Two sessions, one project, the same files. Read the older one before redoing it.
-          </p>
+        <div data-testid="patterns-redundancy">
+        <Plate
+          title="Redundancy alerts"
+          caption="Two sessions, one project, the same files. Read the older one before redoing it."
+          style={{ marginBottom: 16 }}
+        >
           {patterns.redundancyPairs.slice(0, 6).map((r, i) => {
             const projShort = r.projectPath.split('/').slice(-2).join('/') || r.projectPath;
             // Pairs are sorted; "a" tends to be more recent. Click → open the
@@ -583,7 +592,8 @@ function PatternsSection({
               </div>
             );
           })}
-        </Card>
+        </Plate>
+        </div>
       )}
     </div>
   );

@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useMemo } from 'react';
-import { Card, Chip, Input, Button, Icon, SegmentedControl, Schedule } from './primitives';
+import { Chip, Input, Button, Icon, SegmentedControl, Schedule } from './primitives';
 import type { ProjectTreeNode } from '../App';
 import { getCodeProjects, type CodeProject } from '../services/api';
 import ActivityTimeline from './ActivityTimeline';

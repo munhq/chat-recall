@@ -1,12 +1,12 @@
 /**
- * Settings dialog. Two cards — Embeddings and Summaries — each with a radio
+ * Settings dialog. Two plates — Embeddings and Summaries — each with a radio
  * to pick a provider and provider-specific fields. The "Test" button validates
  * the current config without saving (POST /api/settings/test). API keys are
  * masked on the wire (••••xxxx); leaving the masked value untouched preserves
  * the stored key on save.
  */
 import React, { useEffect, useMemo, useState } from 'react';
-import { Icon, Button } from './primitives';
+import { Icon, Button, Plate } from './primitives';
 import ProjectsSettingsCard from './ProjectsSettingsCard';
 import {
   getSettings,
@@ -340,8 +340,8 @@ function EmbeddingCard({
   );
 
   return (
-    <Card title="Search & embeddings"
-      hint="Powers semantic search. Keyword (full-text) search is the default and works without any provider.">
+    <Plate title="Search & embeddings"
+      caption="Powers semantic search. Keyword (full-text) search is the default and works without any provider." style={{ marginBottom: 16 }}>
       {renderGroup('No setup', recommended, 'ok')}
       {renderGroup('Local', local)}
       {renderGroup('Hosted APIs', cloud)}
@@ -411,13 +411,13 @@ function EmbeddingCard({
         </Fields>
       )}
 
-      <CardActions>
+      <SectionActions>
         <Button variant="outline" onClick={onTest} disabled={testing}>
           {testing ? 'Testing…' : 'Test connection'}
         </Button>
         {testResult && <TestResultLine result={testResult} />}
-      </CardActions>
-    </Card>
+      </SectionActions>
+    </Plate>
   );
 }
 
@@ -561,8 +561,8 @@ function SummaryCard({
   const [showOther, setShowOther] = useState(false);
 
   return (
-    <Card title="Session summaries"
-      hint="Generate short summaries of indexed sessions. Auto-detects an installed CLI on first launch.">
+    <Plate title="Session summaries"
+      caption="Generate short summaries of indexed sessions. Auto-detects an installed CLI on first launch." style={{ marginBottom: 16 }}>
       <ChoiceGroup
         title={detected.length ? 'Detected on this machine' : 'Local CLIs (none detected)'}
         accent="ok"
@@ -647,13 +647,13 @@ function SummaryCard({
         </Fields>
       )}
 
-      <CardActions>
+      <SectionActions>
         <Button variant="outline" onClick={onTest} disabled={testing}>
           {testing ? 'Testing…' : 'Test connection'}
         </Button>
         {testResult && <TestResultLine result={testResult} />}
-      </CardActions>
-    </Card>
+      </SectionActions>
+    </Plate>
   );
 }
 
@@ -711,8 +711,8 @@ function SourcesCard({ value, onChange }: { value: SourceSettings; onChange: (v:
   );
 
   return (
-    <Card title="Sources"
-      hint="Pick exactly which surfaces chat-recall indexes. Anything off here never enters search, summary, or sync.">
+    <Plate title="Sources"
+      caption="Pick exactly which surfaces chat-recall indexes. Anything off here never enters search, summary, or sync." style={{ marginBottom: 16 }}>
       {groupRow('Claude Code',  'claude',
         ['sessions','plans','tasks','pasteCache','history','skills','agents','commands','hooks','plugins'])}
       {groupRow('OpenCode',     'opencode', ['sessions','plans','todos','skills'])}
@@ -757,7 +757,7 @@ function SourcesCard({ value, onChange }: { value: SourceSettings; onChange: (v:
             })} />
         </Fields>
       </Disclosure>
-    </Card>
+    </Plate>
   );
 }
 
@@ -773,8 +773,8 @@ function PrivacyCard({
   syncEnabled: boolean;
 }) {
   return (
-    <Card title="Privacy"
-      hint="Strip secrets, paths, and tool output before they enter the index. Recommended ON when Sync is enabled.">
+    <Plate title="Privacy"
+      caption="Strip secrets, paths, and tool output before they enter the index. Recommended ON when Sync is enabled." style={{ marginBottom: 16 }}>
       {syncEnabled && !value.redactIndex && (
         <Banner kind="error">Sync is on but index redaction is off. Secrets in your index would be uploaded.</Banner>
       )}
@@ -803,7 +803,7 @@ function PrivacyCard({
             onChange({ ...value, projectAllowlist: list.length ? list : undefined });
           }} />
       </Fields>
-    </Card>
+    </Plate>
   );
 }
 
@@ -825,8 +825,8 @@ function SyncCard({
   const tools: Array<'claude' | 'opencode' | 'codex' | 'agy' | 'cursor' | 'hermes' | 'pi'> = ['claude','opencode','codex','agy','cursor','hermes','pi'];
 
   return (
-    <Card title="Sync to remote"
-      hint="Upload redacted session data to a chat-recall server (SaaS or self-host). Raw chat content is redacted before it leaves the device; disable Raw archives if you only want derived summaries.">
+    <Plate title="Sync to remote"
+      caption="Upload redacted session data to a chat-recall server (SaaS or self-host). Raw chat content is redacted before it leaves the device; disable Raw archives if you only want derived summaries." style={{ marginBottom: 16 }}>
       <Fields>
         <BoolRow label="Enable sync"
           help="Master switch. If it is off, nothing leaves the device, ever."
@@ -897,7 +897,7 @@ function SyncCard({
             onChange({ ...value, excludePreviewPatterns: list.length ? list : undefined });
           }} />
       </Fields>
-    </Card>
+    </Plate>
   );
 }
 
@@ -926,20 +926,7 @@ function BoolRow({
 
 // ── Form primitives ─────────────────────────────────────────────────────
 
-function Card({ title, hint, children }: { title: string; hint?: string; children: React.ReactNode }) {
-  return (
-    <section style={{
-      background: 'var(--cr-ink-0)', border: 'var(--cr-frame-w) solid var(--cr-frame)',
-      borderRadius: 0, padding: 20, marginBottom: 16,
-    }}>
-      <h3 style={{ margin: 0, fontSize: 14, fontWeight: 600, marginBottom: 4 }}>{title}</h3>
-      {hint && <p style={{ margin: 0, marginBottom: 16, fontSize: 12, color: 'var(--cr-fg-3)' }}>{hint}</p>}
-      {children}
-    </section>
-  );
-}
-
-function CardActions({ children }: { children: React.ReactNode }) {
+function SectionActions({ children }: { children: React.ReactNode }) {
   return <div style={{ display: 'flex', alignItems: 'center', gap: 12, marginTop: 16 }}>{children}</div>;
 }
 

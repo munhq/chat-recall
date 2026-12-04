@@ -4,7 +4,7 @@ import { useUrlState } from '../services/url-state';
 import remarkGfm from 'remark-gfm';
 import { SyntaxHighlighter, vscDarkPlus } from './CodeBlock';
 import * as diff from 'diff';
-import { Icon, Button, Chip, ToolBadge, SegmentedControl, Card, Schedule, Plate } from './primitives';
+import { Icon, Button, Chip, ToolBadge, SegmentedControl, Schedule, Plate } from './primitives';
 import type {
   Message,
   SearchResult,
@@ -2388,28 +2388,15 @@ function StructuredSummary({
 
   return (
     <div data-testid="conversation-summary">
-      <Card style={{ padding: 20, borderColor: 'var(--cr-brand-line)' }}>
-        <div style={{ display: 'flex', alignItems: 'flex-start', gap: 10, marginBottom: 18 }}>
-          <span style={{
-            width: 24, height: 24, display: 'inline-flex', alignItems: 'center',
-            justifyContent: 'center', background: 'var(--cr-brand-500)',
-            borderRadius: 0, flexShrink: 0, marginTop: 1,
-          }}>
-            <Icon name="file" size={13} style={{ color: 'var(--cr-on-brand)' }} />
-          </span>
-          <div style={{ flex: 1 }}>
-            <div style={{ fontSize: 13, fontWeight: 600, color: 'var(--cr-fg-1)', letterSpacing: '-0.005em' }}>
-              AI Summary
-            </div>
-            <div style={{ fontSize: 12, color: 'var(--cr-fg-3)' }}>
-              {override
-                ? 'Just regenerated — not yet persisted to search index'
-                : "Generated summary of this session's activity"}
-            </div>
-          </div>
-          {regenButton}
-        </div>
-
+      <Plate
+        no={1}
+        tone="brand"
+        title="AI Summary"
+        caption={override
+          ? 'Just regenerated — not yet persisted to search index'
+          : "Generated summary of this session's activity"}
+        tools={regenButton}
+      >
         {regenError && (
           <div style={{ marginBottom: 12, padding: '8px 12px', background: 'var(--cr-err-surf)',
                         border: '1px solid var(--cr-err-line)', borderRadius: 0,
@@ -2425,7 +2412,7 @@ function StructuredSummary({
         }}>
           <ReactMarkdown remarkPlugins={[remarkGfm]}>{displaySummary}</ReactMarkdown>
         </div>
-      </Card>
+      </Plate>
     </div>
   );
 }
@@ -2444,25 +2431,12 @@ function StructuredFirstPrompt({ firstPrompt }: { firstPrompt: string }) {
 
   return (
     <div data-testid="conversation-first-prompt">
-      <Card style={{ padding: 20, borderColor: 'var(--cr-info-line)' }}>
-        <div style={{ display: 'flex', alignItems: 'flex-start', gap: 10, marginBottom: 18 }}>
-          <span style={{
-            width: 24, height: 24, display: 'inline-flex', alignItems: 'center',
-            justifyContent: 'center', background: 'var(--cr-info-500)',
-            borderRadius: 0, flexShrink: 0, marginTop: 1,
-          }}>
-            <Icon name="message" size={13} style={{ color: 'var(--cr-on-info)' }} />
-          </span>
-          <div>
-            <div style={{ fontSize: 13, fontWeight: 600, color: 'var(--cr-fg-1)', letterSpacing: '-0.005em' }}>
-              First Prompt
-            </div>
-            <div style={{ fontSize: 12, color: 'var(--cr-fg-3)' }}>
-              The user's opening message for this session
-            </div>
-          </div>
-        </div>
-
+      <Plate
+        no={2}
+        tone="info"
+        title="First Prompt"
+        caption="The user's opening message for this session"
+      >
         <div style={{
           fontSize: 14,
           lineHeight: 1.7,
@@ -2472,7 +2446,7 @@ function StructuredFirstPrompt({ firstPrompt }: { firstPrompt: string }) {
         }}>
           <ReactMarkdown remarkPlugins={[remarkGfm]}>{firstPrompt}</ReactMarkdown>
         </div>
-      </Card>
+      </Plate>
     </div>
   );
 }
@@ -2582,7 +2556,7 @@ function DiffPanel({
         const base = f.file.split('/').pop() || f.file;
         const dir = f.file.slice(0, f.file.length - base.length);
         return (
-          <Card key={f.file || `file-${idx}`} style={{ padding: 0, overflow: 'hidden' }}>
+          <Plate flush key={f.file || `file-${idx}`} style={{ overflow: 'hidden' }}>
             <button
               type="button"
               onClick={() => toggle(f.file)}
@@ -2649,7 +2623,7 @@ function DiffPanel({
                 )}
               </div>
             )}
-          </Card>
+          </Plate>
         );
       })}
     </div>
@@ -2693,7 +2667,7 @@ function CommitsPanel({
         caption={`Across ${data.repos.length} repositor${data.repos.length === 1 ? 'y' : 'ies'}.`}
       />
       {data.repos.map(r => (
-        <Card key={r.repo} style={{ padding: 16 }}>
+        <Plate key={r.repo}>
           <div style={{ display: 'flex', alignItems: 'baseline', gap: 8, marginBottom: 10 }}>
             <span style={{ fontSize: 14, fontWeight: 700, color: 'var(--cr-fg-1)' }}>{r.repoName}</span>
             <span style={{ fontSize: 12, color: 'var(--cr-fg-3)', fontFamily: 'var(--cr-font-annot)' }}>{r.repo}</span>
@@ -2723,7 +2697,7 @@ function CommitsPanel({
               </div>
             ))}
           </div>
-        </Card>
+        </Plate>
       ))}
     </div>
   );

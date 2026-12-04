@@ -8,7 +8,7 @@
  */
 
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { Card, Chip, Input, ToolBadge, Button, SegmentedControl, Icon, pressableProps, Plate, Schedule, Note } from './primitives';
+import { Chip, Input, ToolBadge, Button, SegmentedControl, Icon, pressableProps, Plate, Schedule, Note } from './primitives';
 import { formatMoney } from '../utils/money';
 import { useSidebarExtrasRegister } from '../context/sidebar-extras';
 import { TOOLKIT_TOOL_IDS as TOOL_IDS, VALID_TOOL_FILTERS, type ToolkitToolId as ToolId } from '../services/tools';

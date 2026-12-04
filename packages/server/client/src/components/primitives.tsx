@@ -674,52 +674,6 @@ export const Input = React.forwardRef<HTMLInputElement, InputProps>(
 );
 
 
-// ────────────────────────────── Card ──────────────────────────────
-interface CardProps extends React.HTMLAttributes<HTMLDivElement> {
-  interactive?: boolean;
-}
-
-export function Card({ children, style, interactive, onClick, ...rest }: CardProps) {
-  const [hov, setHov] = useState(false);
-  const [foc, setFoc] = useState(false);
-  // A card that both looks interactive AND has a click handler is a real
-  // control: give it button semantics + keyboard operation + a focus ring so
-  // it isn't a mouse-only dead end.
-  const clickable = interactive && !!onClick;
-  return (
-    <div
-      onClick={onClick}
-      role={clickable ? 'button' : undefined}
-      tabIndex={clickable ? 0 : undefined}
-      onKeyDown={clickable ? (e) => {
-        if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); (onClick as React.MouseEventHandler<HTMLDivElement>)(e as unknown as React.MouseEvent<HTMLDivElement>); }
-      } : undefined}
-      onFocus={clickable ? () => setFoc(true) : undefined}
-      onBlur={clickable ? () => setFoc(false) : undefined}
-      onMouseEnter={interactive ? () => setHov(true) : undefined}
-      onMouseLeave={interactive ? () => setHov(false) : undefined}
-      style={{
-        // A plate, not a card: the 1.5px ink frame on the sheet's own ground.
-        // Hover moves the FILL, not the frame weight — a frame that thickens on
-        // hover reads as a layout shift.
-        background: hov ? 'var(--cr-ink-1)' : 'var(--cr-ink-0)',
-        border: 'var(--cr-frame-w) solid var(--cr-frame)',
-        borderRadius: 0,
-        padding: 20,
-        minWidth: 0,
-        transition: 'background var(--cr-dur-fast) var(--cr-ease)',
-        cursor: interactive ? 'pointer' : 'default',
-        outline: 'none',
-        boxShadow: foc ? 'var(--cr-focus-ring)' : undefined,
-        ...style,
-      }}
-      {...rest}
-    >
-      {children}
-    </div>
-  );
-}
-
 // ═════════════════════════════════════════════════════════════════════════════
 // DRAWING FURNITURE
 //

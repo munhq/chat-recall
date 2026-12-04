@@ -17,7 +17,7 @@
  * verbatim — but only because of that, not because it is escaped.
  */
 import React, { useEffect, useMemo, useState } from 'react';
-import { Card, Chip } from './primitives';
+import { Chip, Plate } from './primitives';
 import { getCollectorEvents, type CollectorEvent } from '../services/api';
 
 /** Failure kinds get a warning chip; everything else is informational. */
@@ -125,7 +125,7 @@ export default function CollectorEvents() {
       {shown.length === 0 ? (
         <div style={{ color: 'var(--cr-fg-3)', fontSize: 12 }}>Nothing matches those filters.</div>
       ) : (
-        <Card style={{ padding: 0, overflow: 'hidden' }}>
+        <Plate flush style={{ overflow: 'hidden' }}>
           <div style={{ overflowX: 'auto' }}>
             <table className="cr-schedule" style={{ width: '100%', borderCollapse: 'collapse', fontSize: 12.5 }}>
               <thead>
@@ -160,7 +160,7 @@ export default function CollectorEvents() {
               </tbody>
             </table>
           </div>
-        </Card>
+        </Plate>
       )}
     </div>
   );

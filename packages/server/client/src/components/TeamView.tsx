@@ -4,7 +4,7 @@ import {
   getMe, getTeamActivity, listMyShares, addShare, removeShare, setActiveTeam, getActiveTeam,
   type TeamActivityResponse, type ProjectShare,
 } from '../services/api';
-import { Button, Card, Chip, Avatar, Input, Metrics, Schedule } from './primitives';
+import { Button, Chip, Avatar, Input, Metrics, Plate, Schedule } from './primitives';
 
 /**
  * Team — "what did each teammate do, per project", plus the per-project sharing
@@ -118,7 +118,7 @@ export default function TeamView({ onOpenProject }: { onOpenProject?: (projectId
         ) : byMember.map((m) => {
           const total = m.rows.reduce((n, r) => n + r.sessions, 0);
           return (
-            <Card key={m.label} style={{ marginBottom: 12, padding: 14 }}>
+            <Plate key={m.label} style={{ marginBottom: 12 }}>
               <div className="team-member">
                 <Avatar name={m.label} />
                 <div className="team-member-name">{m.label}{m.isMe && <Chip kind="brand" size="sm">you</Chip>}</div>
@@ -142,7 +142,7 @@ export default function TeamView({ onOpenProject }: { onOpenProject?: (projectId
                 }))}
                 empty="No shared projects for this member."
               />
-            </Card>
+            </Plate>
           );
         })}
       </section>

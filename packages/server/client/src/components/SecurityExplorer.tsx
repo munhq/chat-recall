@@ -19,7 +19,7 @@
  */
 
 import React, { useEffect, useMemo, useState } from 'react';
-import { Card, Chip, SegmentedControl, Button, Icon, Schedule, Note, Plate } from './primitives';
+import { Chip, SegmentedControl, Button, Icon, Schedule, Note, Plate } from './primitives';
 import { stripToolPrefix } from '../services/tools';
 import {
   getSecretsSummary, getFlaggedSessions, getSecretsByRule, getDistinctSecrets,
@@ -455,15 +455,15 @@ export default function SecurityExplorer({ onSessionClick, focusSession }: Props
       />
 
       {error && (
-        <Card style={{ padding: 14, marginBottom: 12, borderColor: 'var(--cr-err-500)' }}>
+        <Plate className="cr-plate-err" style={{ marginBottom: 12 }}>
           <span style={{ color: 'var(--cr-err-500)' }}>Error: {error}</span>
-        </Card>
+        </Plate>
       )}
 
       {/* The five-lens strip is 465px wide and a phone is 390px. The STRIP
           pans, which is what a tab strip does; the page must not, because a
           panning page moves the content you are reading. */}
-      <Card style={{ padding: 12, marginBottom: 14, display: 'flex', gap: 14, alignItems: 'center', flexWrap: 'wrap', minWidth: 0 }}>
+      <div style={{ marginBottom: 14, display: 'flex', gap: 14, alignItems: 'center', flexWrap: 'wrap', minWidth: 0 }}>
         <div className="cr-segmented-scroll" style={{ marginBottom: 0, minWidth: 0, maxWidth: '100%' }}>
         {/* FOUR VIEWS OF ONE DATASET. "Custom rules" was a fifth option here
             and it is not a view — it is configuration, and it changes what the
@@ -498,7 +498,7 @@ export default function SecurityExplorer({ onSessionClick, focusSession }: Props
           />
           Show resolved
         </label>
-      </Card>
+      </div>
 
       {loading && <div style={{ color: 'var(--cr-fg-3)', fontSize: 13, padding: 16 }}>Loading…</div>}
 
@@ -531,14 +531,16 @@ export default function SecurityExplorer({ onSessionClick, focusSession }: Props
             </div>
           )}
           {shownAction.length === 0 && (
-            <Card style={{ padding: 40, textAlign: 'center', color: 'var(--cr-fg-3)' }}>
-              <div style={{ fontSize: 14, marginBottom: 6, color: 'var(--cr-ok-500)' }}>
-                No critical or high-severity secrets detected
+            <Plate>
+              <div style={{ textAlign: 'center', color: 'var(--cr-fg-3)' }}>
+                <div style={{ fontSize: 14, marginBottom: 6, color: 'var(--cr-ok-500)' }}>
+                  No critical or high-severity secrets detected
+                </div>
+                <div style={{ fontSize: 12 }}>
+                  Run <code>chat-recall sync</code> where your sessions live. Secrets are masked before they ship.
+                </div>
               </div>
-              <div style={{ fontSize: 12 }}>
-                Run <code>chat-recall sync</code> where your sessions live. Secrets are masked before they ship.
-              </div>
-            </Card>
+            </Plate>
           )}
 
           <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
@@ -548,9 +550,8 @@ export default function SecurityExplorer({ onSessionClick, focusSession }: Props
               const firstOfRule = !toldImpact.has(s.type.label);
               toldImpact.add(s.type.label);
               return (
-                <Card
+                <Plate
                   key={s.preview}
-                  style={{ padding: 14 }}
                 >
                   {/* Header row: glyph + label + preview + chips */}
                   <div style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
@@ -681,7 +682,7 @@ export default function SecurityExplorer({ onSessionClick, focusSession }: Props
                       </div>
                     </div>
                   )}
-                </Card>
+                </Plate>
               );
             }); })()}
           </div>
@@ -762,7 +763,7 @@ export default function SecurityExplorer({ onSessionClick, focusSession }: Props
 
       {/* ── BY RULE ─────────────────────────────────────────────── */}
       {!loading && lens === 'rules' && (
-        <Card style={{ padding: 0 }}>
+        <Plate flush>
           <div className="cr-tablescroll">
           <table className="cr-schedule" style={{ width: '100%', borderCollapse: 'collapse', fontSize: 12 }}>
             <thead>
@@ -795,12 +796,12 @@ export default function SecurityExplorer({ onSessionClick, focusSession }: Props
             </tbody>
           </table>
           </div>
-        </Card>
+        </Plate>
       )}
 
       {/* ── BY PROJECT ──────────────────────────────────────────── */}
       {!loading && lens === 'projects' && (
-        <Card style={{ padding: 0 }}>
+        <Plate flush>
           <div className="cr-tablescroll">
           <table className="cr-schedule" style={{ width: '100%', borderCollapse: 'collapse', fontSize: 12 }}>
             <thead>
@@ -850,7 +851,7 @@ export default function SecurityExplorer({ onSessionClick, focusSession }: Props
             </tbody>
           </table>
           </div>
-        </Card>
+        </Plate>
       )}
 
       {/* ── CUSTOM RULES (CRUD) ─────────────────────────────────── */}
@@ -864,10 +865,9 @@ export default function SecurityExplorer({ onSessionClick, focusSession }: Props
           {sessions.map(s => {
             const tone: 'err' | 'warn' = s.agreement >= 2 ? 'err' : 'warn';
             return (
-              <Card
+              <Plate
                 key={s.sessionId}
-                style={{ padding: 12, cursor: onSessionClick ? 'pointer' : 'default' }}
-                onClick={() => onSessionClick?.(s.sessionId)}
+                style={{ cursor: onSessionClick ? 'pointer' : 'default' }}
               >
                 <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
                   <Chip kind={tone} size="sm">{s.agreement === 1 ? '1 detector' : `${s.agreement} agree`}</Chip>
@@ -881,7 +881,7 @@ export default function SecurityExplorer({ onSessionClick, focusSession }: Props
                     <Chip key={d} kind="neutral" size="sm">{d} {n}</Chip>
                   ))}
                 </div>
-              </Card>
+              </Plate>
             );
           })}
         </div>
@@ -908,7 +908,7 @@ function ManagedPackCard({ pack }: { pack?: ServedRulePack }) {
   const managed = (pack?.rules || []).filter((r) => r.source === 'pack');
   if (!managed.length) return null;
   return (
-    <Card style={{ padding: 14 }}>
+    <Plate>
       <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
         <Chip kind="ok" size="sm">{managed.length} managed rules active</Chip>
         <span style={{ fontSize: 12, color: 'var(--cr-fg-2)' }}>
@@ -931,7 +931,7 @@ function ManagedPackCard({ pack }: { pack?: ServedRulePack }) {
           ))}
         </div>
       )}
-    </Card>
+    </Plate>
   );
 }
 
@@ -1005,7 +1005,7 @@ function CustomRulesPanel({ onChanged }: { onChanged: () => void }) {
       </Note>
 
       {/* List */}
-      <Card style={{ padding: 0 }}>
+      <Plate flush>
         <div className="cr-tablescroll">
         <table className="cr-schedule" style={{ width: '100%', borderCollapse: 'collapse', fontSize: 12 }}>
           <thead>
@@ -1040,25 +1040,22 @@ function CustomRulesPanel({ onChanged }: { onChanged: () => void }) {
           </tbody>
         </table>
         </div>
-      </Card>
+      </Plate>
 
       {!editing && (
-        <Card style={{ padding: 14 }}>
+        <div>
           <button
             onClick={() => setEditing({ name: '', regex: '', severity: 'high', enabled: 1 })}
             style={{ background: 'var(--cr-brand-500)', color: 'var(--cr-on-brand)', border: 0, padding: '8px 14px', borderRadius: 0, cursor: 'pointer', fontWeight: 600 }}
           >
             + Add rule
           </button>
-        </Card>
+        </div>
       )}
 
       {/* Edit form */}
       {editing && (
-        <Card style={{ padding: 14 }}>
-          <div style={{ fontSize: 14, fontWeight: 700, marginBottom: 10, color: 'var(--cr-fg-1)' }}>
-            {editing.id ? 'Edit rule' : 'New rule'}
-          </div>
+        <Plate title={editing.id ? 'Edit rule' : 'New rule'}>
           {error && <div style={{ color: 'var(--cr-err-500)', fontSize: 12, marginBottom: 8 }}>{error}</div>}
           <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
             <label style={{ fontSize: 12, color: 'var(--cr-fg-3)' }}>
@@ -1129,15 +1126,14 @@ function CustomRulesPanel({ onChanged }: { onChanged: () => void }) {
               <button onClick={() => { setEditing(null); setError(null); }} style={{ background: 'transparent', color: 'var(--cr-fg-2)', border: '1px solid var(--cr-line-1)', padding: '8px 14px', borderRadius: 0, cursor: 'pointer' }}>Cancel</button>
             </div>
           </div>
-        </Card>
+        </Plate>
       )}
 
       {/* Test sandbox — paste sample text + regex, see what matches without saving */}
-      <Card style={{ padding: 14 }}>
-        <div style={{ fontSize: 13, fontWeight: 700, marginBottom: 8, color: 'var(--cr-fg-1)' }}>Test sandbox</div>
-        <div style={{ fontSize: 12, color: 'var(--cr-fg-3)', marginBottom: 10 }}>
-          Paste a sample and a regex to see what would match — useful for catching backwards regexes before saving.
-        </div>
+      <Plate
+        title="Test sandbox"
+        caption="Paste a sample and a regex to see what would match — useful for catching backwards regexes before saving."
+      >
         <textarea
           value={testSample}
           onChange={(e) => setTestSample(e.target.value)}
@@ -1165,7 +1161,7 @@ function CustomRulesPanel({ onChanged }: { onChanged: () => void }) {
             ))}
           </div>
         )}
-      </Card>
+      </Plate>
     </div>
   );
 }

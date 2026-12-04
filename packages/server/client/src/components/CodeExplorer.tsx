@@ -13,7 +13,7 @@
  */
 
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { Card, Chip, SegmentedControl, Metrics, Button, Icon, Schedule, Plate } from './primitives';
+import { Chip, SegmentedControl, Metrics, Button, Icon, Schedule, Plate } from './primitives';
 import { summaryTitle } from '../utils/clean';
 import ForceGraph from './ForceGraph';
 import {
@@ -267,44 +267,54 @@ export default function CodeExplorer({ projectFilter, embedded, onSessionClick }
 }
 
 // ── Lists ───────────────────────────────────────────────────────────────────
-function Row({ onClick, left, right }: { onClick: () => void; left: React.ReactNode; right?: React.ReactNode }) {
-  return (
-    <Card interactive onClick={onClick} style={{ display: 'flex', alignItems: 'center', gap: 10, padding: '10px 14px', marginBottom: 6, cursor: 'pointer' }}>
-      <div style={{ minWidth: 0, flex: 1 }}>{left}</div>
-      {right}
-      <Icon name="more" size={16} style={{ opacity: 0.4 }} />
-    </Card>
-  );
-}
-
 export function ActionList({ actions, onOpen, queuedIds }: { actions: CodeAction[]; onOpen: (a: CodeAction) => void; queuedIds: Set<string> }) {
   if (!actions.length) return <Empty>No action items — clean, or not indexed yet.</Empty>;
-  return <>{actions.map((a) => (
-    <Row key={a.id} onClick={() => onOpen(a)}
-      left={<div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-        <Chip kind={PRI_CHIP[a.pri] ?? 'neutral'} size="sm">{PRI_LABEL[a.pri] ?? 'P?'}</Chip>
-        <span style={{ fontWeight: 500 }}>{a.title}</span>
-        <Chip kind="mono" size="sm">{a.category}</Chip>
-      </div>}
-      right={<>
-        {a.status === 'done' && <Chip kind="ok" size="sm">done</Chip>}
-        {a.status !== 'done' && queuedIds.has(a.id) && <Chip kind="brand" size="sm">queued</Chip>}
-      </>}
-    />
-  ))}</>;
+  return <Schedule
+    cols={[
+      { key: 'item', kind: 'pn' },
+      { key: 'category', head: 'Category', optional: true },
+      { key: 'status', head: 'Status', optional: true },
+    ]}
+    rows={actions.map((a) => ({
+      id: a.id,
+      onSelect: () => onOpen(a),
+      cells: {
+        item: (
+          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
+            <Chip kind={PRI_CHIP[a.pri] ?? 'neutral'} size="sm">{PRI_LABEL[a.pri] ?? 'P?'}</Chip>
+            <span style={{ fontWeight: 500 }}>{a.title}</span>
+          </span>
+        ),
+        category: <Chip kind="mono" size="sm">{a.category}</Chip>,
+        status: a.status === 'done'
+          ? <Chip kind="ok" size="sm">done</Chip>
+          : queuedIds.has(a.id) ? <Chip kind="brand" size="sm">queued</Chip> : null,
+      },
+    }))}
+  />;
 }
 
 export function FindingList({ findings, onOpen }: { findings: CodeFinding[]; onOpen: (f: CodeFinding) => void }) {
   if (!findings.length) return <Empty>Nothing here — nice.</Empty>;
-  return <>{findings.map((f) => (
-    <Row key={f.id} onClick={() => onOpen(f)}
-      left={<div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-        <Chip kind={SEV_CHIP[f.severity] ?? 'neutral'} size="sm">{f.severity}</Chip>
-        <span style={{ fontWeight: 500 }}>{f.title}</span>
-      </div>}
-      right={<span className="mono" style={{ color: 'var(--cr-fg-3)', fontSize: 12 }}>{f.file ? `${f.file}${f.line ? ':' + f.line : ''}` : ''}</span>}
-    />
-  ))}</>;
+  return <Schedule
+    cols={[
+      { key: 'finding', kind: 'pn' },
+      { key: 'location', head: 'Location', kind: 'cmd', optional: true },
+    ]}
+    rows={findings.map((f) => ({
+      id: f.id,
+      onSelect: () => onOpen(f),
+      cells: {
+        finding: (
+          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
+            <Chip kind={SEV_CHIP[f.severity] ?? 'neutral'} size="sm">{f.severity}</Chip>
+            <span style={{ fontWeight: 500 }}>{f.title}</span>
+          </span>
+        ),
+        location: f.file ? `${f.file}${f.line ? ':' + f.line : ''}` : '',
+      },
+    }))}
+  />;
 }
 
 export function StructureView({ findings, buckets, coupling, onOpen, onBucket }: { findings: CodeFinding[]; buckets?: CodeProject['map']['buckets']; coupling?: CodeProject['map']['coupling']; onOpen: (f: CodeFinding) => void; onBucket: (kind: string, file: string) => void }) {
@@ -378,25 +388,39 @@ export function StructureView({ findings, buckets, coupling, onOpen, onBucket }:
 export function HotspotTable({ hotspots, onOpen }: { hotspots: CodeHotspot[]; onOpen: (h: CodeHotspot) => void }) {
   if (!hotspots.length) return <Empty>No hotspots (no churn × complexity signal).</Empty>;
   const max = hotspots[0]?.score || 1;
-  return <>{hotspots.map((h) => (
-    <Row key={h.id} onClick={() => onOpen(h)}
-      left={<div>
-        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-          <span className="mono" style={{ fontSize: 13 }}>{h.file}</span>
-          {h.aiAuthored && <Chip kind="brand" size="sm">AI</Chip>}
-        </div>
-        <div style={{ height: 4, background: 'var(--cr-line-1)', borderRadius: 0, marginTop: 6, width: '100%', maxWidth: 220 }}>
-          <div style={{ height: '100%', width: `${Math.round((h.score / max) * 100)}%`, background: 'var(--cr-warn-500)', borderRadius: 0 }} />
-        </div>
-        {h.suggestion && <div style={{ fontSize: 12, color: 'var(--cr-fg-3)', marginTop: 4 }}>{h.suggestion}</div>}
-      </div>}
-      right={<span
-        className="mono"
-        style={{ color: 'var(--cr-fg-3)', fontSize: 12, cursor: 'help' }}
-        title={`churn ${h.churn} — times this file changed · cx ${h.complexity} — cyclomatic complexity · ${h.score} — hotspot score (churn × complexity)`}
-      >churn {h.churn} · cx {h.complexity} · {h.score}</span>}
+  return (
+    <Schedule
+      cols={[
+        { key: 'hotspot', kind: 'pn' },
+        { key: 'metrics', head: 'churn · cx · score', kind: 'cmd', optional: true },
+      ]}
+      rows={hotspots.map((h) => ({
+        id: String(h.id),
+        onSelect: () => onOpen(h),
+        cells: {
+          hotspot: (
+            <div>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                <span className="mono" style={{ fontSize: 13 }}>{h.file}</span>
+                {h.aiAuthored && <Chip kind="brand" size="sm">AI</Chip>}
+              </div>
+              <div style={{ height: 4, background: 'var(--cr-line-1)', borderRadius: 0, marginTop: 6, width: '100%', maxWidth: 220 }}>
+                <div style={{ height: '100%', width: `${Math.round((h.score / max) * 100)}%`, background: 'var(--cr-warn-500)', borderRadius: 0 }} />
+              </div>
+              {h.suggestion && <div style={{ fontSize: 12, color: 'var(--cr-fg-3)', marginTop: 4 }}>{h.suggestion}</div>}
+            </div>
+          ),
+          metrics: (
+            <span
+              className="mono"
+              style={{ color: 'var(--cr-fg-3)', fontSize: 12, cursor: 'help' }}
+              title={`churn ${h.churn} — times this file changed · cx ${h.complexity} — cyclomatic complexity · ${h.score} — hotspot score (churn × complexity)`}
+            >churn {h.churn} · cx {h.complexity} · {h.score}</span>
+          ),
+        },
+      }))}
     />
-  ))}</>;
+  );
 }
 
 // ── Dependency map: files colored by coupling ROLE ───────────────────────────
@@ -487,14 +511,14 @@ export function DependencyMap({ map }: { map?: CodeProject['map'] }) {
       }));
       const edges = (map.fileEdges || []).filter((e) => fset.has(e.from) && fset.has(e.to));
       return (
-        <Card style={{ padding: 12, overflow: 'auto' }}>
+        <Plate style={{ overflow: 'auto' }}>
           <RoleLegend counts={counts} />
           <div style={{ color: 'var(--cr-fg-3)', fontSize: 12, marginBottom: 8 }}>
             {files.length} coupled files · {edges.length} imports
             {counts.island ? ` · ${counts.island} islands hidden (see Structure)` : ''} · dot size = symbols · scroll to zoom, drag to pan
           </div>
           <CircleGraph nodes={nodes} edges={edges} />
-        </Card>
+        </Plate>
       );
     }
   }
@@ -502,10 +526,10 @@ export function DependencyMap({ map }: { map?: CodeProject['map'] }) {
   // Fallback: package view (older indexes without coupling data).
   const nodes = map.nodes.slice(0, 40).map((n) => ({ id: n.file, label: n.file.split('/').pop() || n.file, symbols: n.symbols }));
   return (
-    <Card style={{ padding: 12, overflow: 'auto' }}>
+    <Plate style={{ overflow: 'auto' }}>
       <div style={{ color: 'var(--cr-fg-3)', fontSize: 12, marginBottom: 8 }}>{nodes.length} packages · {map.edges.length} dependency edges</div>
       <CircleGraph nodes={nodes} edges={map.edges} />
-    </Card>
+    </Plate>
   );
 }
 
@@ -706,7 +730,7 @@ export function RecommendationsView({ recs, dismissed, projectId, onApplied }: {
   return (
     <div data-testid="recs-list">
       {recs.map((r) => (
-        <Card key={r.id} style={{ padding: 16, marginBottom: 10 }}>
+        <Plate key={r.id} style={{ marginBottom: 10 }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 6 }}>
             <Chip kind={REC_CHIP[r.severity] ?? 'neutral'} size="sm">{r.severity}</Chip>
             <strong>{r.title}</strong>
@@ -753,7 +777,7 @@ export function RecommendationsView({ recs, dismissed, projectId, onApplied }: {
               <Button variant="secondary" onClick={() => { setDismissing(null); setReason(''); }}>Cancel</Button>
             </div>
           )}
-        </Card>
+        </Plate>
       ))}
       {dismissed.length > 0 && (
         <div style={{ marginTop: 14 }}>
@@ -763,7 +787,7 @@ export function RecommendationsView({ recs, dismissed, projectId, onApplied }: {
           {showDismissed && (
             <div style={{ marginTop: 10 }} data-testid="recs-dismissed-list">
               {dismissed.map((r) => (
-                <Card key={r.id} style={{ padding: 12, marginBottom: 8, opacity: 0.7 }}>
+                <Plate key={r.id} style={{ marginBottom: 8, opacity: 0.7 }}>
                   <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 4 }}>
                     <Chip kind="neutral" size="sm">dismissed</Chip>
                     <strong style={{ fontWeight: 500 }}>{r.title}</strong>
@@ -779,7 +803,7 @@ export function RecommendationsView({ recs, dismissed, projectId, onApplied }: {
                     </Button>
                     {msg[r.id] && <span style={{ fontSize: 12, color: 'var(--cr-fg-2)' }}>{msg[r.id]}</span>}
                   </div>
-                </Card>
+                </Plate>
               ))}
             </div>
           )}

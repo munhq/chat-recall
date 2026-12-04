@@ -18,7 +18,7 @@ import CommandCenter from './components/CommandCenter';
 import ProjectWorkspace from './components/ProjectWorkspace';
 import Decisions from './components/Decisions';
 import KnowledgeGraph from './components/KnowledgeGraph';
-import { SegmentedControl, Card } from './components/primitives';
+import { SegmentedControl } from './components/primitives';
 import SettingsPage from './components/SettingsPage';
 import AccountPage, { SubscribeScreen, ConfirmEmailScreen } from './components/AccountPage';
 import TeamView from './components/TeamView';

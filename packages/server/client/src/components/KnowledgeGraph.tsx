@@ -9,7 +9,7 @@
  */
 
 import React, { useEffect, useState, useCallback, useMemo } from 'react';
-import { Card, Chip, Input, Icon, Button, SegmentedControl, Metrics, Plates } from './primitives';
+import { Chip, Input, Icon, Button, SegmentedControl, Metrics, Plate, Plates } from './primitives';
 import ForceGraph from './ForceGraph';
 import { getKgStats, getKgTimeline, queryKgEntity, addKgFact, invalidateKgFact, type KgFact, type KgStats } from '../services/api';
 
@@ -200,13 +200,11 @@ function FocusedView({ name, facts, loading, onPivot, onChanged }: { name: strin
 function TimelineView({ entries, onPivot, onChanged }: { entries: KgFact[]; onPivot: (n: string) => void; onChanged?: () => void }) {
   if (!entries.length) return <Empty>The knowledge graph is empty. It populates automatically as you index sessions (decisions, tools, projects, people).</Empty>;
   return (
-    <Card style={{ padding: 14 }}>
-      <strong style={{ fontSize: 13 }}>Recent facts</strong>
-      <div style={{ color: 'var(--cr-fg-3)', fontSize: 12, marginBottom: 10 }}>click any entity to focus the graph on it</div>
+    <Plate title="Recent facts" caption="click any entity to focus the graph on it">
       <div style={{ display: 'flex', flexDirection: 'column' }}>
         {entries.map((f, i) => <FactRow key={i} f={f} side="both" onPivot={onPivot} onChanged={onChanged} />)}
       </div>
-    </Card>
+    </Plate>
   );
 }
 

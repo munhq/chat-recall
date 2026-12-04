@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { Card, Metrics, Icon, Button, Input, Chip } from './primitives';
+import { Metrics, Icon, Button, Input, Chip, Plate } from './primitives';
 import { getAdminMetrics, getCodeProjects, type AdminMetricsResponse, type CodeProject } from '../services/api';
 import { formatBytes } from '../utils/bytes';
 
@@ -87,13 +87,17 @@ export default function AdminPage({ onClose }: AdminPageProps) {
   if (needsOperatorAccount && !loading) {
     return (
       <div style={{ flex: 1, display: 'flex', alignItems: 'center', justifyContent: 'center', background: 'var(--cr-ink-0)', padding: 20 }}>
-        <Card style={{ maxWidth: 440, width: '100%', padding: 28 }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 12, marginBottom: 16 }}>
-            <span style={{ color: 'var(--cr-fg-3)', background: 'var(--cr-ink-2)', display: 'inline-flex', padding: 8, borderRadius: '50%' }}>
-              <Icon name="shield" size={24} />
+        <Plate
+          style={{ maxWidth: 440, width: '100%' }}
+          title={(
+            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 12 }}>
+              <span style={{ color: 'var(--cr-fg-3)', background: 'var(--cr-ink-2)', display: 'inline-flex', padding: 8, borderRadius: '50%' }}>
+                <Icon name="shield" size={24} />
+              </span>
+              Not available on this account
             </span>
-            <h3 style={{ margin: 0 }}>Not available on this account</h3>
-          </div>
+          )}
+        >
           <p style={{ fontSize: 13, color: 'var(--cr-fg-2)', lineHeight: 1.5, marginBottom: 20 }}>
             This panel is for platform operators, and this account is not one.
             No key or setting on your side changes that.
@@ -103,7 +107,7 @@ export default function AdminPage({ onClose }: AdminPageProps) {
               <Button variant="secondary" onClick={onClose}>Back</Button>
             </div>
           )}
-        </Card>
+        </Plate>
       </div>
     );
   }
@@ -111,13 +115,17 @@ export default function AdminPage({ onClose }: AdminPageProps) {
   if (!isAuthed && !loading) {
     return (
       <div style={{ flex: 1, display: 'flex', alignItems: 'center', justifyContent: 'center', background: 'var(--cr-ink-0)', padding: 20 }}>
-        <Card style={{ maxWidth: 440, width: '100%', padding: 28 }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 12, marginBottom: 16 }}>
-            <span style={{ color: 'var(--cr-warn-500)', background: 'var(--cr-warn-surf)', display: 'inline-flex', padding: 8, borderRadius: '50%' }}>
-              <Icon name="shield" size={24} />
+        <Plate
+          style={{ maxWidth: 440, width: '100%' }}
+          title={(
+            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 12 }}>
+              <span style={{ color: 'var(--cr-warn-500)', background: 'var(--cr-warn-surf)', display: 'inline-flex', padding: 8, borderRadius: '50%' }}>
+                <Icon name="shield" size={24} />
+              </span>
+              Admin Key Required
             </span>
-            <h3 style={{ margin: 0 }}>Admin Key Required</h3>
-          </div>
+          )}
+        >
           <p style={{ fontSize: 13, color: 'var(--cr-fg-2)', lineHeight: 1.5, marginBottom: 20 }}>
             This panel is restricted to platform operators. Please provide the server's <code>ADMIN_KEY</code> to authenticate and view cross-tenant system intelligence.
           </p>
@@ -141,7 +149,7 @@ export default function AdminPage({ onClose }: AdminPageProps) {
               </Button>
             </div>
           </div>
-        </Card>
+        </Plate>
       </div>
     );
   }
@@ -200,11 +208,7 @@ export default function AdminPage({ onClose }: AdminPageProps) {
 
             {/* Tenant Breakdown */}
             {metrics && (
-              <Card style={{ padding: 24 }}>
-                <h3 style={{ marginTop: 0, marginBottom: 6 }}>Tenant database footprints</h3>
-                <p style={{ fontSize: 12, color: 'var(--cr-fg-3)', margin: '0 0 16px' }}>
-                  Granular counts of active database rows per workspace tenant.
-                </p>
+              <Plate title="Tenant database footprints" caption="Granular counts of active database rows per workspace tenant.">
                 <div className="cr-hscroll">
                   <table className="cr-schedule" style={{ width: '100%', borderCollapse: 'collapse', fontSize: 13, textAlign: 'left' }}>
                     <thead>
@@ -231,15 +235,13 @@ export default function AdminPage({ onClose }: AdminPageProps) {
                     </tbody>
                   </table>
                 </div>
-              </Card>
+              </Plate>
             )}
 
             {/* Code Indexer Setup & Companion Metrics */}
-            <Card style={{ padding: 24 }}>
-              <h3 style={{ marginTop: 0, marginBottom: 6 }}>Companion Indexer Workspaces</h3>
-              <p style={{ fontSize: 12, color: 'var(--cr-fg-3)', margin: '0 0 16px' }}>
+            <Plate title="Companion Indexer Workspaces" caption={<>
                 Local workspace footprints processed by <code>codeindex</code> companion binary, containing outline token savings and sequence information.
-              </p>
+              </>}>
               {projects.length === 0 ? (
                 <div style={{ padding: 20, textAlign: 'center', color: 'var(--cr-fg-3)', fontSize: 13 }}>
                   No indexed code projects found in the database. Run <code>chat-recall code index</code> to index a workspace.
@@ -323,7 +325,7 @@ export default function AdminPage({ onClose }: AdminPageProps) {
                   </table>
                 </div>
               )}
-            </Card>
+            </Plate>
 
           </div>
         )}
