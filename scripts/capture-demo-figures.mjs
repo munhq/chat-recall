@@ -103,6 +103,15 @@ await shoot('conversation-overview', async () => {
   await p.waitForTimeout(3000);
 });
 
+/* THE SESSIONS THREAD. Two sessions addressing each other, and the answer
+ * under the question it answers — the screen the demo never had. */
+await shoot('sessions-thread', async () => {
+  await p.goto(`${BASE}/?view=sessions`, { waitUntil: 'networkidle' });
+  await p.waitForTimeout(2000);
+  const row = p.locator('[data-testid="live-session-row"]').filter({ hasText: 'api-claude' }).first();
+  if (await row.count()) { await row.click(); await p.waitForTimeout(1500); }
+});
+
 await b.close();
 if (failed) { console.error(`\n${failed} capture(s) refused.`); process.exit(1); }
 console.log(`\nall figures captured from the demo account (${THEME})`);

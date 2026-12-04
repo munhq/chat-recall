@@ -17,6 +17,7 @@ import CodeExplorer from './components/CodeExplorer';
 import CommandCenter from './components/CommandCenter';
 import ProjectWorkspace from './components/ProjectWorkspace';
 import Decisions from './components/Decisions';
+import { SessionsView } from './components/SessionsView';
 import KnowledgeGraph from './components/KnowledgeGraph';
 import { SegmentedControl } from './components/primitives';
 import SettingsPage from './components/SettingsPage';
@@ -54,7 +55,7 @@ import {
   type SyncStatus,
 } from './services/api';
 
-type ViewMode = 'home' | 'decisions' | 'projects' | 'search' | 'memory' | 'tasks' | 'toolkit' | 'security' | 'health' | 'settings' | 'account' | 'connect' | 'admin' | 'team';
+type ViewMode = 'home' | 'decisions' | 'projects' | 'search' | 'sessions' | 'memory' | 'tasks' | 'toolkit' | 'security' | 'health' | 'settings' | 'account' | 'connect' | 'admin' | 'team';
 
 /**
  * Recursive tree node used by the project sidebar. One node renders as
@@ -140,7 +141,7 @@ function findProjectPath(tree: ProjectTreeNode[], projectId: string | null): str
 
 
 /** Views that may be addressed via the ?view= deep link. */
-const URL_VIEWS = new Set<ViewMode>(['home', 'decisions', 'projects', 'search', 'memory', 'tasks', 'toolkit', 'security', 'account', 'settings', 'connect', 'team']);
+const URL_VIEWS = new Set<ViewMode>(['home', 'decisions', 'projects', 'search', 'sessions', 'memory', 'tasks', 'toolkit', 'security', 'account', 'settings', 'connect', 'team']);
 
 /**
  * Initial view from the URL. Reading it during state init (not in an effect)
@@ -234,7 +235,7 @@ function AppInner() {
     // that cannot: a deep link or bookmark to ?view=admin mounted the panel
     // before isOperator resolved, so a non-operator got a request they could not
     // satisfy. It is added below, once capabilities say who they are.
-    if (!f) return new Set<ViewMode>(['home', 'decisions', 'projects', 'search', 'tasks', 'toolkit', 'security', 'health', 'settings', 'account', 'connect', 'team']);
+    if (!f) return new Set<ViewMode>(['home', 'decisions', 'projects', 'search', 'sessions', 'tasks', 'toolkit', 'security', 'health', 'settings', 'account', 'connect', 'team']);
     const out = new Set<ViewMode>();
     out.add('home');    // command center is always available
     out.add('connect'); // installer's token page — must never be capability-gated
@@ -242,6 +243,10 @@ function AppInner() {
     // a broken deployment asks, and gating it behind a feature flag would hide
     // the diagnosis exactly when it is needed.
     out.add('health');
+    // The live-session roster is never capability-gated. There is no flag for
+    // it, and a free tenant still sees the roster with the server's answer in
+    // the panel — a hidden rail item would be a mystery, not a paywall.
+    out.add('sessions');
     // Operators only. It used to be added unconditionally, on the reasoning
     // that the server checks a key anyway — but in cloud mode requireAdmin()
     // never reads x-admin-key, so a non-operator got a panel, a 403, and a
@@ -1338,6 +1343,11 @@ function AppInner() {
                 </div>
                 {showKg && <div style={{ marginTop: 14 }}><KnowledgeGraph /></div>}
               </div>
+            </div>
+          )}
+          {view === 'sessions' && (
+            <div style={{ flex: 1, minHeight: 0, overflow: 'auto' }}>
+              <SessionsView />
             </div>
           )}
           {view === 'tasks' && (

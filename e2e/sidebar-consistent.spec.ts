@@ -61,7 +61,7 @@ for (const view of VIEWS) {
   });
 }
 
-test('the rail is eight items, and Memory Hub is not one of them', async ({ page }) => {
+test('the rail holds the primary destinations, and Memory Hub is not one of them', async ({ page }) => {
   await page.goto('/');
   await page.waitForLoadState('networkidle');
   const sidebar = page.getByTestId('project-sidebar');

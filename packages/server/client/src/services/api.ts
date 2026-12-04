@@ -2622,6 +2622,77 @@ export async function saveProjectsConfig(config: ProjectsConfig): Promise<{ ok: 
 // by the CLI (`chat-recall dossier`) and by MCP (recall_project_context), not
 // by this UI. The route stays; the unused fetch wrapper does not.
 
+// ── Live sessions (sessions that send messages to each other) ────────────
+
+export type LiveSessionState = 'working' | 'idle' | 'ended';
+
+/** One session as the live-sessions API reports it. `waitingFor`, `owes` and
+ *  `cards` are optional because only `GET /live-sessions` attaches them. */
+export interface LiveSession {
+  sessionId: string;
+  label: string | null;
+  parentSession: string | null;
+  cwd: string | null;
+  doing: string | null;
+  state: LiveSessionState;
+  lastEvent: string | null;
+  project: string | null;
+  processKind: string | null;
+  pid: number | null;
+  startedAt: number;
+  updatedAt: number;
+  lastSeen: number | null;
+  unread: number;
+  waitingFor?: unknown[];
+  owes?: unknown[];
+}
+
+/** One message in a session thread. The server returns both directions of the
+ *  selected session, newest first; the view sorts them oldest first. */
+export interface SessionMessage {
+  id: string;
+  fromSession: string | null;
+  toSession: string;
+  body: string;
+  replyTo: string | null;
+  createdAt: number;
+  deliveredAt: number | null;
+  kind: string;
+  topic: string | null;
+  threadId: string | null;
+  answeredAt: number | null;
+  answeredBy: string | null;
+}
+
+export interface LiveSessionResponse {
+  session: LiveSession;
+  messages: SessionMessage[];
+}
+
+/** The live sessions of this account. Ended sessions are hidden unless asked
+ *  for, because the list is a roster of work in progress. */
+export async function getLiveSessions(opts: { includeEnded?: boolean; limit?: number } = {}): Promise<LiveSession[]> {
+  const res = await fetchWithTimeout(`${API_BASE}/live-sessions${qs({ includeEnded: opts.includeEnded ? 'true' : undefined, limit: opts.limit })}`);
+  if (!res.ok) throw new Error(`getLiveSessions failed: ${res.statusText}`);
+  const body = await res.json();
+  return Array.isArray(body.sessions) ? body.sessions : [];
+}
+
+/** One session and the messages it sent or received, newest first. */
+export async function getLiveSession(address: string, messages = 50): Promise<LiveSessionResponse> {
+  const res = await fetchWithTimeout(`${API_BASE}/live-sessions/${encodeURIComponent(address)}${qs({ messages })}`);
+  if (!res.ok) throw new Error(`getLiveSession failed: ${res.statusText}`);
+  return await res.json();
+}
+
+/** The messages of one thread, oldest first. */
+export async function getLiveThread(threadId: string): Promise<SessionMessage[]> {
+  const res = await fetchWithTimeout(`${API_BASE}/live-sessions/thread/${encodeURIComponent(threadId)}`);
+  if (!res.ok) throw new Error(`getLiveThread failed: ${res.statusText}`);
+  const body = await res.json();
+  return Array.isArray(body.messages) ? body.messages : [];
+}
+
 // ── Account / billing / alerts (cloud) ───────────────────────────────────
 
 export interface MeInfo {

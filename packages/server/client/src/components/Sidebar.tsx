@@ -28,7 +28,7 @@ interface SidebarProps {
   setToolFilter: (t: string) => void;
   extraSections?: SidebarSection[];
   view?: string;
-  setView?: (v: 'home' | 'decisions' | 'projects' | 'search' | 'memory' | 'tasks' | 'toolkit' | 'security' | 'health' | 'settings' | 'account' | 'admin' | 'team') => void;
+  setView?: (v: 'home' | 'decisions' | 'projects' | 'search' | 'sessions' | 'memory' | 'tasks' | 'toolkit' | 'security' | 'health' | 'settings' | 'account' | 'admin' | 'team') => void;
   /** Views this deployment supports (/api/capabilities). Absent = all. */
   enabledViews?: Set<string>;
   /** Collector facts for the footer status chip. Absent = render nothing. */
@@ -40,7 +40,7 @@ interface SidebarProps {
 // Every destination is visible; nothing hides behind a "More" overflow.
 // Order = the daily loop: the spine (Overview → Conversations → Projects)
 // first, then the intelligence surfaces, then Security & Deployment last.
-type NavId = 'home' | 'decisions' | 'search' | 'projects' | 'tasks' | 'toolkit' | 'security';
+type NavId = 'home' | 'decisions' | 'search' | 'sessions' | 'projects' | 'tasks' | 'toolkit' | 'security';
 const NAV_ITEMS: Array<{ id: NavId; label: string; icon: string }> = [
   { id: 'home', label: 'Overview', icon: 'home' },
   // Second, because it is the only screen that answers a question before work
@@ -49,6 +49,9 @@ const NAV_ITEMS: Array<{ id: NavId; label: string; icon: string }> = [
   // to read a cross-project rule was to pick a project it was not about.
   { id: 'decisions', label: 'Decisions', icon: 'book' },
   { id: 'search', label: 'Conversations', icon: 'message' },
+  // Sessions is the live half of Conversations: the sessions that are running
+  // now and the mail they send each other, not the transcripts they leave.
+  { id: 'sessions', label: 'Sessions', icon: 'terminal' },
   { id: 'projects', label: 'Projects', icon: 'folder' },
   // Not under Team: the board works for one person (your own cards), and only
   // ASSIGNING to someone else needs a team. Buried inside the team-gated view it
