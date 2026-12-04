@@ -18,6 +18,7 @@ import { TenantTtlCache } from '../util/tenant-cache.js';
 import { tenantLimits, searchWindow, windowMeta } from '../util/billing.js';
 import { countLockedOlder } from './search.js';
 import { growth } from '../util/growth.js';
+import { recordFirstRecall } from '../util/first-recall.js';
 
 const log = createLogger('memory');
 
@@ -129,6 +130,8 @@ router.post('/search', async (req, res) => {
     // (brief section 5). One row per tenant per day; the cockpit counts people.
     if (results.length > 0 && req.tenant) {
       growth('funnel', { tenant: req.tenant, extra: { step: 'first_recall' }, oncePerDay: true });
+      // The durable copy for the first-run checklist; see routes/search.ts.
+      void recordFirstRecall(req.tenant);
     }
     res.json({
       query,

@@ -4,6 +4,7 @@
 
 import express from 'express';
 import { growth } from '../util/growth.js';
+import { recordFirstRecall } from '../util/first-recall.js';
 import { SearchService } from '../services/search.js';
 import { sanitizeQuery } from '@chat-recall/engine/core/query-sanitizer.js';
 import { createLogger } from '@chat-recall/engine/core/logger.js';
@@ -121,6 +122,10 @@ router.post('/', async (req, res) => {
     // The first useful recall of the funnel (brief section 5); see routes/memory.ts.
     if ((results.length > 0 || memoryCount > 0) && req.tenant) {
       growth('funnel', { tenant: req.tenant, extra: { step: 'first_recall' }, oncePerDay: true });
+      // The durable copy of the same fact, for the first-run checklist on
+      // Overview: the funnel event goes to the private product kit, which the
+      // web client cannot read. Fire-and-forget, and the first write wins.
+      void recordFirstRecall(req.tenant);
     }
     res.json({
       // Echo what actually ran, not what was typed, so the caller can see when

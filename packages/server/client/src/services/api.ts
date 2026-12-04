@@ -2702,6 +2702,9 @@ export interface MeInfo {
   isOperator?: boolean;
   user: { sub: string; email: string | null };
   teams: Array<{ team_slug: string; name?: string; role?: string }>;
+  /** The first search of the first team that found something, in ms. Null
+   *  until then; the Overview checklist reads it to know when to leave. */
+  firstRecallAt?: number | null;
 }
 export interface Entitlement {
   billingEnabled: boolean;

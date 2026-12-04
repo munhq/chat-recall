@@ -1423,6 +1423,7 @@ function AppInner() {
                     else setView(v as ViewMode);
                   }}
                   onOpenProject={(id) => { setProjectFilter(id); setToolFilter('all'); setView('projects'); }}
+                  onSearch={(q) => { setQuery(q); void handleSearch(q, true); }}
                   onFocusProjects={(emphasis) => { setProjectsEmphasis(emphasis); setProjectFilter(null); setToolFilter('all'); setView('projects'); }}
                   cloud={capabilities?.edition === 'cloud'}
                 />

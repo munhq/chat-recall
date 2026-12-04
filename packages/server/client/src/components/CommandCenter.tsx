@@ -23,19 +23,58 @@ import SyncRules from './SyncRules';
 import { staleSyncAlert } from '../services/sync-label';
 import {
   getCodeProjects, getAccountRecommendations, applyAccountRecommendation, getSecretsSummary, getStatus, getSyncStatus, getOutcomeSummary,
-  getMe, listDevices,
+  getMe, listDevices, getSyncSources,
   type CodeProject, type CodeRecommendation, type SecretsSummary, type OutcomeDayRow,
 } from '../services/api';
+import FirstRunChecklist from './FirstRunChecklist';
 
 type Nav = (v: string) => void;
 
-export default function CommandCenter({ setView, onOpenProject, onFocusProjects, cloud }: { setView: Nav; onOpenProject: (id: string) => void; onFocusProjects?: (emphasis: 'critical' | 'hotspots') => void; cloud?: boolean }) {
+/** What the first-run checklist reads: its four steps, as the server knows them. */
+type FirstRunState = { devices: string[]; sessions: number; tools: string[]; firstRecallAt: number | null };
+
+export default function CommandCenter({ setView, onOpenProject, onFocusProjects, onSearch, cloud }: { setView: Nav; onOpenProject: (id: string) => void; onFocusProjects?: (emphasis: 'critical' | 'hotspots') => void; onSearch?: (q: string) => void; cloud?: boolean }) {
   const [projects, setProjects] = useState<CodeProject[]>([]);
   const [recs, setRecs] = useState<CodeRecommendation[]>([]);
   const [showAllRecs, setShowAllRecs] = useState(false);
   const [secrets, setSecrets] = useState<SecretsSummary | null>(null);
   const [status, setStatus] = useState<{ totalSessions?: number } | null>(null);
   const [loading, setLoading] = useState(true);
+
+  // First-run checklist state. Loaded once, for every account: a new one sees
+  // four open steps instead of a wall of `—` metrics. It is null while loading
+  // and null for the demo account, which is used for screenshots and must not
+  // carry a setup plate. The plate removes itself when the first search lands.
+  const [firstRun, setFirstRun] = useState<FirstRunState | null>(null);
+  useEffect(() => {
+    let on = true;
+    (async () => {
+      try {
+        const me = await getMe();
+        if (!on || me.user.sub === 'demo') return;
+        const slug = me.teams[0]?.team_slug;
+        // Each read fails soft: a checklist with one unknown value still beats
+        // no checklist, and the plate disappears on its own rules.
+        const [devices, sync, sources] = await Promise.all([
+          slug ? listDevices(slug).catch(() => []) : Promise.resolve([]),
+          getSyncStatus().catch(() => null),
+          getSyncSources().catch(() => null),
+        ]);
+        if (!on) return;
+        const excluded = new Set(sources?.excludeSources ?? []);
+        const tools = Array.from(new Set((sources?.sources ?? [])
+          .filter((s) => !excluded.has(s.id) && s.sessions > 0)
+          .map((s) => s.tool)));
+        setFirstRun({
+          devices: devices.filter((d) => !d.revoked).map((d) => d.os ? `${d.os}` : d.deviceId),
+          sessions: sync?.sessions ?? 0,
+          tools,
+          firstRecallAt: me.firstRecallAt ?? null,
+        });
+      } catch { /* no auth, or a control-plane hiccup — no plate beats a wrong plate */ }
+    })();
+    return () => { on = false; };
+  }, []);
 
   // Dead-workspace detector (cloud): a workspace with synced data but ZERO
   // active device tokens can never receive another byte — say so at the top
@@ -110,6 +149,13 @@ export default function CommandCenter({ setView, onOpenProject, onFocusProjects,
   const hotspots = projects.reduce((a, p) => a + (p.health?.hotspots ?? 0), 0);
   const leaked = secrets ? (secrets.totals || []).reduce((a, t) => a + (t.findings || 0), 0) : 0;
 
+  // Project names for the example queries: the label the account already knows
+  // its work by, not the `git:` source prefix the id carries.
+  const firstRunProjects = projects.map((p) => (p.label || p.projectId.replace(/^git:(remote|local):/, '')).trim()).filter(Boolean);
+  const checklist = firstRun ? (
+    <FirstRunChecklist {...firstRun} projects={firstRunProjects} onSearch={onSearch} />
+  ) : null;
+
   // First run on the SaaS: a paying user with zero synced sessions gets the
   // connect flow front-and-center, not a wall of `—` metrics that reads like
   // the product is broken. The moment data lands, the dashboard takes over.
@@ -117,6 +163,7 @@ export default function CommandCenter({ setView, onOpenProject, onFocusProjects,
     return (
       <div className="cr-cmd cr-pad-mobile" style={{ flex: 1, overflow: 'auto', padding: '28px 32px 64px' }}>
         <div style={{ maxWidth: 680, margin: '40px auto 0' }}>
+          {checklist}
           {/* h2, not h1. This is a card inside Overview and Overview already
               owns the page title below it — two h1s left heading navigation
               unable to say which of them was the page. */}
@@ -132,6 +179,7 @@ export default function CommandCenter({ setView, onOpenProject, onFocusProjects,
 
   return (
     <div className="cr-cmd cr-pad-mobile" style={{ flex: 1, overflow: 'auto', padding: '28px 32px 64px' }}>
+      {checklist}
       {syncAlert && (
         <Note
           style={{ marginBottom: 18, ['--cr-frame' as string]: 'var(--cr-err-500)' }}
