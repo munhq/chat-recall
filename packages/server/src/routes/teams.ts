@@ -235,6 +235,23 @@ router.get('/tenants/:slug/tokens', async (req, res) => {
   } finally { await cp.close(); }
 });
 
+// Revoke one device of a tenant, admin-key only.
+//
+// The member route needs a signed-in user, so a seeding run that holds only a
+// device token cannot clear the machines that signed into the demo tenant
+// before it. The demo tenant must end every run with one live device, the one
+// the seeder minted; the visitor's browser must never see another machine's
+// name in the device list.
+router.delete('/tenants/:slug/tokens/:deviceId', sensitiveLimiter, async (req, res) => {
+  if (!(await adminOk(req, res))) return;
+  const cp = await createControlPlane();
+  try {
+    const ok = await cp.revokeAgentToken(req.params.slug, req.params.deviceId);
+    if (!ok) return res.status(404).json({ error: 'no active token for that device' });
+    res.json({ revoked: req.params.deviceId });
+  } finally { await cp.close(); }
+});
+
 // Purge a tenant and ALL of its data (control plane + tenant-scoped rows).
 // Irreversible; admin-key only. Exists to clean up test tenants.
 router.delete('/tenants/:slug', async (req, res) => {

@@ -87,6 +87,45 @@ async function api(method, path, body) {
 
 TOKEN = await resolveToken();
 
+/**
+ * LEAVE THE TENANT WITH ONE LIVE DEVICE.
+ *
+ * The demo tenant is public: a visitor who signs in on their own machine mints
+ * a device token there, and the next visitor sees that machine's name in the
+ * device list. A seeding run therefore revokes every other live device of the
+ * tenant after it mints its own. Revoked rows stay, so the run is idempotent
+ * and the device history is not rewritten.
+ *
+ * Needs the admin key, like the mint. A run with only DEMO_TOKEN and no admin
+ * key cannot see the other devices: it says so, and leaves them alone.
+ */
+async function pruneOtherDevices() {
+  if (!ADMIN_KEY) {
+    console.log(`device prune: skipped (no ADMIN_KEY) — other live devices of ${DEMO_TENANT} stay`);
+    return;
+  }
+  const adminCall = async (method, path) => {
+    const r = await fetch(`${SERVER}${path}`, {
+      method,
+      headers: { 'content-type': 'application/json', 'x-admin-key': ADMIN_KEY },
+    });
+    const text = await r.text();
+    let parsed = {};
+    try { parsed = text ? JSON.parse(text) : {}; } catch { parsed = { raw: text }; }
+    if (!r.ok) throw new Error(`${method} ${path}: HTTP ${r.status} ${parsed.error ?? ''}`.trim());
+    return parsed;
+  };
+  const { devices = [] } = await adminCall('GET', `/api/tenants/${encodeURIComponent(DEMO_TENANT)}/tokens`);
+  const stale = devices.filter((d) => !d.revoked && d.deviceId !== DEVICE);
+  for (const d of stale) {
+    await adminCall('DELETE', `/api/tenants/${encodeURIComponent(DEMO_TENANT)}/tokens/${encodeURIComponent(d.deviceId)}`);
+  }
+  const live = devices.filter((d) => !d.revoked).length - stale.length;
+  console.log(`device prune: revoked ${stale.length} other device(s)${stale.length ? ` (${stale.map((d) => d.deviceId).join(', ')})` : ''}, ${live} live left`);
+}
+
+await pruneOtherDevices();
+
 const ROOT = mkdtempSync(join(tmpdir(), 'cr-seed-'));
 const HOME = join(ROOT, 'claude');
 const HOUR = 3_600_000;

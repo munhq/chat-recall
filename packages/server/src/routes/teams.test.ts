@@ -135,3 +135,63 @@ describe('GET /api/tenants/:slug/tokens (admin device list)', () => {
     expect(res.body).toEqual({ error: 'admin key required' });
   });
 });
+
+/**
+ * The admin device revoke.
+ *
+ * The demo tenant is public: a visitor who signs in on their own machine mints
+ * a device token there, and its name would show up for the next visitor. The
+ * seeding run holds a device token, not a user session, so the member revoke
+ * route is closed to it; the admin twin revokes by device id, and the list of
+ * the tenant then holds one live device again.
+ */
+describe('DELETE /api/tenants/:slug/tokens/:deviceId (admin device revoke)', () => {
+  test('revokes another device and leaves the seeded one live', async () => {
+    const app = await setup();
+    const slug = await createTeam(app, 'Admin Revoke Inc');
+
+    for (const device_id of ['demo-seeder', 'visitor-laptop']) {
+      const minted = await request(app)
+        .post(`/api/tenants/${slug}/tokens`)
+        .set('x-admin-key', ADMIN_KEY)
+        .send({ device_id, email: 'alice@dev.local' });
+      expect(minted.status).toBe(200);
+    }
+
+    const revoked = await request(app)
+      .delete(`/api/tenants/${slug}/tokens/visitor-laptop`)
+      .set('x-admin-key', ADMIN_KEY);
+    expect(revoked.status).toBe(200);
+    expect(revoked.body).toEqual({ revoked: 'visitor-laptop' });
+
+    const listed = await request(app)
+      .get(`/api/tenants/${slug}/tokens`)
+      .set('x-admin-key', ADMIN_KEY);
+    expect(listed.status).toBe(200);
+    const live = (listed.body.devices as Array<{ deviceId: string; revoked: boolean }>).filter((d) => !d.revoked);
+    expect(live).toHaveLength(1);
+    expect(live[0].deviceId).toBe('demo-seeder');
+    // A revoked row stays in the list, so the history is not rewritten.
+    expect(listed.body.devices).toHaveLength(2);
+  });
+
+  test('answers 404 for a device with no active token', async () => {
+    const app = await setup();
+    const slug = await createTeam(app, 'Admin Revoke Missing');
+
+    const res = await request(app)
+      .delete(`/api/tenants/${slug}/tokens/never-minted`)
+      .set('x-admin-key', ADMIN_KEY);
+    expect(res.status).toBe(404);
+    expect(res.body).toEqual({ error: 'no active token for that device' });
+  });
+
+  test('refuses without the admin key', async () => {
+    const app = await setup();
+    const slug = await createTeam(app, 'Admin Revoke No Key');
+
+    const res = await request(app).delete(`/api/tenants/${slug}/tokens/visitor-laptop`);
+    expect(res.status).toBe(401);
+    expect(res.body).toEqual({ error: 'admin key required' });
+  });
+});
