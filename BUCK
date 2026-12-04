@@ -253,13 +253,12 @@ node_action(
     name = "design_audit",
     srcs = ["package.json", "scripts/design-audit-gated.mjs", "scripts/design-audit-fixtures.mjs", "scripts/design-audit-lib.mjs", "scripts/design-audit-shot.mjs"],
     deps = {"app": ":client_dist", "cloud": ":client_dist_cloud"},
-    node_modules_target = ":node_modules",
     root = ".",
     directory = True,
     local_only = True,
     priority = 2,
-    cmd = "TMPDIR=/tmp APP_DIST=$D_app CLOUD_DIST=$D_cloud CHROME=`command -v chromium || command -v chromium-browser` OUT=$O node scripts/design-audit-gated.mjs",
-    result = "test -s $O/audit-gated.json && cp $O/audit-gated.json $O/gated-screens-dark.jpg $O/gated-screens-light.jpg . 2>/dev/null; echo ok > $O/ok",
+    cmd = "C=$D_cloud && T=$B/tmp && mkdir -p $T && TMPDIR=$T APP_DIST=$D_app CLOUD_DIST=$C CHROME=`command -v chromium || command -v chromium-browser` OUT=$O node scripts/design-audit-gated.mjs",
+    result = "mkdir -p $O && test -s $O/audit-gated.json && echo ok > $O/ok",
 )
 CHECKS.append(":design_audit")
 
