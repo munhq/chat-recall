@@ -1,0 +1,439 @@
+{
+  "generatedAt": "2026-12-04T21:32:37.256Z",
+  "dist": "dist",
+  "themes": [
+    "light",
+    "dark"
+  ],
+  "devices": [
+    "desktop",
+    "mobile"
+  ],
+  "screens": [
+    {
+      "slug": "home",
+      "title": "Home",
+      "theme": "light",
+      "device": "desktop",
+      "image": "home-light.jpg",
+      "textLength": 3474,
+      "missingRoutes": [],
+      "flags": []
+    },
+    {
+      "slug": "security",
+      "title": "Security",
+      "theme": "light",
+      "device": "desktop",
+      "image": "security-light.jpg",
+      "textLength": 1252,
+      "missingRoutes": [],
+      "flags": []
+    },
+    {
+      "slug": "conversations",
+      "title": "Conversations",
+      "theme": "light",
+      "device": "desktop",
+      "image": "conversations-light.jpg",
+      "textLength": 1039,
+      "missingRoutes": [],
+      "flags": []
+    },
+    {
+      "slug": "conversation",
+      "title": "Conversation",
+      "theme": "light",
+      "device": "desktop",
+      "image": "conversation-light.jpg",
+      "textLength": 1303,
+      "missingRoutes": [],
+      "flags": []
+    },
+    {
+      "slug": "notes",
+      "title": "Notes and memory",
+      "theme": "light",
+      "device": "desktop",
+      "image": "notes-light.jpg",
+      "textLength": 1426,
+      "missingRoutes": [],
+      "flags": []
+    },
+    {
+      "slug": "projects",
+      "title": "Projects",
+      "theme": "light",
+      "device": "desktop",
+      "image": "projects-light.jpg",
+      "textLength": 830,
+      "missingRoutes": [],
+      "flags": []
+    },
+    {
+      "slug": "project",
+      "title": "Project workspace",
+      "theme": "light",
+      "device": "desktop",
+      "image": "project-light.jpg",
+      "textLength": 911,
+      "missingRoutes": [],
+      "flags": []
+    },
+    {
+      "slug": "team",
+      "title": "Team",
+      "theme": "light",
+      "device": "desktop",
+      "image": "team-light.jpg",
+      "textLength": 624,
+      "missingRoutes": [],
+      "flags": []
+    },
+    {
+      "slug": "connect",
+      "title": "Connect a machine",
+      "theme": "light",
+      "device": "desktop",
+      "image": "connect-light.jpg",
+      "textLength": 288,
+      "missingRoutes": [],
+      "flags": []
+    },
+    {
+      "slug": "settings",
+      "title": "Settings",
+      "theme": "light",
+      "device": "desktop",
+      "image": "settings-light.jpg",
+      "textLength": 3169,
+      "missingRoutes": [],
+      "flags": []
+    },
+    {
+      "slug": "admin",
+      "title": "Admin console",
+      "theme": "light",
+      "device": "desktop",
+      "image": "admin-light.jpg",
+      "textLength": 1329,
+      "missingRoutes": [],
+      "flags": []
+    },
+    {
+      "slug": "health",
+      "title": "System health",
+      "theme": "light",
+      "device": "desktop",
+      "image": "health-light.jpg",
+      "textLength": 1648,
+      "missingRoutes": [],
+      "flags": []
+    },
+    {
+      "slug": "home",
+      "title": "Home",
+      "theme": "light",
+      "device": "mobile",
+      "textLength": 3433,
+      "missingRoutes": [],
+      "flags": []
+    },
+    {
+      "slug": "security",
+      "title": "Security",
+      "theme": "light",
+      "device": "mobile",
+      "textLength": 1127,
+      "missingRoutes": [],
+      "flags": []
+    },
+    {
+      "slug": "conversations",
+      "title": "Conversations",
+      "theme": "light",
+      "device": "mobile",
+      "textLength": 965,
+      "missingRoutes": [],
+      "flags": []
+    },
+    {
+      "slug": "conversation",
+      "title": "Conversation",
+      "theme": "light",
+      "device": "mobile",
+      "textLength": 1262,
+      "missingRoutes": [],
+      "flags": []
+    },
+    {
+      "slug": "notes",
+      "title": "Notes and memory",
+      "theme": "light",
+      "device": "mobile",
+      "textLength": 1385,
+      "missingRoutes": [],
+      "flags": []
+    },
+    {
+      "slug": "projects",
+      "title": "Projects",
+      "theme": "light",
+      "device": "mobile",
+      "textLength": 711,
+      "missingRoutes": [],
+      "flags": []
+    },
+    {
+      "slug": "team",
+      "title": "Team",
+      "theme": "light",
+      "device": "mobile",
+      "textLength": 583,
+      "missingRoutes": [],
+      "flags": []
+    },
+    {
+      "slug": "connect",
+      "title": "Connect a machine",
+      "theme": "light",
+      "device": "mobile",
+      "textLength": 288,
+      "missingRoutes": [],
+      "flags": []
+    },
+    {
+      "slug": "settings",
+      "title": "Settings",
+      "theme": "light",
+      "device": "mobile",
+      "textLength": 3128,
+      "missingRoutes": [],
+      "flags": []
+    },
+    {
+      "slug": "admin",
+      "title": "Admin console",
+      "theme": "light",
+      "device": "mobile",
+      "textLength": 1288,
+      "missingRoutes": [],
+      "flags": []
+    },
+    {
+      "slug": "home",
+      "title": "Home",
+      "theme": "dark",
+      "device": "desktop",
+      "image": "home-dark.jpg",
+      "textLength": 3474,
+      "missingRoutes": [],
+      "flags": []
+    },
+    {
+      "slug": "security",
+      "title": "Security",
+      "theme": "dark",
+      "device": "desktop",
+      "image": "security-dark.jpg",
+      "textLength": 1252,
+      "missingRoutes": [],
+      "flags": []
+    },
+    {
+      "slug": "conversations",
+      "title": "Conversations",
+      "theme": "dark",
+      "device": "desktop",
+      "image": "conversations-dark.jpg",
+      "textLength": 1039,
+      "missingRoutes": [],
+      "flags": []
+    },
+    {
+      "slug": "conversation",
+      "title": "Conversation",
+      "theme": "dark",
+      "device": "desktop",
+      "image": "conversation-dark.jpg",
+      "textLength": 1303,
+      "missingRoutes": [],
+      "flags": []
+    },
+    {
+      "slug": "notes",
+      "title": "Notes and memory",
+      "theme": "dark",
+      "device": "desktop",
+      "image": "notes-dark.jpg",
+      "textLength": 1426,
+      "missingRoutes": [],
+      "flags": []
+    },
+    {
+      "slug": "projects",
+      "title": "Projects",
+      "theme": "dark",
+      "device": "desktop",
+      "image": "projects-dark.jpg",
+      "textLength": 830,
+      "missingRoutes": [],
+      "flags": []
+    },
+    {
+      "slug": "project",
+      "title": "Project workspace",
+      "theme": "dark",
+      "device": "desktop",
+      "image": "project-dark.jpg",
+      "textLength": 911,
+      "missingRoutes": [],
+      "flags": []
+    },
+    {
+      "slug": "team",
+      "title": "Team",
+      "theme": "dark",
+      "device": "desktop",
+      "image": "team-dark.jpg",
+      "textLength": 624,
+      "missingRoutes": [],
+      "flags": []
+    },
+    {
+      "slug": "connect",
+      "title": "Connect a machine",
+      "theme": "dark",
+      "device": "desktop",
+      "image": "connect-dark.jpg",
+      "textLength": 288,
+      "missingRoutes": [],
+      "flags": []
+    },
+    {
+      "slug": "settings",
+      "title": "Settings",
+      "theme": "dark",
+      "device": "desktop",
+      "image": "settings-dark.jpg",
+      "textLength": 3169,
+      "missingRoutes": [],
+      "flags": []
+    },
+    {
+      "slug": "admin",
+      "title": "Admin console",
+      "theme": "dark",
+      "device": "desktop",
+      "image": "admin-dark.jpg",
+      "textLength": 1329,
+      "missingRoutes": [],
+      "flags": []
+    },
+    {
+      "slug": "health",
+      "title": "System health",
+      "theme": "dark",
+      "device": "desktop",
+      "image": "health-dark.jpg",
+      "textLength": 1648,
+      "missingRoutes": [],
+      "flags": []
+    },
+    {
+      "slug": "home",
+      "title": "Home",
+      "theme": "dark",
+      "device": "mobile",
+      "textLength": 3433,
+      "missingRoutes": [],
+      "flags": []
+    },
+    {
+      "slug": "security",
+      "title": "Security",
+      "theme": "dark",
+      "device": "mobile",
+      "textLength": 1127,
+      "missingRoutes": [],
+      "flags": []
+    },
+    {
+      "slug": "conversations",
+      "title": "Conversations",
+      "theme": "dark",
+      "device": "mobile",
+      "textLength": 965,
+      "missingRoutes": [],
+      "flags": []
+    },
+    {
+      "slug": "conversation",
+      "title": "Conversation",
+      "theme": "dark",
+      "device": "mobile",
+      "textLength": 1262,
+      "missingRoutes": [],
+      "flags": []
+    },
+    {
+      "slug": "notes",
+      "title": "Notes and memory",
+      "theme": "dark",
+      "device": "mobile",
+      "textLength": 1385,
+      "missingRoutes": [],
+      "flags": []
+    },
+    {
+      "slug": "projects",
+      "title": "Projects",
+      "theme": "dark",
+      "device": "mobile",
+      "textLength": 711,
+      "missingRoutes": [],
+      "flags": []
+    },
+    {
+      "slug": "team",
+      "title": "Team",
+      "theme": "dark",
+      "device": "mobile",
+      "textLength": 583,
+      "missingRoutes": [],
+      "flags": []
+    },
+    {
+      "slug": "connect",
+      "title": "Connect a machine",
+      "theme": "dark",
+      "device": "mobile",
+      "textLength": 288,
+      "missingRoutes": [],
+      "flags": []
+    },
+    {
+      "slug": "settings",
+      "title": "Settings",
+      "theme": "dark",
+      "device": "mobile",
+      "textLength": 3128,
+      "missingRoutes": [],
+      "flags": []
+    },
+    {
+      "slug": "admin",
+      "title": "Admin console",
+      "theme": "dark",
+      "device": "mobile",
+      "textLength": 1288,
+      "missingRoutes": [],
+      "flags": []
+    }
+  ],
+  "sheets": [
+    "screens-light.jpg",
+    "screens-dark.jpg"
+  ],
+  "failures": []
+}

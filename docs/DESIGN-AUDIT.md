@@ -34,10 +34,15 @@ The audit serves `packages/server/client/dist` from an ephemeral port of
 127.0.0.1. It needs a browser for Playwright: run `npx playwright install
 chromium` one time.
 
-The images go to `OUT` (default `audit-images/` in the working directory). One
-image for each screen, one for each theme, and a contact sheet for each theme:
-`screens-light.jpg` and `screens-dark.jpg`. The curated set that ships with the
-docs is in `docs/media/design/`.
+The images go to `OUT` (default `docs/media/design/`). One image for each
+screen, one for each theme, and a contact sheet for each theme:
+`screens-light.jpg` and `screens-dark.jpg`. The report `audit.json` holds the
+name of each image and each sheet, and the number of flags per screen. Read it
+to see which screen broke a rule, or run the sweep with `OUT=/tmp/audit` to
+keep the committed images while you work.
+
+The report is committed, so it holds the name of a folder and never a path of
+the machine that made it. Keep that rule when you add a field to it.
 
 ## The data behind the screens
 

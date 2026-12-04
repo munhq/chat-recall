@@ -1320,3 +1320,26 @@ input[type="radio"] {
   inline-size: 24px;
   block-size: 24px;
 }
+
+/* ── First-run checklist ───────────────────────────────────────────────────── */
+/* The example queries sit below the schedule, not in its last cell, and the
+ * three text columns may wrap inside this one plate. A phone gives the plate
+ * 360px: "Close it with" plus a command on one line is 622px wide, so the
+ * plate panned 438px and parked its last column off-screen. A command stays
+ * nowrap where it is one token; here the cell only holds a note or a short
+ * command, and the step name and the measured value may take two lines. */
+.cr-firstrun .cr-schedule .pn,
+.cr-firstrun .cr-schedule .val { white-space: normal; }
+.cr-firstrun .cr-schedule .val { width: auto; text-align: left; }
+.cr-firstrun .cr-schedule .cmd { width: auto; }
+.cr-firstrun .cr-schedule .cmd code { white-space: pre-wrap; overflow-wrap: anywhere; }
+/* Each query is a full-width row: a button holds its label on one line, and
+ * "What did we decide in <project>?" is wider than a phone. */
+.cr-firstrun-ex { margin-top: 14px; border-top: 1px solid var(--cr-line-2); padding-top: 12px; }
+.cr-firstrun-ex-h {
+  display: block; margin-bottom: 8px;
+  font-family: var(--cr-font-annot); font-size: 12px; font-weight: 600;
+  letter-spacing: 0.06em; text-transform: uppercase; color: var(--cr-fg-3);
+}
+.cr-firstrun-ex-b { display: flex; flex-direction: column; gap: 6px; }
+.cr-firstrun-ex-b > button { width: 100%; }

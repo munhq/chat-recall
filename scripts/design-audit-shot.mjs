@@ -120,10 +120,16 @@ export function failuresOf(result) {
   if (result.notRendered) f.push(`NOT RENDERED (${result.notRendered})`);
   if (result.error) f.push(`ERROR STATE: ${result.error}`);
   for (const c of result.audit?.contrast ?? []) f.push(`contrast ${c.ratio}:1 ${c.where} "${c.text}"`);
-  for (const s of result.audit?.small ?? []) f.push(`text ${s.fontSize}px ${s.where} "${s.text}"`);
+  for (const s of result.audit?.small ?? []) {
+    const name = s.cls ? `${s.tag}.${String(s.cls).split(/\s+/)[0]}` : s.tag;
+    f.push(`text ${s.fs}px ${name} "${s.txt}"`);
+  }
   for (const r of result.audit?.radius ?? []) f.push(`radius ${r.radius}px ${r.where}`);
   for (const s of result.audit?.shadow ?? []) f.push(`shadow ${s.where}`);
-  for (const p of result.audit?.panning ?? []) f.push(`lost control: pans ${p.by}px ${p.where}`);
+  for (const p of result.audit?.panning ?? []) {
+    const name = p.cls ? `${p.tag}.${String(p.cls).split(/\s+/)[0]}` : p.tag;
+    f.push(`lost control: pans ${p.over}px ${name}`);
+  }
   if (result.audit?.scrollWidth > result.viewport) {
     f.push(`overflow: the document is ${result.audit.scrollWidth}px wide in a ${result.viewport}px viewport`);
   }

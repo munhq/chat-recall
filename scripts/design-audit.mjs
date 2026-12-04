@@ -22,12 +22,12 @@
  * The exit code is 1 when any screen breaks a rule. The failing screen and the
  * broken rule are printed, so a reader of the log knows what to fix.
  */
-import { chromium } from 'playwright';
 import { AUDIT } from './design-audit-lib.mjs';
 import { installRoutes } from './design-audit-fixtures.mjs';
+import { launch } from './design-audit-shot.mjs';
 import { createServer } from 'node:http';
 import { createReadStream, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
-import { extname, join, normalize, resolve } from 'node:path';
+import { basename, extname, join, normalize, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
 
 const DIST = resolve(process.env.DIST ?? 'packages/server/client/dist');
@@ -159,10 +159,16 @@ function failuresOf(result) {
   if (result.notRendered) f.push(`NOT RENDERED (${result.notRendered})`);
   if (result.error) f.push(`ERROR STATE: ${result.error}`);
   for (const c of result.audit?.contrast ?? []) f.push(`contrast ${c.ratio}:1 ${c.where} "${c.text}"`);
-  for (const s of result.audit?.small ?? []) f.push(`text ${s.fontSize}px ${s.where} "${s.text}"`);
+  for (const s of result.audit?.small ?? []) {
+    const name = s.cls ? `${s.tag}.${String(s.cls).split(/\s+/)[0]}` : s.tag;
+    f.push(`text ${s.fs}px ${name} "${s.txt}"`);
+  }
   for (const r of result.audit?.radius ?? []) f.push(`radius ${r.radius}px ${r.where}`);
   for (const s of result.audit?.shadow ?? []) f.push(`shadow ${s.where}`);
-  for (const p of result.audit?.panning ?? []) f.push(`lost control: pans ${p.by}px ${p.where}`);
+  for (const p of result.audit?.panning ?? []) {
+    const name = p.cls ? `${p.tag}.${String(p.cls).split(/\s+/)[0]}` : p.tag;
+    f.push(`lost control: pans ${p.over}px ${name}`);
+  }
   if (result.audit?.scrollWidth > result.viewport) {
     f.push(`overflow: the document is ${result.audit.scrollWidth}px wide in a ${result.viewport}px viewport`);
   }
@@ -306,7 +312,7 @@ mkdirSync(OUT, { recursive: true });
 mkdirSync(sheetDir, { recursive: true });
 
 const { server, url } = await serve(DIST, Number(process.env.PORT ?? 0));
-const browser = await chromium.launch();
+const browser = await launch();
 let rows = [];
 try {
   // Warm the server once: the first request compiles nothing, but it does prime
@@ -342,19 +348,21 @@ try {
     if (cells.length) sheets.push(await contactSheet(browser, theme, cells));
   }
 
+  // The report is committed, so it holds the NAME of each folder and image and
+  // never a path of the machine that made it.
   const report = {
     generatedAt: new Date().toISOString(),
-    dist: DIST,
+    dist: basename(DIST),
     themes: THEMES,
     devices: DEVICES,
     screens: rows.map((r) => ({
       slug: r.slug, title: r.title, theme: r.theme, device: r.device,
-      image: r.device === 'desktop' ? r.image : undefined,
+      image: r.device === 'desktop' ? basename(r.image) : undefined,
       textLength: r.textLength,
       missingRoutes: r.missingRoutes,
       flags: failuresOf(r),
     })),
-    sheets,
+    sheets: sheets.map((s) => basename(s)),
     failures: rows.flatMap((r) => failuresOf(r).map((f) => `${r.theme}/${r.device}/${r.slug}: ${f}`)),
   };
   writeFileSync(join(OUT, 'audit.json'), JSON.stringify(report, null, 2) + '\n');
