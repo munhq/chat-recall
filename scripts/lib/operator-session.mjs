@@ -27,9 +27,12 @@ export async function operatorSession({ server, adminKey, email, password }) {
   if (!email || !password) {
     throw new Error('give ADMIN_KEY, or OPERATOR_EMAIL and OPERATOR_PASSWORD for the hosted door');
   }
+  // The hosted auth answers 403 MISSING_OR_NULL_ORIGIN to a request with no
+  // Origin header. A script has no page origin, so it sends the server as its
+  // own origin, which is the one the deployment trusts.
   const res = await fetch(`${server}/api/auth/sign-in/email`, {
     method: 'POST',
-    headers: { 'content-type': 'application/json' },
+    headers: { 'content-type': 'application/json', origin: server },
     body: JSON.stringify({ email, password }),
   });
   const body = await res.json().catch(() => null);
