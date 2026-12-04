@@ -16,9 +16,15 @@ Every admin route answers an operator, and a server has one of two shapes:
 |---|---|---|
 | Self-host (`AUTH_PROVIDER=none`) | the holder of `ADMIN_KEY` | `x-admin-key: <key>` |
 | Hosted (`AUTH_PROVIDER=better-auth`) | a signed-in user whose email is in `ADMIN_EMAILS` | `authorization: Bearer <session token>` |
+| Hosted, tenant bootstrap routes | the holder of `ADMIN_KEY` | `x-admin-key: <key>` |
 
-The hosted service never reads `x-admin-key`: it has no `ADMIN_KEY` at all. The
-two scripts below take either shape, from `ADMIN_KEY`, or from
+The tenant bootstrap routes (`/api/tenants`, `/api/tenants/:slug/tokens`,
+`DELETE /api/tenants/:slug`) also read `x-admin-key`, whatever the provider,
+because a seeding job holds the key and no browser session. The operator
+surfaces that act on accounts (`/api/admin/accounts`, `/api/admin/metrics`) keep
+the session on a user provider: an env var is not a person.
+
+The two scripts below take either shape, from `ADMIN_KEY`, or from
 `OPERATOR_EMAIL` and `OPERATOR_PASSWORD`. They sign in with the second pair and
 send the session token on every admin call.
 

@@ -34,18 +34,51 @@ import { sensitiveLimiter } from '../middleware/rate-limit.js';
 import { featureRequired } from '../util/entitlements.js';
 import { tenantLimits } from '../util/billing.js';
 import { isDemoEmail } from '../auth/demo.js';
+import { timingSafeEqual } from 'node:crypto';
 
 const router = express.Router();
 
 async function adminOk(req: express.Request, res: express.Response): Promise<boolean> {
-  if (await isOperatorRequest(req)) return true;
+  // The admin key comes FIRST. isOperatorRequest() answers a user provider
+  // (keycloak, better-auth) from a session alone, so a caller that holds only
+  // ADMIN_KEY was refused before its header was read. That caller is the demo
+  // seeder: a CronJob with the key and no browser session. It mints the demo
+  // device token, reads the device list and revokes the machines of earlier
+  // visitors, and every one of those calls answered 401 'admin key required'.
+  //
+  // The key is checked before the session so a key-only caller never reaches
+  // the identity provider: on the hosted service that provider builds a session
+  // table from DATABASE_URL, and this guard must answer without it.
+  //
+  // The key stays off the operator surfaces (routes/admin.ts): a key in an env
+  // var is not a person, and those routes act on accounts.
   const key = process.env.ADMIN_KEY;
+  const given = req.get('x-admin-key');
+  if (key && given) {
+    // A request that carries a key is answered by the key alone: the right key
+    // passes, a wrong key fails. It must not fall through to the identity
+    // provider, because a caller with the wrong key has no session there and
+    // the provider's error must not become the answer.
+    if (keyMatches(given, key)) return true;
+    res.status(401).json({ error: 'admin key required' });
+    return false;
+  }
+  if (await isOperatorRequest(req)) return true;
   if (!key) {
     res.status(403).json({ error: 'admin endpoints disabled (ADMIN_KEY not set)' });
     return false;
   }
   res.status(401).json({ error: 'admin key required' });
   return false;
+}
+
+/** Constant-time compare, so a wrong key cannot be found one byte at a time. */
+function keyMatches(given: string | undefined, key: string): boolean {
+  if (!given) return false;
+  const a = Buffer.from(given);
+  const b = Buffer.from(key);
+  if (a.length !== b.length) return false;
+  return timingSafeEqual(a, b);
 }
 
 // Raw-row shape; /api/team/me renames the same rows. See util/memberships.ts.

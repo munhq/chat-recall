@@ -195,3 +195,52 @@ describe('DELETE /api/tenants/:slug/tokens/:deviceId (admin device revoke)', () 
     expect(res.body).toEqual({ error: 'admin key required' });
   });
 });
+
+describe('the admin key on a user provider (the hosted service)', () => {
+  // On the hosted service AUTH_PROVIDER=better-auth and there is no browser
+  // session in the caller: the demo seeder is a CronJob with ADMIN_KEY. The
+  // session check answers false for it, so the key must still open the tenant
+  // bootstrap routes or the seeding run cannot mint, list or revoke a device.
+  test('a key-only caller mints a device token', async () => {
+    const prevProvider = process.env.AUTH_PROVIDER;
+    process.env.AUTH_PROVIDER = 'better-auth';
+    try {
+      const app = await setup();
+      const slug = await createTeam(app, 'Hosted Bootstrap Inc');
+
+      const minted = await request(app)
+        .post(`/api/tenants/${slug}/tokens`)
+        .set('x-admin-key', ADMIN_KEY)
+        .send({ device_id: 'demo-seeder', email: 'alice@dev.local' });
+      expect(minted.status).toBe(200);
+      expect(minted.body.token).toMatch(/^ct_[a-f0-9]{48}$/);
+
+      const listed = await request(app)
+        .get(`/api/tenants/${slug}/tokens`)
+        .set('x-admin-key', ADMIN_KEY);
+      expect(listed.status).toBe(200);
+      expect(listed.body.devices).toHaveLength(1);
+    } finally {
+      if (prevProvider === undefined) delete process.env.AUTH_PROVIDER;
+      else process.env.AUTH_PROVIDER = prevProvider;
+    }
+  });
+
+  test('a wrong key still answers 401', async () => {
+    const prevProvider = process.env.AUTH_PROVIDER;
+    process.env.AUTH_PROVIDER = 'better-auth';
+    try {
+      const app = await setup();
+      const slug = await createTeam(app, 'Hosted Bootstrap Wrong');
+
+      const wrong = await request(app)
+        .get(`/api/tenants/${slug}/tokens`)
+        .set('x-admin-key', 'not-the-key');
+      expect(wrong.status).toBe(401);
+      expect(wrong.body).toEqual({ error: 'admin key required' });
+    } finally {
+      if (prevProvider === undefined) delete process.env.AUTH_PROVIDER;
+      else process.env.AUTH_PROVIDER = prevProvider;
+    }
+  });
+});
