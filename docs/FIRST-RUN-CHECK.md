@@ -1,0 +1,59 @@
+# Check the first-run checklist on a live server
+
+The first-run plate lives on Overview (`?view=home`). Two questions about it need
+a live server, not a unit test:
+
+1. Do the pods of the live server run the cloud image of a given landing?
+2. Does a new account see the four items of the plate open?
+
+Both are commands with an exit code. Run them from the repository root.
+
+## 1. Is the live build the landing?
+
+The cloud image writes the revision of its landing to `/app/.build-stamp`. The
+server answers that stamp on `/health` as `build`, but only to a request with the
+operator key (the public answer has `status` and `timestamp` only).
+
+```bash
+SERVER=https://chatrecall.dev ADMIN_KEY=… node scripts/verify-deploy.mjs --landing 1148
+```
+
+The script reads the landing record of desk (`desk runs landing <seq> --json`):
+its revision, the digest of its cloud image and the state of the promotion. Then
+it reads `/health` and compares `build` with the revision. Add `--wait 180` to
+keep asking while a roll runs; the job `cloud` of desk deploys the image.
+
+Exit code 0 means the live pods run the cloud image of that landing.
+
+## 2. Does a new account see the plate?
+
+The sign-up form sends a 6-digit code by email, so a check cannot walk it. The
+operator route `POST /api/admin/accounts` makes an account that is already
+verified, with a workspace and a live plan, and sends no mail. Then the script
+signs that account in, opens Overview and reads the plate.
+
+```bash
+SERVER=https://chatrecall.dev ADMIN_KEY=… node scripts/first-run-live.mjs
+```
+
+The script:
+
+1. creates the account (address `check-<time>@example.com` unless `--email`),
+2. signs in with the password it set,
+3. opens `/?view=home` and waits for `#first-run-checklist`,
+4. asserts the title and that the four items are `open`,
+5. writes a screenshot (`--shot`, default `first-run-live.png`).
+
+A new workspace has no device, no session and no first search, so all four items
+must be open. Exit code 0 means the plate rendered and the screenshot exists.
+
+The account stays for a person to look at. Pass `--delete` to remove it: the
+script deletes the workspace first (`DELETE /api/admin/tenants/<slug>`), then the
+account (`DELETE /api/admin/accounts/<email>`), because the account deletion
+refuses while a membership stands.
+
+## The e2e check
+
+`e2e/first-run.spec.ts` runs the same derivation against a fake corpus and the
+built client, with no server and no mail. It is the check for a change of the
+plate. The two scripts above are for the hosted server.

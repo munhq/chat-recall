@@ -16,10 +16,15 @@ import express from 'express';
 import { openPgPoolRo, tenantQuery } from '@chat-recall/engine/core/store/pg-pool.js';
 import { requireAdmin } from '../middleware/auth.js';
 import { createLogger } from '@chat-recall/engine/core/logger.js';
+import accountsRouter from './admin-accounts.js';
 
 const log = createLogger('admin');
 
 const router = express.Router();
+
+// Operator-only account creation. It answers `POST /api/admin/accounts` and is
+// mounted here so the gate story of the admin surface stays in one place.
+router.use(accountsRouter);
 
 interface TenantRow {
   tenant: string;

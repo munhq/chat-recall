@@ -69,7 +69,7 @@ Set on the **server** container, not the CLI. See the quick-start header of
 | `CHAT_RECALL_STORAGE` | `postgres` (product) — required; the server fails closed rather than guessing a backend. (`sqlite` exists for unit tests only, not a user-facing mode.) |
 | `CHAT_RECALL_DATABASE_URL` / `..._URL_RO` | Postgres connection string(s) for bring-your-own-Postgres. |
 | `OIDC_ISSUER` | The server's OIDC issuer — advertised to CLIs via `/api/capabilities` for SSO login. |
-| `ADMIN_KEY`, `AUTH_PROVIDER` | Admin key and auth mode (`none` for a single-tenant local box). |
+| `ADMIN_KEY`, `AUTH_PROVIDER` | Admin key and auth mode (`none` for a single-tenant local box). The key also opens `GET /health` `build` (the revision stamp of the running image) and the operator account route below. |
 | `DEMO_EMAIL` | The address of the read-only demo account. Unset means the demo is off: `GET /demo` answers `404`, and the write guard does nothing. When it is set, `GET /demo` starts a 2-hour session for that account and answers `302` to `/?view=home`. That session may read, may search and may sign out. Every other write answers `403` with `{"demo":true}`. |
 | `SECRET_RESCAN` | `0` disables the daily re-scan of ALREADY-STORED (redacted) text with today's rules. That pass is the only thing that can notice a secret a client's redactor missed — it is in the DB in cleartext at that point — so leave it on unless you have a reason. |
 | `SECRET_RESCAN_LIMIT` | Sessions per re-scan run (default `2000`, freshest first). |

@@ -30,6 +30,7 @@ export default function FirstRunChecklist({ devices, sessions, tools, firstRecal
 
   return (
     <Plate
+      id="first-run-checklist"
       title="Set up chat-recall"
       caption="Live state of the first four steps. This plate leaves after the first search finds something."
       style={{ marginBottom: 24 }}
