@@ -1,13 +1,15 @@
 /**
  * Decisions — what this codebase has settled, and what it has not.
  *
- * ── Why gaps lead ───────────────────────────────────────────────────────────
+ * ── Why the settled rows lead ───────────────────────────────────────────────
  *
- * The failure mode of a decision register is that it is empty, and an empty one
- * is worse than none: every agent picks for itself, none of them agree, and
- * nobody notices because the page looks calm. So the undecided areas sit at the
- * top, in warning colour, with the action attached — and the settled rows,
- * which are the ones people think a register is for, sit quiet underneath.
+ * The register opens on what this scope has settled: the rows an agent reads
+ * before it writes code. The undecided areas follow, in warning colour, with
+ * the action attached, so a gap is one scroll away and never hides a decision.
+ *
+ * Measured on the demo account (2026-12-05): with the gaps first, the band of 10
+ * undecided areas pushed "Settled" to y = 1057 px at a 1440x1000 viewport, so
+ * the screen showed no recorded decision at all.
  *
  * ── The states a row can be in ──────────────────────────────────────────────
  *
@@ -98,6 +100,52 @@ export default function Decisions({ project, embedded }: { project?: string | nu
         </div>
       )}
 
+      {/* ── Settled ──────────────────────────────────────────────────── */}
+      <section style={{ marginBottom: 26 }}>
+        <BandHead
+          title="Settled"
+          count={`${decisions.length} area${decisions.length === 1 ? '' : 's'}`}
+          note="Recorded and current. Your agents read these before they write code."
+        />
+        {decisions.length === 0 ? (
+          <div style={{ padding: '16px 12px', color: 'var(--cr-fg-2)', fontSize: 14 }}>
+            Nothing recorded yet. Decide one of the areas below, or ask an agent to record the next
+            decision you make together.
+          </div>
+        ) : decisions.map((d) => (
+          <button
+            key={`${d.scope}:${d.area}`}
+            onClick={() => setOpen(d)}
+            style={{
+              display: 'grid', gridTemplateColumns: '150px 1fr auto', gap: '4px 16px',
+              alignItems: 'baseline', width: '100%', textAlign: 'left', font: 'inherit',
+              color: 'inherit', background: 'none', border: 0,
+              borderBottom: '1px solid var(--cr-line-1)', padding: '12px', cursor: 'pointer',
+            }}
+          >
+            <span className="cr-annot" style={{ fontSize: 12, color: 'var(--cr-fg-2)' }}>{d.area}</span>
+            <span style={{
+              fontWeight: d.inherited ? 500 : 600,
+              fontSize: 15,
+              color: d.inherited ? 'var(--cr-fg-3)' : 'var(--cr-fg-1)',
+              overflowWrap: 'anywhere',
+            }}>
+              {d.value}
+              {d.inherited && (
+                <span className="cr-annot" style={{ fontSize: 12, color: 'var(--cr-fg-3)', marginLeft: 8 }}>
+                  · inherited{d.scope === 'workspace' ? ` from ${(d.scope_key || '').replace(/^ws:/, '')}` : ''}
+                </span>
+              )}
+              {d.override && <Chip kind="brand" size="sm" style={{ marginLeft: 8 }}>override</Chip>}
+              {d.advisory && <Chip size="sm" style={{ marginLeft: 8 }}>advisory</Chip>}
+            </span>
+            <span className="cr-annot" style={{ fontSize: 12, color: 'var(--cr-fg-3)', fontVariantNumeric: 'tabular-nums' }}>
+              {fmtDate(d.since)}
+            </span>
+          </button>
+        ))}
+      </section>
+
       {/* ── Needs a decision ─────────────────────────────────────────── */}
       {gaps.length > 0 && (
         <section style={{ marginBottom: 26 }}>
@@ -160,52 +208,6 @@ export default function Decisions({ project, embedded }: { project?: string | nu
           ))}
         </section>
       )}
-
-      {/* ── Settled ──────────────────────────────────────────────────── */}
-      <section>
-        <BandHead
-          title="Settled"
-          count={`${decisions.length} area${decisions.length === 1 ? '' : 's'}`}
-          note="Recorded and current. Your agents read these before they write code."
-        />
-        {decisions.length === 0 ? (
-          <div style={{ padding: '16px 12px', color: 'var(--cr-fg-2)', fontSize: 14 }}>
-            Nothing recorded yet. Decide one of the areas above, or ask an agent to record the next
-            decision you make together.
-          </div>
-        ) : decisions.map((d) => (
-          <button
-            key={`${d.scope}:${d.area}`}
-            onClick={() => setOpen(d)}
-            style={{
-              display: 'grid', gridTemplateColumns: '150px 1fr auto', gap: '4px 16px',
-              alignItems: 'baseline', width: '100%', textAlign: 'left', font: 'inherit',
-              color: 'inherit', background: 'none', border: 0,
-              borderBottom: '1px solid var(--cr-line-1)', padding: '12px', cursor: 'pointer',
-            }}
-          >
-            <span className="cr-annot" style={{ fontSize: 12, color: 'var(--cr-fg-2)' }}>{d.area}</span>
-            <span style={{
-              fontWeight: d.inherited ? 500 : 600,
-              fontSize: 15,
-              color: d.inherited ? 'var(--cr-fg-3)' : 'var(--cr-fg-1)',
-              overflowWrap: 'anywhere',
-            }}>
-              {d.value}
-              {d.inherited && (
-                <span className="cr-annot" style={{ fontSize: 12, color: 'var(--cr-fg-3)', marginLeft: 8 }}>
-                  · inherited{d.scope === 'workspace' ? ` from ${(d.scope_key || '').replace(/^ws:/, '')}` : ''}
-                </span>
-              )}
-              {d.override && <Chip kind="brand" size="sm" style={{ marginLeft: 8 }}>override</Chip>}
-              {d.advisory && <Chip size="sm" style={{ marginLeft: 8 }}>advisory</Chip>}
-            </span>
-            <span className="cr-annot" style={{ fontSize: 12, color: 'var(--cr-fg-3)', fontVariantNumeric: 'tabular-nums' }}>
-              {fmtDate(d.since)}
-            </span>
-          </button>
-        ))}
-      </section>
 
       {open && <DecisionDetail d={open} onClose={() => setOpen(null)} />}
     </div>
