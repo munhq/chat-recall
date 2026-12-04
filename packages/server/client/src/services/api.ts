@@ -2820,9 +2820,11 @@ export async function mintDeviceToken(teamSlug: string, deviceId: string): Promi
   return await res.json();
 }
 
-/** Devices with a sync token (metadata only — never the token itself). */
+/** Devices with a sync token (metadata only — never the token itself).
+ *  The UI shows a revoked machine with a chip, so it asks for the history;
+ *  the route leaves revoked rows out unless the caller requests them. */
 export async function listDevices(teamSlug: string): Promise<DeviceInfo[]> {
-  const res = await fetchWithTimeout(`${API_BASE}/teams/${encodeURIComponent(teamSlug)}/tokens`);
+  const res = await fetchWithTimeout(`${API_BASE}/teams/${encodeURIComponent(teamSlug)}/tokens?includeRevoked=1`);
   if (!res.ok) throw new Error(`listing devices failed: ${res.statusText}`);
   return (await res.json()).devices ?? [];
 }

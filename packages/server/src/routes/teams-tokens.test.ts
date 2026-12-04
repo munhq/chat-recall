@@ -64,11 +64,15 @@ describe('/api/teams/:slug/tokens device lifecycle', () => {
     expect(JSON.stringify(list1.body)).not.toContain(mint.body.token);
     expect(JSON.stringify(list1.body)).not.toMatch(/hash/i);
 
-    // Revoke → reflected in the list.
+    // Revoke → the connected-device list is empty.
     const rev = await owner(request(app).delete(`/api/teams/${slug}/tokens/work-laptop`));
     expect(rev.status).toBe(200);
     const list2 = await owner(request(app).get(`/api/teams/${slug}/tokens`));
-    expect(list2.body.devices).toEqual([
+    expect(list2.body.devices).toEqual([]);
+
+    // History is still readable when a caller asks for it.
+    const history = await owner(request(app).get(`/api/teams/${slug}/tokens?includeRevoked=1`));
+    expect(history.body.devices).toEqual([
       expect.objectContaining({ deviceId: 'work-laptop', revoked: true }),
     ]);
 

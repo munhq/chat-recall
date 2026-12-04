@@ -92,15 +92,16 @@ async function checkSearch() {
 /** The device the demo account keeps. */
 async function checkDevices() {
   // The device list is the admin view of the tenant. A device token cannot read
-  // it, so a run with the operator key asks /api/tenants/:slug/tokens.
+  // it, so a run with the operator key asks /api/tenants/:slug/tokens. The
+  // route returns the connected devices, so a revoked row cannot hide the
+  // answer: the list itself must hold one device.
   const admin = process.env.ADMIN_KEY;
   const { devices } = admin
     ? await call(`/api/tenants/${TENANT}/tokens`, { headers: { 'x-admin-key': admin } })
     : await call(`/api/teams/${TENANT}/tokens`);
-  const live = devices.filter((d) => !d.revoked);
-  for (const d of devices) console.log(`  device ${d.deviceId}${d.revoked ? ' (revoked)' : ''} user ${d.userSub ?? '(none)'}`);
-  check(live.length === 1, `GET /api/teams/${TENANT}/tokens lists one live device (got ${live.length})`);
-  check(live[0]?.deviceId === DEVICE, `the live device is ${DEVICE} (got ${live[0]?.deviceId})`);
+  for (const d of devices) console.log(`  device ${d.deviceId} user ${d.userSub ?? '(none)'}`);
+  check(devices.length === 1, `GET /api/teams/${TENANT}/tokens lists one device (got ${devices.length})`);
+  check(devices[0]?.deviceId === DEVICE, `the device is ${DEVICE} (got ${devices[0]?.deviceId})`);
 }
 
 try {

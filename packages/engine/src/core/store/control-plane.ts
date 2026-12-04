@@ -160,8 +160,12 @@ export interface ControlPlane {
    * ONLY source of "is that machine alive, and is it current?".
    */
   touchAgentToken(tenant: string, deviceId: string, meta?: { cliVersion?: string | null; os?: string | null }): Promise<void>;
-  /** Devices with a token (active or revoked) — metadata only, never hashes. */
-  listAgentTokens(tenant: string): Promise<AgentTokenMeta[]>;
+  /**
+   * Devices with a token — metadata only, never hashes. The default holds the
+   * connected devices, so a revoked row stays out of a device list. Pass
+   * `includeRevoked` to read the history.
+   */
+  listAgentTokens(tenant: string, opts?: { includeRevoked?: boolean }): Promise<AgentTokenMeta[]>;
 
   /**
    * Create a team, which IS a tenant — this is where a SaaS tenant is born.
@@ -558,10 +562,11 @@ class SqliteControlPlane implements ControlPlane {
     ).run(Date.now(), meta?.cliVersion ?? null, meta?.os ?? null, tenant, deviceId);
   }
 
-  async listAgentTokens(tenant: string): Promise<AgentTokenMeta[]> {
+  async listAgentTokens(tenant: string, opts?: { includeRevoked?: boolean }): Promise<AgentTokenMeta[]> {
+    const revokedClause = opts?.includeRevoked ? '' : ' AND revoked_at IS NULL';
     const rows = this.db.prepare(
       `SELECT device_id, created_at, revoked_at, last_seen_at, cli_version, os
-         FROM cp_agent_tokens WHERE tenant = ? ORDER BY created_at DESC`,
+         FROM cp_agent_tokens WHERE tenant = ?${revokedClause} ORDER BY created_at DESC`,
     ).all(tenant) as Array<{ device_id: string; created_at: number; revoked_at: number | null; last_seen_at: number | null; cli_version: string | null; os: string | null }>;
     return rows.map(r => ({
       deviceId: r.device_id, createdAt: r.created_at, revoked: r.revoked_at != null,
@@ -1014,10 +1019,11 @@ class PgControlPlane implements ControlPlane {
     );
   }
 
-  async listAgentTokens(tenant: string): Promise<AgentTokenMeta[]> {
+  async listAgentTokens(tenant: string, opts?: { includeRevoked?: boolean }): Promise<AgentTokenMeta[]> {
+    const revokedClause = opts?.includeRevoked ? '' : ' AND revoked_at IS NULL';
     const r = await this.pool.query(
       `SELECT device_id, created_at, revoked_at, last_seen_at, cli_version, os
-         FROM agent_tokens WHERE tenant = $1 ORDER BY created_at DESC`,
+         FROM agent_tokens WHERE tenant = $1${revokedClause} ORDER BY created_at DESC`,
       [tenant],
     );
     return r.rows.map((row: { device_id: string; created_at: string | number; revoked_at: string | number | null; last_seen_at: string | number | null; cli_version: string | null; os: string | null }) => ({

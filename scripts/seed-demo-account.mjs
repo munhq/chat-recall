@@ -93,8 +93,9 @@ TOKEN = await resolveToken();
  * The demo tenant is public: a visitor who signs in on their own machine mints
  * a device token there, and the next visitor sees that machine's name in the
  * device list. A seeding run therefore revokes every other live device of the
- * tenant after it mints its own. Revoked rows stay, so the run is idempotent
- * and the device history is not rewritten.
+ * tenant after it mints its own. Revoked rows stay in the store, so the run is
+ * idempotent and the device history is not rewritten; the device list returns
+ * the connected devices, so the next visitor sees only the seeded machine.
  *
  * Needs the admin key, like the mint. A run with only DEMO_TOKEN and no admin
  * key cannot see the other devices: it says so, and leaves them alone.

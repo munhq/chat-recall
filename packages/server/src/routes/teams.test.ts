@@ -106,7 +106,7 @@ describe('POST /api/tenants/:slug/tokens (admin bootstrap)', () => {
  * checkable from the script and from an operator who has only the admin key.
  */
 describe('GET /api/tenants/:slug/tokens (admin device list)', () => {
-  test('lists the devices of the tenant, revoked ones included', async () => {
+  test('lists the connected devices of the tenant', async () => {
     const app = await setup();
     const slug = await createTeam(app, 'Admin Devices Inc');
 
@@ -124,6 +124,37 @@ describe('GET /api/tenants/:slug/tokens (admin device list)', () => {
     expect(listed.body.devices[0]).toMatchObject({ deviceId: 'demo-seeder', revoked: false });
     // The list is metadata only: a token hash must never travel to a client.
     expect(JSON.stringify(listed.body)).not.toContain(minted.body.token);
+  });
+
+  test('leaves a revoked device out, and adds it with includeRevoked', async () => {
+    const app = await setup();
+    const slug = await createTeam(app, 'Admin Devices History Inc');
+
+    for (const device_id of ['demo-seeder', 'old-laptop']) {
+      const minted = await request(app)
+        .post(`/api/tenants/${slug}/tokens`)
+        .set('x-admin-key', ADMIN_KEY)
+        .send({ device_id, email: 'alice@dev.local' });
+      expect(minted.status).toBe(200);
+    }
+    await request(app)
+      .delete(`/api/tenants/${slug}/tokens/old-laptop`)
+      .set('x-admin-key', ADMIN_KEY);
+
+    const live = await request(app)
+      .get(`/api/tenants/${slug}/tokens`)
+      .set('x-admin-key', ADMIN_KEY);
+    expect(live.body.devices).toEqual([
+      expect.objectContaining({ deviceId: 'demo-seeder', revoked: false }),
+    ]);
+
+    const history = await request(app)
+      .get(`/api/tenants/${slug}/tokens?includeRevoked=1`)
+      .set('x-admin-key', ADMIN_KEY);
+    expect(history.body.devices).toHaveLength(2);
+    expect(history.body.devices).toEqual(expect.arrayContaining([
+      expect.objectContaining({ deviceId: 'old-laptop', revoked: true }),
+    ]));
   });
 
   test('refuses without the admin key', async () => {
@@ -168,11 +199,17 @@ describe('DELETE /api/tenants/:slug/tokens/:deviceId (admin device revoke)', () 
       .get(`/api/tenants/${slug}/tokens`)
       .set('x-admin-key', ADMIN_KEY);
     expect(listed.status).toBe(200);
-    const live = (listed.body.devices as Array<{ deviceId: string; revoked: boolean }>).filter((d) => !d.revoked);
-    expect(live).toHaveLength(1);
-    expect(live[0].deviceId).toBe('demo-seeder');
-    // A revoked row stays in the list, so the history is not rewritten.
-    expect(listed.body.devices).toHaveLength(2);
+    expect(listed.body.devices).toHaveLength(1);
+    expect(listed.body.devices[0].deviceId).toBe('demo-seeder');
+    // A revoked row is history: the default leaves it out, and the full record
+    // is one query away without rewriting the row.
+    const history = await request(app)
+      .get(`/api/tenants/${slug}/tokens?includeRevoked=1`)
+      .set('x-admin-key', ADMIN_KEY);
+    expect(history.body.devices).toHaveLength(2);
+    expect(history.body.devices).toEqual(expect.arrayContaining([
+      expect.objectContaining({ deviceId: 'visitor-laptop', revoked: true }),
+    ]));
   });
 
   test('answers 404 for a device with no active token', async () => {

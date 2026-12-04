@@ -178,8 +178,10 @@ router.post('/teams/:slug/tokens', sensitiveLimiter, async (req, res) => {
   } finally { await cp.close(); }
 });
 
-// List the team's devices (metadata only — token hashes never leave the
-// store). Powers the Account page "Connected devices" card in onboarding.
+// List the team's connected devices (metadata only — token hashes never leave
+// the store). Powers the Account page "Connected devices" card in onboarding.
+// A revoked token is history, so the default leaves it out; `?includeRevoked=1`
+// returns it for an operator who needs the full record.
 router.get('/teams/:slug/tokens', async (req, res) => {
   const user = await requireUser(req, res);
   if (!user) return;
@@ -188,7 +190,8 @@ router.get('/teams/:slug/tokens', async (req, res) => {
     if (!(await cp.roleOf(user.sub, req.params.slug))) {
       return res.status(403).json({ error: 'not a member' });
     }
-    res.json({ devices: await cp.listAgentTokens(req.params.slug) });
+    const includeRevoked = req.query.includeRevoked === '1';
+    res.json({ devices: await cp.listAgentTokens(req.params.slug, { includeRevoked }) });
   } finally { await cp.close(); }
 });
 
@@ -259,12 +262,14 @@ router.post('/tenants/:slug/tokens', sensitiveLimiter, async (req, res) => {
 // admin key (or a seeding script holding a DEVICE token, which is not a user)
 // cannot read the device list. The seeding script must prove that the demo
 // tenant keeps exactly one device, and the tenant page of the operator needs
-// the same answer without a Keycloak login. Same rows, same shape.
+// the same answer without a Keycloak login. Same rows, same shape, and the
+// same default: the connected devices. `?includeRevoked=1` adds the history.
 router.get('/tenants/:slug/tokens', async (req, res) => {
   if (!(await adminOk(req, res))) return;
   const cp = await createControlPlane();
   try {
-    res.json({ devices: await cp.listAgentTokens(req.params.slug) });
+    const includeRevoked = req.query.includeRevoked === '1';
+    res.json({ devices: await cp.listAgentTokens(req.params.slug, { includeRevoked }) });
   } finally { await cp.close(); }
 });
 
