@@ -9,10 +9,19 @@
  *
  * The operator door has two shapes (see scripts/lib/operator-session.mjs):
  * the admin key on a self-host box, or the session of an operator account on
- * the hosted service. Give ADMIN_KEY, or OPERATOR_EMAIL and OPERATOR_PASSWORD.
+ * the hosted service. Give ADMIN_KEY, or OPERATOR_EMAIL and OPERATOR_PASSWORD,
+ * or OPERATOR_TOKEN when an earlier run already signed the operator in.
+ *
+ * The check account signs in here, not in the page: the hosted auth counts
+ * sign-ins per address, and a browser form has no way to wait for its 429.
+ * The script takes the session and hands its signed cookie to the browser, so
+ * the page opens signed in. The cookie is not the bearer `token` of the
+ * response body: better-auth signs the cookie and a browser given the bare
+ * token reads no session.
  *
  *   ADMIN_KEY=… node scripts/first-run-live.mjs
  *   OPERATOR_EMAIL=… OPERATOR_PASSWORD=… node scripts/first-run-live.mjs
+ *   OPERATOR_TOKEN=… node scripts/first-run-live.mjs
  *
  * Options:
  *   --server <url>   override SERVER (default https://chatrecall.dev)
@@ -28,7 +37,7 @@
  */
 import { randomBytes } from 'node:crypto';
 import { chromium } from 'playwright';
-import { operatorSession } from './lib/operator-session.mjs';
+import { operatorSession, signInWithRetry } from './lib/operator-session.mjs';
 
 const args = process.argv.slice(2);
 function has(name) { return args.includes(`--${name}`); }
@@ -54,6 +63,8 @@ try {
     adminKey: process.env.ADMIN_KEY,
     email: process.env.OPERATOR_EMAIL,
     password: process.env.OPERATOR_PASSWORD,
+    token: process.env.OPERATOR_TOKEN,
+    log: (line) => console.log(line),
   });
 } catch (e) {
   fail(e instanceof Error ? e.message : String(e));
@@ -80,19 +91,37 @@ if (created.res.status !== 201) {
 }
 console.log(`account ${email} on team ${created.body.team}`);
 
-/* 2. The browser: sign in, open Overview, read the plate. */
+/* 2. The session of the check account, taken here so a 429 can wait. */
+let session;
+try {
+  session = await signInWithRetry(server, email, password, { log: (line) => console.log(line) });
+} catch (e) {
+  fail(e instanceof Error ? e.message : String(e));
+}
+
+/* 3. The browser: open Overview signed in, read the plate. */
 const browser = await chromium.launch({ channel: channel === 'bundled' ? undefined : channel });
 try {
-  const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
-  await page.goto(server, { waitUntil: 'domcontentloaded' });
-  const emailInput = page.locator('input[type=email]').first();
-  await emailInput.waitFor({ state: 'visible', timeout: 30_000 });
-  await emailInput.fill(email);
-  await page.locator('input[type=password]').first().fill(password);
-  await page.locator('button[type=submit]').first().click();
-
-  // The app is behind the sign-in now; the deep link is the direct route.
-  await page.goto(`${server}/?view=home`, { waitUntil: 'domcontentloaded' });
+  const host = new URL(server).hostname;
+  const secure = server.startsWith('https:');
+  const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+  await context.addCookies([
+    {
+      name: '__Secure-better-auth.session_token',
+      value: session.cookie,
+      domain: host,
+      path: '/',
+      secure,
+      httpOnly: true,
+      sameSite: 'Lax',
+    },
+    // A plain-HTTP box gets no __Secure- prefix, so give it the bare name too.
+    ...(secure ? [] : [{ name: 'better-auth.session_token', value: session.cookie, domain: host, path: '/', secure: false, httpOnly: true, sameSite: 'Lax' }]),
+  ]);
+  const page = await context.newPage();
+  // The root of the hosted server is the marketing page; the app and its
+  // sign-in form live under /app, and the deep link is the direct route.
+  await page.goto(`${server}/app?view=home`, { waitUntil: 'domcontentloaded' });
 
   const plate = page.locator('#first-run-checklist');
   await plate.waitFor({ state: 'visible', timeout: 30_000 });
@@ -109,7 +138,7 @@ try {
   await browser.close();
 }
 
-/* 3. Clean-up, or a note when the account stays. */
+/* 4. Clean-up, or a note when the account stays. */
 if (has('delete')) {
   // The account owns a workspace, so the workspace goes first: deleteAccount
   // refuses while a membership stands, and it names the tenants when it does.
