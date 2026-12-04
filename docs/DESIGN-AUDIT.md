@@ -68,12 +68,52 @@ names the view, a wait marker that proves the screen rendered, and optionally a
 control to click and the marker of the screen behind it. Add `desktopOnly: true`
 to an entry whose control is only in the desktop layout.
 
+## The screens behind a state
+
+The sweep above reads the sidebar. Ten screens sit behind auth, edition or
+billing state, and three of them exist only in a build with `VITE_CLOUD=1`, so
+the sweep cannot render one of them. `scripts/design-audit-gated.mjs` renders
+them against the same corpus and the same rules:
+
+| Slug | What it proves |
+|---|---|
+| `settings` | The settings dialog mounts with the Sources card |
+| `connect` | A device token is on the page |
+| `account` | The account page shows its display name |
+| `team` | The team page mounts |
+| `planpicker` | The price list renders with its seats |
+| `licence` | A licence arrives from a checkout session |
+| `admin` | The admin console opens from its launcher |
+| `auth` | The sign-in page of a cloud build |
+| `auth-reset` | The password form behind a token |
+| `device-approve` | The device code is on the page |
+
+Each entry names the text that only that screen prints. The audit waits for that
+text, so a screen that never mounted is a failure and not a pass. Build both
+clients first:
+
+```sh
+cd packages/server/client && npm run build && npm run build:cloud
+cd ../.. && node scripts/design-audit-gated.mjs
+```
+
+It writes `<slug>-<theme>-gated.jpg`, the contact sheets `gated-screens-light.jpg`
+and `gated-screens-dark.jpg`, and `audit-gated.json` to `OUT`
+(default `docs/media/design`). Set `CHROME` to the browser binary when Playwright
+did not install its own.
+
 ## Where it runs
 
-The job `design-audit` in `.github/workflows/ci.yml` runs the audit on a pull
-request and on a push to main. It installs the browser, builds the client, runs
-the audit and uploads the images of the run. The desk runners do not hold a
-browser, so the check is not part of `.desk/config.json`.
+The job `design-audit` in `.github/workflows/ci.yml` runs both sweeps on a pull
+request and on a push to main. It installs the browser, builds both clients, runs
+the sweep of the sidebar and the sweep of the screens behind a state, and uploads
+the images of the run.
 
-To look at the result before a push, run the two commands above and open
-`audit-images/screens-light.jpg`.
+The desk runners hold a browser, so the sweep of the screens behind a state is
+also a check of the desk pipeline: the target `//:design_audit` of `BUCK`, and
+the check `design` of `.desk/config.json`. `desk try` runs it on the runners with
+the other checks. It builds both clients, so it is the slowest check of the
+repository.
+
+To look at the result before a push, run the commands above and open
+`audit-images/screens-light.jpg` and `docs/media/design/gated-screens-light.jpg`.

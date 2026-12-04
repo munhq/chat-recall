@@ -231,9 +231,14 @@ jobs:
           rm -rf "$E/dist"
           cp -R packages/engine/dist "$E/dist"
           npm run build
+          npm run build:cloud
         working-directory: packages/server/client
       - name: Run the audit
         run: OUT="$PWD/audit-images" node scripts/design-audit.mjs
+      # The screens behind auth, edition or billing state: the nav sweep cannot
+      # reach one of them, and three of them exist only in the VITE_CLOUD build.
+      - name: Run the audit of the screens behind a state
+        run: OUT="$PWD/audit-images" node scripts/design-audit-gated.mjs
       - name: Keep the images of the run
         if: always()
         uses: actions/upload-artifact@v4

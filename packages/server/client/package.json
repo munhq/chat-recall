@@ -6,6 +6,7 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc && vite build",
+    "build:cloud": "tsc && VITE_CLOUD=1 vite build --outDir dist-cloud",
     "sync-fonts": "node scripts/sync-fonts.mjs",
     "preview": "vite preview"
   },

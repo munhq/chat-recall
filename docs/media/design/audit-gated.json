@@ -1,0 +1,362 @@
+{
+  "generatedAt": "2026-12-04T20:20:09.929Z",
+  "dist": {
+    "app": "/data/build/desk-work/issue-44/packages/server/client/dist",
+    "cloud": "/data/build/desk-work/issue-44/packages/server/client/dist-cloud"
+  },
+  "themes": [
+    "dark",
+    "light"
+  ],
+  "devices": [
+    "desktop",
+    "mobile"
+  ],
+  "screens": [
+    {
+      "slug": "settings",
+      "title": "Settings",
+      "theme": "dark",
+      "device": "desktop",
+      "image": "/data/build/desk-work/issue-44/docs/media/design/settings-dark-gated.jpg",
+      "textLength": 3157,
+      "flags": []
+    },
+    {
+      "slug": "connect",
+      "title": "Connect a machine",
+      "theme": "dark",
+      "device": "desktop",
+      "image": "/data/build/desk-work/issue-44/docs/media/design/connect-dark-gated.jpg",
+      "textLength": 288,
+      "flags": []
+    },
+    {
+      "slug": "account",
+      "title": "Account",
+      "theme": "dark",
+      "device": "desktop",
+      "image": "/data/build/desk-work/issue-44/docs/media/design/account-dark-gated.jpg",
+      "textLength": 5175,
+      "flags": []
+    },
+    {
+      "slug": "team",
+      "title": "Team",
+      "theme": "dark",
+      "device": "desktop",
+      "image": "/data/build/desk-work/issue-44/docs/media/design/team-dark-gated.jpg",
+      "textLength": 830,
+      "flags": []
+    },
+    {
+      "slug": "planpicker",
+      "title": "Plan picker",
+      "theme": "dark",
+      "device": "desktop",
+      "image": "/data/build/desk-work/issue-44/docs/media/design/planpicker-dark-gated.jpg",
+      "textLength": 5175,
+      "flags": []
+    },
+    {
+      "slug": "licence",
+      "title": "Licence delivery",
+      "theme": "dark",
+      "device": "desktop",
+      "image": "/data/build/desk-work/issue-44/docs/media/design/licence-dark-gated.jpg",
+      "textLength": 5595,
+      "flags": []
+    },
+    {
+      "slug": "admin",
+      "title": "Admin console",
+      "theme": "dark",
+      "device": "desktop",
+      "image": "/data/build/desk-work/issue-44/docs/media/design/admin-dark-gated.jpg",
+      "textLength": 1458,
+      "flags": []
+    },
+    {
+      "slug": "auth",
+      "title": "Sign in",
+      "theme": "dark",
+      "device": "desktop",
+      "image": "/data/build/desk-work/issue-44/docs/media/design/auth-dark-gated.jpg",
+      "textLength": 135,
+      "flags": []
+    },
+    {
+      "slug": "auth-reset",
+      "title": "Set a password",
+      "theme": "dark",
+      "device": "desktop",
+      "image": "/data/build/desk-work/issue-44/docs/media/design/auth-reset-dark-gated.jpg",
+      "textLength": 124,
+      "flags": []
+    },
+    {
+      "slug": "device-approve",
+      "title": "Approve a device",
+      "theme": "dark",
+      "device": "desktop",
+      "image": "/data/build/desk-work/issue-44/docs/media/design/device-approve-dark-gated.jpg",
+      "textLength": 188,
+      "flags": []
+    },
+    {
+      "slug": "settings",
+      "title": "Settings",
+      "theme": "dark",
+      "device": "mobile",
+      "textLength": 3128,
+      "flags": []
+    },
+    {
+      "slug": "connect",
+      "title": "Connect a machine",
+      "theme": "dark",
+      "device": "mobile",
+      "textLength": 288,
+      "flags": []
+    },
+    {
+      "slug": "account",
+      "title": "Account",
+      "theme": "dark",
+      "device": "mobile",
+      "textLength": 5073,
+      "flags": []
+    },
+    {
+      "slug": "team",
+      "title": "Team",
+      "theme": "dark",
+      "device": "mobile",
+      "textLength": 801,
+      "flags": []
+    },
+    {
+      "slug": "planpicker",
+      "title": "Plan picker",
+      "theme": "dark",
+      "device": "mobile",
+      "textLength": 5073,
+      "flags": []
+    },
+    {
+      "slug": "licence",
+      "title": "Licence delivery",
+      "theme": "dark",
+      "device": "mobile",
+      "textLength": 5493,
+      "flags": []
+    },
+    {
+      "slug": "admin",
+      "title": "Admin console",
+      "theme": "dark",
+      "device": "mobile",
+      "textLength": 1429,
+      "flags": []
+    },
+    {
+      "slug": "auth",
+      "title": "Sign in",
+      "theme": "dark",
+      "device": "mobile",
+      "textLength": 135,
+      "flags": []
+    },
+    {
+      "slug": "auth-reset",
+      "title": "Set a password",
+      "theme": "dark",
+      "device": "mobile",
+      "textLength": 124,
+      "flags": []
+    },
+    {
+      "slug": "device-approve",
+      "title": "Approve a device",
+      "theme": "dark",
+      "device": "mobile",
+      "textLength": 188,
+      "flags": []
+    },
+    {
+      "slug": "settings",
+      "title": "Settings",
+      "theme": "light",
+      "device": "desktop",
+      "image": "/data/build/desk-work/issue-44/docs/media/design/settings-light-gated.jpg",
+      "textLength": 3157,
+      "flags": []
+    },
+    {
+      "slug": "connect",
+      "title": "Connect a machine",
+      "theme": "light",
+      "device": "desktop",
+      "image": "/data/build/desk-work/issue-44/docs/media/design/connect-light-gated.jpg",
+      "textLength": 288,
+      "flags": []
+    },
+    {
+      "slug": "account",
+      "title": "Account",
+      "theme": "light",
+      "device": "desktop",
+      "image": "/data/build/desk-work/issue-44/docs/media/design/account-light-gated.jpg",
+      "textLength": 5175,
+      "flags": []
+    },
+    {
+      "slug": "team",
+      "title": "Team",
+      "theme": "light",
+      "device": "desktop",
+      "image": "/data/build/desk-work/issue-44/docs/media/design/team-light-gated.jpg",
+      "textLength": 830,
+      "flags": []
+    },
+    {
+      "slug": "planpicker",
+      "title": "Plan picker",
+      "theme": "light",
+      "device": "desktop",
+      "image": "/data/build/desk-work/issue-44/docs/media/design/planpicker-light-gated.jpg",
+      "textLength": 5175,
+      "flags": []
+    },
+    {
+      "slug": "licence",
+      "title": "Licence delivery",
+      "theme": "light",
+      "device": "desktop",
+      "image": "/data/build/desk-work/issue-44/docs/media/design/licence-light-gated.jpg",
+      "textLength": 5595,
+      "flags": []
+    },
+    {
+      "slug": "admin",
+      "title": "Admin console",
+      "theme": "light",
+      "device": "desktop",
+      "image": "/data/build/desk-work/issue-44/docs/media/design/admin-light-gated.jpg",
+      "textLength": 1458,
+      "flags": []
+    },
+    {
+      "slug": "auth",
+      "title": "Sign in",
+      "theme": "light",
+      "device": "desktop",
+      "image": "/data/build/desk-work/issue-44/docs/media/design/auth-light-gated.jpg",
+      "textLength": 135,
+      "flags": []
+    },
+    {
+      "slug": "auth-reset",
+      "title": "Set a password",
+      "theme": "light",
+      "device": "desktop",
+      "image": "/data/build/desk-work/issue-44/docs/media/design/auth-reset-light-gated.jpg",
+      "textLength": 124,
+      "flags": []
+    },
+    {
+      "slug": "device-approve",
+      "title": "Approve a device",
+      "theme": "light",
+      "device": "desktop",
+      "image": "/data/build/desk-work/issue-44/docs/media/design/device-approve-light-gated.jpg",
+      "textLength": 188,
+      "flags": []
+    },
+    {
+      "slug": "settings",
+      "title": "Settings",
+      "theme": "light",
+      "device": "mobile",
+      "textLength": 3128,
+      "flags": []
+    },
+    {
+      "slug": "connect",
+      "title": "Connect a machine",
+      "theme": "light",
+      "device": "mobile",
+      "textLength": 288,
+      "flags": []
+    },
+    {
+      "slug": "account",
+      "title": "Account",
+      "theme": "light",
+      "device": "mobile",
+      "textLength": 5073,
+      "flags": []
+    },
+    {
+      "slug": "team",
+      "title": "Team",
+      "theme": "light",
+      "device": "mobile",
+      "textLength": 801,
+      "flags": []
+    },
+    {
+      "slug": "planpicker",
+      "title": "Plan picker",
+      "theme": "light",
+      "device": "mobile",
+      "textLength": 5073,
+      "flags": []
+    },
+    {
+      "slug": "licence",
+      "title": "Licence delivery",
+      "theme": "light",
+      "device": "mobile",
+      "textLength": 5493,
+      "flags": []
+    },
+    {
+      "slug": "admin",
+      "title": "Admin console",
+      "theme": "light",
+      "device": "mobile",
+      "textLength": 1429,
+      "flags": []
+    },
+    {
+      "slug": "auth",
+      "title": "Sign in",
+      "theme": "light",
+      "device": "mobile",
+      "textLength": 135,
+      "flags": []
+    },
+    {
+      "slug": "auth-reset",
+      "title": "Set a password",
+      "theme": "light",
+      "device": "mobile",
+      "textLength": 124,
+      "flags": []
+    },
+    {
+      "slug": "device-approve",
+      "title": "Approve a device",
+      "theme": "light",
+      "device": "mobile",
+      "textLength": 188,
+      "flags": []
+    }
+  ],
+  "sheets": [
+    "/data/build/desk-work/issue-44/docs/media/design/gated-screens-dark.jpg",
+    "/data/build/desk-work/issue-44/docs/media/design/gated-screens-light.jpg"
+  ],
+  "failures": []
+}

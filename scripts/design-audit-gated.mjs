@@ -1,31 +1,52 @@
+#!/usr/bin/env node
 /**
- * The screens a nav sweep cannot reach.
+ * THE DESIGN AUDIT of the screens a nav sweep cannot reach.
  *
  * Ten screens sit behind auth, edition or billing state, so the sidebar sweep in
- * .shot-app.mjs never rendered one of them — and "32 combinations clean" was
- * only ever a claim about the eight screens it could reach.
+ * `design-audit.mjs` never renders one of them — and "32 combinations clean" was
+ * only ever a claim about the screens it could reach.
  *
  * Two facts about this app decide how the sweep has to work:
  *
  *  1. `isCloud()` is a BUILD-TIME flag (VITE_CLOUD). With it unset, main.tsx
  *     always renders <App />, so AuthPage and DeviceApprovePage are unreachable
- *     at any URL. They need a second dev server built with the flag on.
+ *     at any URL. They need a SECOND build, made with the flag on.
  *  2. App.tsx has a snap-back: `if (!enabledViews.has(view)) setView('search')`.
  *     A deep link to a view that is not yet enabled paints one frame and bounces
  *     to Conversations. So every stub must be installed BEFORE first paint —
- *     page.route before page.goto, never after.
+ *     route on the context before page.goto, never after.
  *
  * Everything here stubs RESPONSES, never the rendering. What gets audited is the
- * real component tree against real markup.
+ * real component tree against real markup. It serves both builds itself through
+ * `design-audit-shot.mjs`, so a check needs no dev server and no network.
+ *
+ * ENV
+ *   APP_DIST    the build without VITE_CLOUD   (default packages/server/client/dist)
+ *   CLOUD_DIST  the build with VITE_CLOUD=1    (default packages/server/client/dist-cloud)
+ *   OUT         folder for the images          (default docs/media/design)
+ *   THEMES      dark,light                     (default dark,light)
+ *   DEVICES     desktop,mobile                 (default desktop,mobile)
+ *   ONLY        comma list of screen slugs     (default all)
+ *   CHROME      the browser binary             (default the Chromium of Playwright)
+ *
+ * The exit code is 1 when any screen breaks a rule or does not mount.
  */
-import { chromium } from 'playwright';
 import { AUDIT } from './design-audit-lib.mjs';
+import { SETTINGS, installRoutes } from './design-audit-fixtures.mjs';
+import { DEVICE_SPECS, ERROR_TEXT, OCCLUSION, contactSheet, failuresOf, launch, serve } from './design-audit-shot.mjs';
+import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
+import { tmpdir } from 'node:os';
 
-const APP = process.env.APP || 'http://127.0.0.1:5174';   // default build
-const CLOUD = process.env.CLOUD || 'http://127.0.0.1:5176'; // built with VITE_CLOUD=1
-const OUT = process.env.OUT;
-const THEMES = (process.env.THEMES || 'dark,light').split(',');
-const DEVICES = (process.env.DEVICES || 'desktop,mobile').split(',');
+const APP_DIST = resolve(process.env.APP_DIST ?? 'packages/server/client/dist');
+const CLOUD_DIST = resolve(process.env.CLOUD_DIST ?? 'packages/server/client/dist-cloud');
+const OUT = resolve(process.env.OUT ?? 'docs/media/design');
+const THEMES = (process.env.THEMES ?? 'dark,light').split(',').map((s) => s.trim()).filter(Boolean);
+const DEVICES = (process.env.DEVICES ?? 'desktop,mobile').split(',').map((s) => s.trim()).filter(Boolean);
+const ONLY = (process.env.ONLY ?? '').split(',').map((s) => s.trim()).filter(Boolean);
+const SETTLE_MS = Number(process.env.SETTLE_MS ?? 1200);
+const WAIT_MS = Number(process.env.WAIT_MS ?? 20000);
+const QUALITY = Number(process.env.QUALITY ?? 78);
 
 const json = (body) => ({ status: 200, contentType: 'application/json', body: JSON.stringify(body) });
 
@@ -58,46 +79,10 @@ const PLANS = {
   ],
 };
 
-/** The settings screen reads one endpoint and renders nothing without it. */
-const SETTINGS = {
-  settings: {
-    v: 1,
-    embedding: { provider: 'none' },
-    summary: { provider: 'none' },
-    // The REAL SourcesEnabled shape, every key present. A partial one crashed
-    // the screen on `sources.enabled.common.mcps` — the audit's own stub was
-    // the reason `settings` never rendered.
-    sources: {
-      enabled: {
-        claude: { sessions: true, plans: true, tasks: true, pasteCache: true, history: true,
-                  skills: true, agents: true, commands: true, hooks: true, plugins: true },
-        gemini: { sessions: true, plans: true, brain: true, extensions: true },
-        opencode: { sessions: true, plans: true, todos: true, skills: true },
-        codex: { sessions: true, plugins: true, skills: true },
-        agy: { sessions: true, plans: true },
-        cursor: { sessions: true, skills: true, agents: true, commands: true },
-        common: { mcps: true, agentMd: true },
-      },
-    },
-    privacy: {
-      redactIndex: true, redactionRules: [], projectDenylist: [], projectAllowlist: [],
-      redactToolOutputs: true, redactPasteCache: true, redactFilePaths: false,
-    },
-    sync: {
-      enabled: true, endpoint: 'https://example.com',
-      upload: { raw: false, findings: true, sessionMeta: true, dismissals: true, customRules: true },
-      excludeTools: [], excludeProjects: [], excludePreviewPatterns: [],
-    },
-  },
-  presets: {
-    embeddingProviders: ['none', 'ollama', 'gemini', 'openai-compat'],
-    summaryProviders: ['none', 'ollama', 'openai-compat', 'cli'],
-    summaryCliPresets: ['claude', 'gemini'],
-    summaryCliPresetCommands: { claude: 'claude -p', gemini: 'gemini -p' },
-    embeddingHints: {}, summaryHints: {},
-  },
-  status: { ollama: { reachable: false }, cli: { available: true }, cliDetected: {} },
-};
+// The settings body comes from `design-audit-fixtures.mjs`, the one corpus the
+// nav sweep uses, so this sweep cannot drift from the shape `services/api.ts`
+// parses. A second copy here lacked the `hermes` and `pi` groups, and the
+// Sources card read `enabled.hermes.sessions` and took the whole page down.
 
 const BILLING = {
   billingEnabled: true, entitled: false, onTrial: false, trialDaysLeft: 0,
@@ -117,145 +102,253 @@ const LICENCE = {
  * worse than reporting nothing. `settings` scored an error card reading "Failed
  * to load settings: Not Found" and passed, because an error card has good
  * contrast and square corners. `planpicker` produced a file byte-identical to
- * `account` — the plan branch never mounted — and passed twice over. A sweep
- * that cannot tell a screen from its absence is not evidence.
+ * `account` and passed twice over.
  */
 const APP_SCREENS = [
-  { slug: 'settings', url: '/?view=settings', expect: 'Sources' },
-  { slug: 'connect', url: '/?view=connect&device=my-laptop', expect: 'chat-recall' },
-  { slug: 'account', url: '/?view=account', expect: 'Display name' },
-  { slug: 'team', url: '/?view=team', expect: 'Team' },
+  { slug: 'settings', title: 'Settings', url: '/?view=settings', expect: 'Sources' },
+  // This page shows the harness name only in its ERROR branch (`run chat-recall login …`),
+  // and the error branch is not a pass. The token heading is what a minted token prints.
+  { slug: 'connect', title: 'Connect a machine', url: '/?view=connect&device=my-laptop', expect: 'Your device token' },
+  { slug: 'account', title: 'Account', url: '/?view=account', expect: 'Display name' },
+  { slug: 'team', title: 'Team', url: '/?view=team', expect: 'Team' },
   // PlanPicker renders inside AccountPage's dormant branch when entitled=false.
-  { slug: 'planpicker', url: '/?view=account', wait: 1800, expect: 'Seats' },
+  { slug: 'planpicker', title: 'Plan picker', url: '/?view=account', wait: 1800, expect: 'Seats' },
   // LicenceDelivery mounts purely on the URL shape; the session id is validated
   // client-side against /^cs_[A-Za-z0-9_]{10,200}$/.
-  { slug: 'licence', url: '/?view=account&checkout=success&session_id=cs_test_aaaaaaaaaaaaaaaa', expect: 'CR-DEMO-0000-0000' },
-  // AdminPage is absent from URL_VIEWS, so there is NO url that reaches it.
-  { slug: 'admin', url: '/?view=home', click: '[data-testid="open-admin"]', expect: 'Tenants' },
+  { slug: 'licence', title: 'Licence delivery', url: '/?view=account&checkout=success&session_id=cs_test_aaaaaaaaaaaaaaaa', expect: 'CR-DEMO-0000-0000' },
+  // AdminPage is absent from URL_VIEWS, so there is NO url that reaches it: the
+  // only door is the launcher button. `click` therefore runs BEFORE `expect`,
+  // and the marker proves the console opened rather than that home rendered.
+  { slug: 'admin', title: 'Admin console', url: '/?view=home', click: '[data-testid="open-admin"]', expect: 'System footprint' },
 ];
 
 /** Screens that only exist in a VITE_CLOUD build. */
 const CLOUD_SCREENS = [
-  { slug: 'auth', url: '/', signedIn: false, expect: 'Sign in' },
-  { slug: 'auth-reset', url: '/?token=abc123', signedIn: false, expect: 'password' },
-  { slug: 'device-approve', url: '/device?user_code=WDJB-MJHT', signedIn: true, expect: 'WDJB' },
+  { slug: 'auth', title: 'Sign in', url: '/', signedIn: false, expect: 'Sign in' },
+  { slug: 'auth-reset', title: 'Set a password', url: '/?token=abc123', signedIn: false, expect: 'password' },
+  { slug: 'device-approve', title: 'Approve a device', url: '/device?user_code=WDJB-MJHT', signedIn: true, expect: 'WDJB' },
 ];
 
 async function stub(ctx, { signedIn = true } = {}) {
-  // Installed on the CONTEXT, so they are live before the first navigation.
-  await ctx.route('**/api/capabilities', (r) => r.fulfill(json(CAPS)));
-  await ctx.route('**/api/me', (r) => r.fulfill(json(ME)));
-  await ctx.route('**/api/billing/plans', (r) => r.fulfill(json(PLANS)));
-  await ctx.route('**/api/settings', (r) => r.fulfill(json(SETTINGS)));
-  await ctx.route('**/api/billing', (r) => r.fulfill(json(BILLING)));
-  await ctx.route('**/api/licence/for-session*', (r) => r.fulfill(json(LICENCE)));
-  await ctx.route('**/api/auth/get-session', (r) =>
-    r.fulfill(json(signedIn ? { user: { id: 'u1', email: 'demo@example.com', twoFactorEnabled: false } } : {})));
-  await ctx.route('**/api/auth/device/**', (r) => r.fulfill(json({ ok: true })));
-  await ctx.route('**/api/admin**', (r) => r.fulfill(json({
+  // The whole response corpus comes from `design-audit-fixtures.mjs`, the same
+  // one the nav sweep uses. It answers every /api/ path, and an unknown path
+  // gets a 404 JSON that NAMES the path — never the static server, whose
+  // index.html fallback gives the client HTML to parse as JSON. That fallback
+  // was the bug behind `Could not check device health: Unexpected token '<'`.
+  await installRoutes(ctx, { signedIn });
+
+  // On top of it, the edition this sweep audits: cloud, one team, operator,
+  // and a licence that is not yet active, so the billing gate is on screen.
+  // `installRoutes` registers its handler first and Playwright runs the LATEST
+  // matching handler, so every route below wins. Each one is a REGEX: the glob
+  // `**/api/x` does not match `?query`, and the app adds one.
+  const route = (path, body) => ctx.route(path, (r) => r.fulfill(json(body)));
+  await route(/\/api\/capabilities(\?.*)?$/, CAPS);
+  await route(/\/api\/me(\?.*)?$/, ME);
+  await route(/\/api\/billing\/plans(\?.*)?$/, PLANS);
+  await route(/\/api\/settings(\?.*)?$/, SETTINGS);
+  await route(/\/api\/billing(\?.*)?$/, BILLING);
+  await route(/\/api\/licence\/for-session(\?.*)?$/, LICENCE);
+  await route(/\/api\/auth\/device(\/.*)?$/, { ok: true });
+  await route(/\/api\/admin(\/.*)?$/, {
     totals: { tenants: 240, sessions: 180, chunks: 77, raw: 42, findings: 32, verified: 1 },
     tenants: [],
-  })));
+  });
   // ConnectTokenPage self-navigates to '/' once sync reports sessions > 0, which
-  // would replace the page mid-screenshot. Report zero so it stays put.
-  // The REAL shape. An earlier version of this stub omitted `rawArchived`, and
-  // TopBar's tooltip called .toLocaleString() on it — one missing field took the
-  // whole page down and, with it, the admin button this sweep needs to click.
-  await ctx.route('**/api/status/sync*', (r) => r.fulfill(json({
+  // would replace the page mid-screenshot. Report zero so it stays put, in the
+  // REAL shape: an earlier stub omitted `rawArchived`, and TopBar's tooltip
+  // called .toLocaleString() on it — one missing field took the whole page down.
+  await route(/\/api\/status\/sync(\?.*)?$/, {
     sessions: 0, rawArchived: 0, rawBytes: 0,
     newestSessionAgeMs: null, sourceTypes: {}, progress: null, lastSyncAgeMs: null,
-  })));
+  });
 }
 
-const findings = [];
-const b = await chromium.launch();
-
-// WARM BOTH DEV SERVERS FIRST.
-//
-// Vite compiles a route on its first request. The first screen of the sweep
-// therefore raced the compile and scored a half-mounted page — `device-approve`
-// failed on every full run and passed on every single-screen run, which reads
-// like a flake and is not one. One throwaway load per base removes the race.
-for (const base of [APP, CLOUD]) {
-  const warm = await b.newContext();
-  const wp = await warm.newPage();
-  await wp.goto(base + '/', { waitUntil: 'networkidle' }).catch(() => {});
-  await wp.waitForTimeout(500);
-  await warm.close();
-}
-
-for (const theme of THEMES) {
-  for (const dev of DEVICES) {
-    const [width, height] = dev === 'desktop' ? [1440, 900] : [390, 844];
-
-    for (const [base, screens] of [[APP, APP_SCREENS], [CLOUD, CLOUD_SCREENS]]) {
-      for (const sc of screens) {
-        const ctx = await b.newContext({ viewport: { width, height }, deviceScaleFactor: 2 });
-        await ctx.addInitScript(`try { localStorage.setItem('cr-theme', '${theme}'); } catch {}`);
-        await stub(ctx, { signedIn: sc.signedIn });
-        const p = await ctx.newPage();
-        const errs = [];
-        p.on('pageerror', (e) => errs.push(String(e).slice(0, 160)));
-        await p.goto(base + sc.url, { waitUntil: 'networkidle' }).catch(() => {});
-        await p.waitForTimeout(sc.wait ?? 1200);
-        // WAIT FOR THE MARKER, do not hope for it. main.tsx picks the root from
-        // an async session response, so a slow one renders a DIFFERENT screen
-        // under this screen's name — that is how `device-approve` failed on a
-        // different combination every run and passed on every single-screen
-        // one. A fixed timeout cannot fix a race; waiting on the thing you are
-        // asserting can. Bounded, so a screen that genuinely never mounts still
-        // fails instead of hanging.
-        if (sc.expect) {
-          await p
-            .waitForFunction(
-              (needle) => (document.body.innerText || '').toLowerCase().includes(needle),
-              sc.expect.toLowerCase(),
-              { timeout: 6000 },
-            )
-            .catch(() => {});
-        }
-        if (sc.click) {
-          const el = p.locator(sc.click).first();
-          if (await el.count()) { await el.click().catch(() => {}); await p.waitForTimeout(1200); }
-          else { console.log(`${sc.slug.padEnd(15)} ${theme.padEnd(5)} ${dev.padEnd(7)} SKIPPED — ${sc.click} not present`); await ctx.close(); continue; }
-        }
-        const a = await p.evaluate(AUDIT);
-        await p.screenshot({ path: `${OUT}/${sc.slug}-${theme}-${dev}.png`, fullPage: dev === 'desktop' });
-        const flags = [];
-        // Did the named screen actually mount? A missing marker, or a load
-        // failure standing in its place, is a FINDING — never a pass.
-        const body = await p.evaluate(() => document.body.innerText || '');
-        if (sc.expect && !body.toLowerCase().includes(sc.expect.toLowerCase())) {
-          flags.push(`NOT RENDERED (no "${sc.expect}")`);
-        }
-        const failed = body.match(/Failed to load[^\n]{0,60}|Could not [a-z ]{0,30}: [^\n]{0,40}/i);
-        if (failed) flags.push(`ERROR STATE: ${failed[0].trim()}`);
-        if (a.scrollWidth > width) flags.push(`OVERFLOW +${a.scrollWidth - width}`);
-        if (a.contrast.length) flags.push(`contrast ${a.contrast.length}`);
-        if (a.small.length) flags.push(`sub12px ${a.small.length}`);
-        if (a.radius.length) flags.push(`radius ${a.radius.length}`);
-        if (a.shadow.length) flags.push(`shadow ${a.shadow.length}`);
-        if (a.panning?.length) flags.push(`pans ${a.panning.map((x) => x.cls + '+' + x.over).join(',')}`);
-        console.log(`${sc.slug.padEnd(15)} ${theme.padEnd(5)} ${dev.padEnd(7)} theme=${a.theme} ${flags.length ? flags.join(' · ') : 'clean'}`);
-        if (errs.length) console.log(`  pageerrors: ${[...new Set(errs)].slice(0, 2).join(' | ')}`);
-        findings.push({ screen: sc.slug, theme, dev, flags, ...a });
-        await ctx.close();
+/** One screen on one theme and one device. It returns the row it measured. */
+async function shoot(browser, base, screen, { theme, device, sheetDir }) {
+  const spec = DEVICE_SPECS[device];
+  const ctx = await browser.newContext({ ...spec, colorScheme: theme === 'dark' ? 'dark' : 'light' });
+  const row = { slug: screen.slug, title: screen.title, theme, device };
+  try {
+    await stub(ctx, { signedIn: screen.signedIn });
+    const page = await ctx.newPage();
+    const errs = [];
+    page.on('pageerror', (e) => errs.push(String(e).slice(0, 160)));
+    if (process.env.DEBUG_TEXT) {
+      page.on('console', (m) => {
+        if (m.type() === 'error' || m.type() === 'warning') errs.push(`console: ${m.text().slice(0, 900)}`);
+      });
+      page.on('response', (r) => {
+        if (r.url().includes('/api/') && r.status() >= 400) errs.push(`http ${r.status()} ${new URL(r.url()).pathname}`);
+      });
+    }
+    await page.addInitScript((t) => {
+      try {
+        localStorage.setItem('cr-theme', t);
+      } catch {
+        /* a cross-origin frame has no storage; the top level has it */
+      }
+    }, theme);
+    await page.goto(base + screen.url, { waitUntil: 'networkidle', timeout: WAIT_MS });
+    await page.waitForTimeout(screen.wait ?? SETTLE_MS);
+    // A screen with no url of its own opens from a click, so the click runs
+    // first. The launcher button arrives with the session response, not with
+    // the first paint, so wait for the target itself.
+    if (screen.click) {
+      const el = page.locator(screen.click).first();
+      const there = await el
+        .waitFor({ state: 'visible', timeout: 6000 })
+        .then(() => true)
+        .catch(() => false);
+      if (there) {
+        await el.click().catch(() => {});
+        await page.waitForTimeout(SETTLE_MS);
+      } else {
+        row.notRendered = `no click target ${screen.click}`;
       }
     }
+    // WAIT FOR THE MARKER, do not hope for it. main.tsx picks the root from an
+    // async session response, so a slow one renders a DIFFERENT screen under
+    // this screen's name. A fixed timeout cannot fix that race.
+    if (screen.expect && !row.notRendered) {
+      const mounted = await page
+        .waitForFunction(
+          (needle) => (document.body.innerText || '').toLowerCase().includes(needle),
+          screen.expect.toLowerCase(),
+          { timeout: 6000 },
+        )
+        .then(() => true)
+        .catch(() => false);
+      if (!mounted) row.notRendered = `no "${screen.expect}" at ${screen.url}`;
+    }
+    const text = (await page.evaluate(() => document.body.innerText || '')).replace(/[ \t]+/g, ' ');
+    row.text = text;
+    const failed = text.match(ERROR_TEXT);
+    if (failed) row.error = failed[0].replace(/\s+/g, ' ').trim();
+    if (errs.length) row.pageErrors = [...new Set(errs)].slice(0, 3);
+    row.audit = await page.evaluate(AUDIT);
+    row.occluded = device === 'desktop' ? await page.evaluate(OCCLUSION) : [];
+    row.viewport = spec.viewport.width;
+    row.textLength = text.trim().length;
+    const file = device === 'desktop'
+      ? join(OUT, `${screen.slug}-${theme}-gated.jpg`)
+      : join(sheetDir, `${screen.slug}-${theme}-mobile.jpg`);
+    await page.screenshot({ path: file, fullPage: device === 'desktop', type: 'jpeg', quality: QUALITY });
+    row.image = file;
+  } catch (err) {
+    row.notRendered = row.notRendered ?? `threw: ${String(err).split('\n')[0].slice(0, 160)}`;
+  }
+  await ctx.close();
+  return row;
+}
+
+for (const [name, dist] of [['APP_DIST', APP_DIST], ['CLOUD_DIST', CLOUD_DIST]]) {
+  if (!existsSync(join(dist, 'index.html'))) {
+    console.error(`design-audit-gated: no index.html in ${dist} (${name}). Build the client first: cd packages/server/client && npm run build:cloud`);
+    process.exit(2);
   }
 }
 
-await b.close();
-const fs = await import('node:fs');
-fs.writeFileSync(`${OUT}/audit-gated.json`, JSON.stringify(findings, null, 1));
-console.log(`\ngated audit written to ${OUT}/audit-gated.json`);
+const sheetDir = join(tmpdir(), `design-audit-gated-${process.pid}`);
+mkdirSync(OUT, { recursive: true });
+mkdirSync(sheetDir, { recursive: true });
 
-// A sweep that prints its failures and exits 0 is a sweep nobody notices
-// failing. Anything flagged — including a screen that never mounted — is a
-// non-zero exit.
-const bad = findings.filter((f) => f.flags && f.flags.length);
-if (bad.length) {
-  console.log(`\n${bad.length} screen/theme/device combination(s) FAILED:`);
-  for (const f of bad) console.log(`  ${f.screen} ${f.theme} ${f.dev} — ${f.flags.join(' · ')}`);
-  process.exit(1);
+const app = await serve(APP_DIST);
+const cloud = await serve(CLOUD_DIST);
+const browser = await launch();
+let rows = [];
+try {
+  // WARM BOTH SERVERS FIRST. A throwaway load per base removes the race between
+  // the first request and the app's own module graph.
+  for (const base of [app.url, cloud.url]) {
+    const warm = await browser.newContext();
+    const wp = await warm.newPage();
+    await wp.goto(base + '/', { waitUntil: 'networkidle', timeout: WAIT_MS }).catch(() => {});
+    await wp.waitForTimeout(500);
+    await warm.close();
+  }
+
+  const bases = [[app.url, APP_SCREENS], [cloud.url, CLOUD_SCREENS]];
+  const all = bases.flatMap(([, screens]) => screens);
+  if (ONLY.length) {
+    for (const list of [APP_SCREENS, CLOUD_SCREENS]) {
+      const keep = list.filter((s) => ONLY.includes(s.slug));
+      list.splice(0, list.length, ...keep);
+    }
+    if (!APP_SCREENS.length && !CLOUD_SCREENS.length) {
+      console.error(`design-audit-gated: ONLY matched no screen. The slugs are: ${all.map((s) => s.slug).join(', ')}`);
+      process.exit(2);
+    }
+  }
+
+  for (const theme of THEMES) {
+    for (const device of DEVICES) {
+      for (const [base, screens] of bases) {
+        for (const screen of screens) {
+          const row = await shoot(browser, base, screen, { theme, device, sheetDir });
+          rows.push(row);
+          const bad = failuresOf(row);
+          console.log(`${bad.length ? 'FAIL' : 'ok  '} ${theme}/${device}/${screen.slug}${bad.length ? `: ${bad.length} flag(s)` : ''}`);
+          for (const line of bad.slice(0, 6)) console.log(`       ${line}`);
+          if (bad.length > 6) console.log(`       ... ${bad.length - 6} more`);
+          // The page errors and the console are the only record of WHY a screen
+          // never mounted. Without them a failing run says "Something went
+          // wrong" and stops there.
+          for (const e of row.pageErrors ?? []) console.log(`       page error: ${e}`);
+          if (process.env.DEBUG_TEXT && bad.length) console.log(`       text: ${(row.text ?? '').slice(0, 600)}`);
+        }
+      }
+    }
+  }
+
+  const order = all.map((s) => s.slug);
+  const phones = new Map(rows.filter((r) => r.device === 'mobile').map((r) => [r.slug, r.image]));
+  const sheets = [];
+  for (const theme of THEMES) {
+    const cells = rows
+      .filter((r) => r.theme === theme && r.device === 'desktop')
+      .map((r) => ({ ...r, mobile: phones.get(r.slug) }));
+    if (!cells.length) continue;
+    sheets.push(
+      await contactSheet(browser, {
+        theme,
+        rows: cells,
+        order,
+        sheetDir,
+        quality: QUALITY,
+        file: join(OUT, `gated-screens-${theme}.jpg`),
+        lede: 'The screens that sit behind auth, edition or billing state, on a 1440×900 desktop and a 390×844 phone. The audit that made these images also fails the build when a screen does not mount, overlaps, loses a control or drops text below 4.5:1.',
+      }),
+    );
+  }
+
+  const report = {
+    generatedAt: new Date().toISOString(),
+    dist: { app: APP_DIST, cloud: CLOUD_DIST },
+    themes: THEMES,
+    devices: DEVICES,
+    screens: rows.map((r) => ({
+      slug: r.slug, title: r.title, theme: r.theme, device: r.device,
+      image: r.device === 'desktop' ? r.image : undefined,
+      textLength: r.textLength,
+      pageErrors: r.pageErrors,
+      flags: failuresOf(r),
+    })),
+    sheets,
+    failures: rows.flatMap((r) => failuresOf(r).map((f) => `${r.theme}/${r.device}/${r.slug}: ${f}`)),
+  };
+  writeFileSync(join(OUT, 'audit-gated.json'), JSON.stringify(report, null, 2) + '\n');
+
+  console.log(`\ndesign-audit-gated: ${rows.length} screen runs, ${report.failures.length} flags`);
+  for (const f of report.failures) console.log(`  ${f}`);
+  console.log(`images: ${OUT}`);
+  console.log(`sheets: ${sheets.join(', ')}`);
+  // A sweep that prints its failures and exits 0 is a sweep nobody notices
+  // failing. Anything flagged — including a screen that never mounted — fails.
+  process.exitCode = report.failures.length ? 1 : 0;
+} finally {
+  await browser.close();
+  await new Promise((ok) => app.server.close(ok));
+  await new Promise((ok) => cloud.server.close(ok));
+  rmSync(sheetDir, { recursive: true, force: true });
 }

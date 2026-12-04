@@ -236,6 +236,26 @@
         ".buckconfig",
         ".desk/config.json"
       ]
+    },
+    {
+      "name": "design",
+      "command": "sh .desk/workflows/buck-base/scripts/buck-run.sh build //:design_audit",
+      "secrets": {
+        "NODE_AUTH_TOKEN": "npmtoken"
+      },
+      "timeoutMinutes": 20,
+      "paths": [
+        "packages/server/client/**",
+        "packages/engine/**",
+        "package.json",
+        "package-lock.json",
+        "tsconfig.base.json",
+        "tsconfig.json",
+        "scripts/design-audit*",
+        "docs/media/design/**",
+        "BUCK",
+        ".desk/config.json"
+      ]
     }
   ],
   "preLand": [

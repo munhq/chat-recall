@@ -90,6 +90,7 @@ node_action(
 )
 CHECKS.append(":syntax")
 
+
 # ── The self-host image (docker/Dockerfile.server, stage `runtime`) ───────────────────────────────────────────────────────────
 # Each stage of the Dockerfile is a cached target. The root of the image layer is //:selfhost-image: /app with the production
 # packages, the built engine, server and client, the migrations and the CLI package. The build stamp is written by the image
@@ -241,7 +242,27 @@ action(
     cmd = "O=`realpath -m $OUT` && B=`realpath $DEP_base` && C=`realpath $DEP_client` && S=`realpath $DEP_site` && mkdir -p $O && cp -R $B/. $O/ && chmod -R u+w $O && rm -rf $O/app/client && mkdir -p $O/app/client && cp -R $C/. $O/app/client/ && chmod -R u+w $O/app/client && cp -R $S/. $O/app/client/ && chmod -R u+w $O/app/client",
 )
 
-filegroup(name = "check", srcs = CHECKS)
+# The design audit of the screens behind auth, edition or billing state (issue #44). It builds both clients — the self-host
+# build and the VITE_CLOUD build, because three of the ten screens exist only in the second — and renders the ten screens on a
+# 1440×900 desktop and a 390×844 phone, in the dark theme and in the light theme. A screen that does not mount, a covered
+# control, an overlapping control, text below 4.5:1 or text below 11 px fails the action. Chromium is in the base of the runner
+# (the `site_overlay` action above starts it), so this runs as an action and not only in GitHub Actions. The images of a passing
+# run are committed under docs/media/design; the run in this action writes its own copy and keeps nothing. The two dists are the
+# cached results of `client_dist` and `client_dist_cloud`, so the audit does not build them again.
+node_action(
+    name = "design_audit",
+    srcs = ["package.json", "scripts/design-audit-gated.mjs", "scripts/design-audit-fixtures.mjs", "scripts/design-audit-lib.mjs", "scripts/design-audit-shot.mjs"],
+    deps = {"app": ":client_dist", "cloud": ":client_dist_cloud"},
+    node_modules_target = ":node_modules",
+    root = ".",
+    directory = True,
+    local_only = True,
+    priority = 2,
+    cmd = "TMPDIR=/tmp APP_DIST=$D_app CLOUD_DIST=$D_cloud CHROME=`command -v chromium || command -v chromium-browser` OUT=$O node scripts/design-audit-gated.mjs",
+    result = "test -s $O/audit-gated.json && cp $O/audit-gated.json $O/gated-screens-dark.jpg $O/gated-screens-light.jpg . 2>/dev/null; echo ok > $O/ok",
+)
+CHECKS.append(":design_audit")
 
+filegroup(name = "check", srcs = CHECKS)
 # `marketing-kit modules` runs on the installed packages, as a cached action (munhq/desk#244): the check `modules` builds it.
 node_action(name = "modules", srcs = SOURCES, cmd = "npx marketing-kit modules .", priority = 1)
