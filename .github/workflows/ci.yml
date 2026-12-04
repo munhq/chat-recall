@@ -197,3 +197,47 @@ jobs:
         run: sudo apt-get update -qq && sudo apt-get install -y -qq tesseract-ocr ffmpeg
       - name: Scan every published asset
         run: node scripts/assetguard.mjs docs/media
+
+  # ── THE DESIGN AUDIT ────────────────────────────────────────────────────────
+  # Twelve screens, light and dark, on a desktop and on a phone, rendered from
+  # the built client with a demo corpus behind /api (scripts/design-audit-fixtures.mjs).
+  # No server, no token, no production data. The audit fails on a screen that does
+  # not render, an error state, an element wider than the viewport, a control that
+  # another element covers, a label below the contrast or size floor, or a radius
+  # and a shadow that are off the scale (scripts/design-audit-lib.mjs).
+  # The images of the run are uploaded, so a reviewer looks at the same pixels the
+  # check did, and docs/media/design holds the curated set that ships.
+  design-audit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+      - name: Install the workspaces
+        run: npm ci --no-audit --no-fund
+      - name: Install the client
+        run: npm ci --no-audit --no-fund
+        working-directory: packages/server/client
+      - name: Install the browser
+        run: npx playwright install --with-deps chromium
+      - name: Build the client with the engine inside it
+        run: |
+          npx tsc -b packages/engine
+          E=packages/server/client/node_modules/@chat-recall/engine
+          mkdir -p "$E"
+          cp packages/engine/package.json "$E/package.json"
+          rm -rf "$E/dist"
+          cp -R packages/engine/dist "$E/dist"
+          npm run build
+        working-directory: packages/server/client
+      - name: Run the audit
+        run: OUT="$PWD/audit-images" node scripts/design-audit.mjs
+      - name: Keep the images of the run
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: design-audit
+          path: audit-images
+          if-no-files-found: warn

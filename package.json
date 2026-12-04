@@ -24,6 +24,7 @@
     "test:e2e": "playwright test",
     "test:e2e:ui": "playwright test --ui",
     "test:e2e:report": "playwright show-report",
+    "audit:design": "node scripts/design-audit.mjs",
     "web:server:dev": "npm run dev -w @chat-recall/server",
     "web:server:build": "npm run build -w @chat-recall/server",
     "web:client:dev": "cd packages/server/client && npm run dev",
