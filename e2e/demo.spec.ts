@@ -83,7 +83,9 @@ test.describe('the demo session', () => {
     const err = page.locator('.tt-err');
     await expect(err).toBeVisible({ timeout: 15_000 });
     await expect(err).toContainText('This is the demo');
-    await expect(err).toContainText('install');
+    // The sentence starts a new word with a capital, so match the command case-
+    // insensitively: the assertion is that the refusal names the way out.
+    await expect(err).toContainText(/install chat-recall/i);
   });
 
   test('the demo bar survives a reload of the app shell', async ({ page }) => {

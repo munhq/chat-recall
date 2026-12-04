@@ -22,7 +22,10 @@ const WIDTHS = [320, 360, 375, 390, 414, 430];
 async function openDemo(page: Page) {
   await page.goto(`${BASE}/demo`, { waitUntil: 'domcontentloaded', timeout: 30_000 });
   await page.waitForURL(/\/\?view=home|\/app\b/, { timeout: 30_000 });
-  await page.waitForSelector('[data-testid="brand"]', { timeout: 30_000 });
+  // The brand is a Desktop-Chrome landmark: at handset widths both its logo and
+  // its text are hidden, so the wrapper has no box and a wait on it times out.
+  // Wait on the global search, which every layout keeps visible.
+  await page.waitForSelector('[data-testid="search-input"]', { timeout: 30_000 });
 }
 
 /** Measure against clientWidth: under emulation the layout viewport GROWS. */
