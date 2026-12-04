@@ -4,13 +4,16 @@
  *
  * The cloud image stamps the landing's revision into `/app/.build-stamp`, and
  * the server answers that stamp on `/health` as `build` — but only to a request
- * that proves it is the operator (the `x-admin-key` header). The landing record
- * of desk names the digest of the image it built and whether the promotion
- * went out. This script reads both and compares the stamp with the landing's
- * revision, so "the pods run the cloud image of the landing" is a command with
- * an exit code, not a memory of a kubectl session.
+ * that proves it is the operator. The operator door has two shapes: the admin
+ * key on a self-host box, the session of an operator account on the hosted
+ * service (see scripts/lib/operator-session.mjs). The landing record of desk
+ * names the revision and whether the cloud promotion went out. This script
+ * reads both and compares the stamp with the landing's revision, so "the pods
+ * run the cloud image of the landing" is a command with an exit code, not a
+ * memory of a kubectl session.
  *
- *   SERVER=https://chatrecall.dev ADMIN_KEY=… node scripts/verify-deploy.mjs --landing 1148
+ *   ADMIN_KEY=… node scripts/verify-deploy.mjs --landing 1152
+ *   OPERATOR_EMAIL=… OPERATOR_PASSWORD=… node scripts/verify-deploy.mjs --landing 1152
  *
  * Options:
  *   --landing <seq>   read the revision and the cloud image from `desk runs landing <seq>`
@@ -22,6 +25,7 @@
  * landing promoted its cloud image. Anything else is a 1, with the reason.
  */
 import { execFileSync } from 'node:child_process';
+import { operatorSession } from './lib/operator-session.mjs';
 
 const args = process.argv.slice(2);
 function opt(name, fallback = null) {
@@ -32,7 +36,6 @@ function opt(name, fallback = null) {
 }
 
 const server = String(opt('server', process.env.SERVER || 'https://chatrecall.dev')).replace(/\/+$/, '');
-const adminKey = process.env.ADMIN_KEY || '';
 const landingSeq = opt('landing', null);
 const waitSeconds = Number(opt('wait', '0')) || 0;
 let expect = opt('expect', null);
@@ -42,7 +45,18 @@ const fail = (msg) => {
   process.exit(1);
 };
 
-if (!adminKey) fail('ADMIN_KEY is not set; /health hides the build stamp from the public');
+let operator;
+try {
+  operator = await operatorSession({
+    server,
+    adminKey: process.env.ADMIN_KEY,
+    email: process.env.OPERATOR_EMAIL,
+    password: process.env.OPERATOR_PASSWORD,
+  });
+} catch (e) {
+  fail(e instanceof Error ? e.message : String(e));
+}
+console.log(`operator: ${operator.note}`);
 
 /** The landing record of desk: its revision, cloud image digest and promotion. */
 function readLanding(seq) {
@@ -59,6 +73,7 @@ function readLanding(seq) {
   const cloudImage = (rec.images || []).find((i) => i.kind === 'image' && /cloud/i.test(i.name));
   const cloudPromotion = (rec.promotions || []).find((p) => /cloud/i.test(p.name));
   if (!cloudImage) fail(`landing ${seq} has no cloud image in its record`);
+  if (!cloudImage.artifact) fail(`landing ${seq} has no cloud image digest yet (its image run has not finished)`);
   return {
     revision: rec.change,
     digest: cloudImage.artifact,
@@ -72,10 +87,10 @@ if (landing) expect = landing.revision;
 if (!expect || expect === true) fail('give --landing <seq> or --expect <sha>');
 
 async function liveStamp() {
-  const res = await fetch(`${server}/health`, { headers: { 'x-admin-key': adminKey } });
+  const res = await fetch(`${server}/health`, { headers: operator.headers });
   if (!res.ok) fail(`${server}/health answered ${res.status}`);
   const body = await res.json().catch(() => null);
-  if (!body?.build) fail(`${server}/health answered no build stamp; the admin key is not the one of this server`);
+  if (!body?.build) fail(`${server}/health answered no build stamp; the credentials are not those of an operator`);
   return body.build;
 }
 

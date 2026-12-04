@@ -8,20 +8,36 @@ a live server, not a unit test:
 
 Both are commands with an exit code. Run them from the repository root.
 
+## The operator door
+
+Every admin route answers an operator, and a server has one of two shapes:
+
+| Shape | Who is the operator | Header |
+|---|---|---|
+| Self-host (`AUTH_PROVIDER=none`) | the holder of `ADMIN_KEY` | `x-admin-key: <key>` |
+| Hosted (`AUTH_PROVIDER=better-auth`) | a signed-in user whose email is in `ADMIN_EMAILS` | `authorization: Bearer <session token>` |
+
+The hosted service never reads `x-admin-key`: it has no `ADMIN_KEY` at all. The
+two scripts below take either shape, from `ADMIN_KEY`, or from
+`OPERATOR_EMAIL` and `OPERATOR_PASSWORD`. They sign in with the second pair and
+send the session token on every admin call.
+
 ## 1. Is the live build the landing?
 
 The cloud image writes the revision of its landing to `/app/.build-stamp`. The
-server answers that stamp on `/health` as `build`, but only to a request with the
-operator key (the public answer has `status` and `timestamp` only).
+server answers that stamp on `/health` as `build`, but only to a request that
+proves it is the operator (the public answer has `status` and `timestamp` only).
 
 ```bash
-SERVER=https://chatrecall.dev ADMIN_KEY=… node scripts/verify-deploy.mjs --landing 1148
+ADMIN_KEY=… node scripts/verify-deploy.mjs --landing 1152
+OPERATOR_EMAIL=… OPERATOR_PASSWORD=… node scripts/verify-deploy.mjs --landing 1152 --wait 180
 ```
 
 The script reads the landing record of desk (`desk runs landing <seq> --json`):
 its revision, the digest of its cloud image and the state of the promotion. Then
 it reads `/health` and compares `build` with the revision. Add `--wait 180` to
-keep asking while a roll runs; the job `cloud` of desk deploys the image.
+keep asking while a roll runs; the job `cloud` of desk promotes the image and
+the cluster polls for it.
 
 Exit code 0 means the live pods run the cloud image of that landing.
 
@@ -33,7 +49,8 @@ verified, with a workspace and a live plan, and sends no mail. Then the script
 signs that account in, opens Overview and reads the plate.
 
 ```bash
-SERVER=https://chatrecall.dev ADMIN_KEY=… node scripts/first-run-live.mjs
+ADMIN_KEY=… node scripts/first-run-live.mjs
+OPERATOR_EMAIL=… OPERATOR_PASSWORD=… node scripts/first-run-live.mjs --shot first-run-live.png
 ```
 
 The script:
@@ -48,9 +65,10 @@ A new workspace has no device, no session and no first search, so all four items
 must be open. Exit code 0 means the plate rendered and the screenshot exists.
 
 The account stays for a person to look at. Pass `--delete` to remove it: the
-script deletes the workspace first (`DELETE /api/admin/tenants/<slug>`), then the
+script deletes the workspace first (`DELETE /api/tenants/<slug>`), then the
 account (`DELETE /api/admin/accounts/<email>`), because the account deletion
-refuses while a membership stands.
+refuses while a membership stands. Both routes answer an operator session on the
+hosted service and the admin key on a self-host box.
 
 ## The e2e check
 

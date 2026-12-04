@@ -37,17 +37,15 @@ import { isDemoEmail } from '../auth/demo.js';
 
 const router = express.Router();
 
-function adminOk(req: express.Request, res: express.Response): boolean {
+async function adminOk(req: express.Request, res: express.Response): Promise<boolean> {
+  if (await isOperatorRequest(req)) return true;
   const key = process.env.ADMIN_KEY;
   if (!key) {
     res.status(403).json({ error: 'admin endpoints disabled (ADMIN_KEY not set)' });
     return false;
   }
-  if ((req.get('x-admin-key') || '') !== key) {
-    res.status(401).json({ error: 'admin key required' });
-    return false;
-  }
-  return true;
+  res.status(401).json({ error: 'admin key required' });
+  return false;
 }
 
 // Raw-row shape; /api/team/me renames the same rows. See util/memberships.ts.
@@ -190,7 +188,7 @@ router.delete('/teams/:slug/tokens/:deviceId', sensitiveLimiter, async (req, res
 // ── Admin bootstrap (self-host without Keycloak) ────────────────────────
 
 router.post('/tenants', sensitiveLimiter, async (req, res) => {
-  if (!adminOk(req, res)) return;
+  if (!(await adminOk(req, res))) return;
   const { slug, display_name } = req.body || {};
   if (!slug || !display_name) return res.status(400).json({ error: 'slug + display_name required' });
   const cp = await createControlPlane();
@@ -201,7 +199,7 @@ router.post('/tenants', sensitiveLimiter, async (req, res) => {
 });
 
 router.post('/tenants/:slug/tokens', sensitiveLimiter, async (req, res) => {
-  if (!adminOk(req, res)) return;
+  if (!(await adminOk(req, res))) return;
   const deviceId = (req.body?.device_id || 'default').slice(0, 64);
   const email = typeof req.body?.email === 'string' ? req.body.email.trim() : '';
   const cp = await createControlPlane();
@@ -230,7 +228,7 @@ router.post('/tenants/:slug/tokens', sensitiveLimiter, async (req, res) => {
 // tenant keeps exactly one device, and the tenant page of the operator needs
 // the same answer without a Keycloak login. Same rows, same shape.
 router.get('/tenants/:slug/tokens', async (req, res) => {
-  if (!adminOk(req, res)) return;
+  if (!(await adminOk(req, res))) return;
   const cp = await createControlPlane();
   try {
     res.json({ devices: await cp.listAgentTokens(req.params.slug) });
@@ -240,7 +238,7 @@ router.get('/tenants/:slug/tokens', async (req, res) => {
 // Purge a tenant and ALL of its data (control plane + tenant-scoped rows).
 // Irreversible; admin-key only. Exists to clean up test tenants.
 router.delete('/tenants/:slug', async (req, res) => {
-  if (!adminOk(req, res)) return;
+  if (!(await adminOk(req, res))) return;
   const cp = await createControlPlane();
   try {
     const deleted = await cp.deleteTenant(req.params.slug);
@@ -267,7 +265,7 @@ router.delete('/tenants/:slug', async (req, res) => {
  * adrian@ on Friday is one person.
  */
 router.delete('/accounts/:email', async (req, res) => {
-  if (!adminOk(req, res)) return;
+  if (!(await adminOk(req, res))) return;
   const email = decodeURIComponent(req.params.email || '');
   const cp = await createControlPlane();
   try {
@@ -301,7 +299,7 @@ router.delete('/accounts/:email', async (req, res) => {
  * out paid features.
  */
 router.put('/tenants/:slug/entitlement', express.json({ limit: '2kb' }), async (req, res) => {
-  if (!adminOk(req, res)) return;
+  if (!(await adminOk(req, res))) return;
   const slug = req.params.slug;
   const { plan, status, seats } = (req.body || {}) as { plan?: string; status?: string; seats?: number };
   const ALLOWED = ['active', 'trialing', 'past_due', 'canceled', 'none'];

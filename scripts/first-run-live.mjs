@@ -7,10 +7,15 @@
  * verified account with a workspace and a live plan (no email), and the script
  * then signs that account in, opens Overview and reads the plate.
  *
- *   SERVER=https://chatrecall.dev ADMIN_KEY=… node scripts/first-run-live.mjs
+ * The operator door has two shapes (see scripts/lib/operator-session.mjs):
+ * the admin key on a self-host box, or the session of an operator account on
+ * the hosted service. Give ADMIN_KEY, or OPERATOR_EMAIL and OPERATOR_PASSWORD.
+ *
+ *   ADMIN_KEY=… node scripts/first-run-live.mjs
+ *   OPERATOR_EMAIL=… OPERATOR_PASSWORD=… node scripts/first-run-live.mjs
  *
  * Options:
- *   --server <url>   override SERVER
+ *   --server <url>   override SERVER (default https://chatrecall.dev)
  *   --email <addr>   address of the check account (default check-<time>@example.com)
  *   --password <pw>  password of the check account (default: 24 random chars)
  *   --shot <file>    where to write the screenshot (default first-run-live.png)
@@ -22,8 +27,8 @@
  * screenshot exists. Anything else is a 1, with the reason.
  */
 import { randomBytes } from 'node:crypto';
-import { writeFileSync } from 'node:fs';
 import { chromium } from 'playwright';
+import { operatorSession } from './lib/operator-session.mjs';
 
 const args = process.argv.slice(2);
 function has(name) { return args.includes(`--${name}`); }
@@ -35,17 +40,31 @@ function opt(name, fallback = null) {
 }
 
 const server = String(opt('server', process.env.SERVER || 'https://chatrecall.dev')).replace(/\/+$/, '');
-const adminKey = process.env.ADMIN_KEY || '';
 const email = String(opt('email', `check-${Date.now().toString(36)}@example.com`));
 const password = String(opt('password', randomBytes(18).toString('base64url')));
 const shot = String(opt('shot', 'first-run-live.png'));
 const channel = opt('channel', process.env.PW_CHANNEL || 'chrome');
 
 const fail = (msg) => { console.error(`no checklist: ${msg}`); process.exit(1); };
-if (!adminKey) fail('ADMIN_KEY is not set; the account route needs the operator key');
+
+let operator;
+try {
+  operator = await operatorSession({
+    server,
+    adminKey: process.env.ADMIN_KEY,
+    email: process.env.OPERATOR_EMAIL,
+    password: process.env.OPERATOR_PASSWORD,
+  });
+} catch (e) {
+  fail(e instanceof Error ? e.message : String(e));
+}
+console.log(`operator: ${operator.note}`);
 
 async function jsonFetch(path, init = {}) {
-  const res = await fetch(`${server}${path}`, init);
+  const res = await fetch(`${server}${path}`, {
+    ...init,
+    headers: { ...operator.headers, ...(init.headers || {}) },
+  });
   const body = await res.json().catch(() => null);
   return { res, body };
 }
@@ -53,7 +72,7 @@ async function jsonFetch(path, init = {}) {
 /* 1. The account: verified, with a workspace and a live plan, no mail. */
 const created = await jsonFetch('/api/admin/accounts', {
   method: 'POST',
-  headers: { 'content-type': 'application/json', 'x-admin-key': adminKey },
+  headers: { 'content-type': 'application/json' },
   body: JSON.stringify({ email, password, name: 'check account', team: 'check account' }),
 });
 if (created.res.status !== 201) {
@@ -77,14 +96,13 @@ try {
 
   const plate = page.locator('#first-run-checklist');
   await plate.waitFor({ state: 'visible', timeout: 30_000 });
-  const title = (await plate.innerText()).split('\n').filter(Boolean);
-  if (!title.some((l) => /Set up chat-recall/.test(l))) fail('the plate rendered without its title');
+  const lines = (await plate.innerText()).split('\n').filter(Boolean);
+  if (!lines.some((l) => /Set up chat-recall/.test(l))) fail('the plate rendered without its title');
 
-  const rows = await plate.locator('.cr-schedule-row, [class*="schedule"]').count();
   const openCount = await plate.getByText('open', { exact: false }).count();
   // The four items must be OPEN on a new account: a fresh workspace has no
   // device, no session and no first search.
-  if (openCount < 4) fail(`the plate shows ${openCount} open items, not 4 (rows: ${rows})`);
+  if (openCount < 4) fail(`the plate shows ${openCount} open items, not 4`);
   await page.screenshot({ path: shot, fullPage: false });
   console.log(`ok: ${shot} (${openCount} open items)`);
 } finally {
@@ -96,15 +114,12 @@ if (has('delete')) {
   // The account owns a workspace, so the workspace goes first: deleteAccount
   // refuses while a membership stands, and it names the tenants when it does.
   const team = created.body.team;
-  const t = await jsonFetch(`/api/admin/tenants/${encodeURIComponent(team)}`, {
-    method: 'DELETE',
-    headers: { 'x-admin-key': adminKey },
-  });
-  const del = await jsonFetch(`/api/admin/accounts/${encodeURIComponent(email)}`, {
-    method: 'DELETE',
-    headers: { 'x-admin-key': adminKey },
-  });
+  const t = await jsonFetch(`/api/tenants/${encodeURIComponent(team)}`, { method: 'DELETE' });
+  const del = await jsonFetch(`/api/admin/accounts/${encodeURIComponent(email)}`, { method: 'DELETE' });
   console.log(`delete workspace ${team}: ${t.res.status}; delete account ${email}: ${del.res.status}`);
+  if (t.res.status !== 200 || del.res.status !== 200) {
+    fail(`clean-up incomplete: workspace ${t.res.status}, account ${del.res.status}`);
+  }
 } else if (!has('keep')) {
   console.log(`the account ${email} stays; run with --delete to remove it`);
   console.log(`remove it later: node scripts/first-run-live.mjs --email ${email} --delete`);

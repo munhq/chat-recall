@@ -392,7 +392,7 @@ const MANIFEST: Record<string, { gates: string[]; reason: string }> = {
   },
   'get /health': {
     gates: ['<inline>'],
-    reason: 'Public liveness/readiness probe; the build stamp inside only reveals itself to the operator (x-admin-key).',
+    reason: 'Public liveness/readiness probe; the build stamp inside only reveals itself to the operator (the admin key on self-host, an operator role on the hosted service).',
   },
   'get /': {
     gates: ['<inline>'],

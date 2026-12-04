@@ -28,7 +28,7 @@ import tasksRouter from './routes/tasks.js';
 import sharesRouter from './routes/shares.js';
 import toolkitRouter from './routes/toolkit.js';
 import secretsRouter from './routes/secrets.js';
-import { tenantAuth, validateAuthConfig, authProviderName } from './middleware/auth.js';
+import { tenantAuth, validateAuthConfig, authProviderName, isOperatorRequest } from './middleware/auth.js';
 // Only the NAMES — the ids and secrets never leave the server.
 import { enabledSocialProviders as socialProviderNames } from './auth/better-auth.js';
 import { apiLimiter, syncLimiter, rl } from './middleware/rate-limit.js';
@@ -677,9 +677,16 @@ app.get('/health', (req, res) => {
   if (shuttingDown) return res.status(503).json({ status: 'shutting_down' });
   // The build stamp is OPERATOR data — /health is public, and advertising
   // image versions/deploy cadence to the internet is a free recon gift. Only
-  // reveal it to requests that prove they're the operator (x-admin-key).
-  const isOperator = !!process.env.ADMIN_KEY && req.get('x-admin-key') === process.env.ADMIN_KEY;
-  res.json({ status: 'ok', timestamp: new Date().toISOString(), ...(isOperator ? { build: BUILD_STAMP } : {}) });
+  // reveal it to requests that prove they're the operator: the admin key on a
+  // self-host box, or a signed-in user with the operator role on the hosted
+  // service, where ADMIN_KEY is never set and the key header decides nothing.
+  // A failure to resolve the operator must not take the process down with an
+  // unhandled rejection: fall back to the public answer.
+  void isOperatorRequest(req)
+    .catch(() => false)
+    .then((isOperator) => {
+      res.json({ status: 'ok', timestamp: new Date().toISOString(), ...(isOperator ? { build: BUILD_STAMP } : {}) });
+    });
 });
 
 // Serve the built React client from the same origin in production / Docker.
