@@ -1,0 +1,98 @@
+/**
+ * Admin bootstrap tokens over /api/tenants/:slug/tokens.
+ *
+ * The demo seeder signs in as the demo member, so the admin route must mint a
+ * token OWNED BY that member (the token carries the member's user_sub) and must
+ * refuse an address that is not in the tenant. A token with no owner writes as
+ * `device:<id>`, which the member's web session never sees.
+ *
+ * Uses AUTH_DEV_USER=1 + x-dev-user so a team and its owner need no identity
+ * provider, with an isolated CHAT_RECALL_DATA_DIR.
+ */
+import { describe, test, expect, beforeAll, afterAll } from 'vitest';
+import express, { type Express } from 'express';
+import request from 'supertest';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
+const ADMIN_KEY = 'team-admin-test-key';
+let dataDir: string;
+const prev: Record<string, string | undefined> = {};
+
+beforeAll(() => {
+  for (const k of ['CHAT_RECALL_DATA_DIR', 'AUTH_DEV_USER', 'ADMIN_KEY']) prev[k] = process.env[k];
+  dataDir = mkdtempSync(join(tmpdir(), 'cr-teams-test-'));
+  process.env.CHAT_RECALL_DATA_DIR = dataDir;
+  process.env.AUTH_DEV_USER = '1';
+  process.env.ADMIN_KEY = ADMIN_KEY;
+});
+
+afterAll(() => {
+  for (const k of Object.keys(prev)) {
+    if (prev[k] === undefined) delete process.env[k];
+    else process.env[k] = prev[k];
+  }
+  rmSync(dataDir, { recursive: true, force: true });
+});
+
+async function setup(): Promise<Express> {
+  const teamsRouter = (await import('./teams.js')).default;
+  const app = express();
+  app.use(express.json());
+  app.use('/api', teamsRouter);
+  return app;
+}
+
+/** Create a team owned by alice (her dev-user email is alice@dev.local). */
+async function createTeam(app: Express, name: string): Promise<string> {
+  const created = await request(app).post('/api/teams').set('x-dev-user', 'alice').send({ name });
+  expect(created.status).toBe(200);
+  return created.body.slug as string;
+}
+
+describe('POST /api/tenants/:slug/tokens (admin bootstrap)', () => {
+  test('mints a token owned by the member of the given email', async () => {
+    const app = await setup();
+    const slug = await createTeam(app, 'Admin Tokens Inc');
+
+    const minted = await request(app)
+      .post(`/api/tenants/${slug}/tokens`)
+      .set('x-admin-key', ADMIN_KEY)
+      .send({ device_id: 'demo-seeder', email: 'alice@dev.local' });
+    expect(minted.status).toBe(200);
+    expect(minted.body.token).toMatch(/^ct_[a-f0-9]{48}$/);
+    expect(minted.body.device_id).toBe('demo-seeder');
+
+    const { createControlPlane } = await import('../imports.js');
+    const cp = await createControlPlane();
+    try {
+      const info = await cp.resolveAgentToken(minted.body.token);
+      expect(info).toMatchObject({ tenant: slug, deviceId: 'demo-seeder', userSub: 'alice' });
+    } finally {
+      await cp.close();
+    }
+  });
+
+  test('refuses an email that is not a member of the tenant', async () => {
+    const app = await setup();
+    const slug = await createTeam(app, 'Admin Tokens Nonmember');
+
+    const res = await request(app)
+      .post(`/api/tenants/${slug}/tokens`)
+      .set('x-admin-key', ADMIN_KEY)
+      .send({ device_id: 'demo-seeder', email: 'mallory@dev.local' });
+    expect(res.status).toBe(404);
+    expect(res.body).toEqual({ error: 'no member with that email in this tenant' });
+  });
+
+  test('refuses a request with no admin key', async () => {
+    const app = await setup();
+    const slug = await createTeam(app, 'Admin Tokens No Key');
+
+    const res = await request(app)
+      .post(`/api/tenants/${slug}/tokens`)
+      .send({ device_id: 'demo-seeder', email: 'alice@dev.local' });
+    expect(res.status).toBe(401);
+  });
+});

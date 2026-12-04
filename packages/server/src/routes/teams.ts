@@ -16,7 +16,9 @@
  * Admin bootstrap (x-admin-key === ADMIN_KEY env) for self-host where no
  * Keycloak exists:
  *   POST /api/tenants                  → create tenant
- *   POST /api/tenants/:slug/tokens     → mint device token for tenant
+ *   POST /api/tenants/:slug/tokens     → mint device token for tenant;
+ *                                        an optional `email` gives the token
+ *                                        to that member instead of the device
  *
  * ADMIN_KEY has no default: unset ⇒ the admin endpoints are disabled
  * (fail-closed) instead of guarded by a guessable 'dev-admin'.
@@ -190,9 +192,21 @@ router.post('/tenants', sensitiveLimiter, async (req, res) => {
 router.post('/tenants/:slug/tokens', sensitiveLimiter, async (req, res) => {
   if (!adminOk(req, res)) return;
   const deviceId = (req.body?.device_id || 'default').slice(0, 64);
+  const email = typeof req.body?.email === 'string' ? req.body.email.trim() : '';
   const cp = await createControlPlane();
   try {
-    const token = await cp.mintAgentToken(req.params.slug, deviceId);
+    let userSub: string | undefined;
+    if (email) {
+      // A token with an owner writes as that member, so the seeder's sessions,
+      // messages and decisions appear in the member's web session. An email
+      // that is not in THIS tenant must not mint a token that nothing owns.
+      const memberSub = await cp.memberSubByEmail(req.params.slug, email);
+      if (!memberSub) {
+        return res.status(404).json({ error: 'no member with that email in this tenant' });
+      }
+      userSub = memberSub;
+    }
+    const token = await cp.mintAgentToken(req.params.slug, deviceId, userSub);
     res.json({ token, tenant_slug: req.params.slug, device_id: deviceId, note: 'shown once — store it' });
   } finally { await cp.close(); }
 });

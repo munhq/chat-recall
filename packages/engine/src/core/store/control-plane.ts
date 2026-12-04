@@ -184,6 +184,15 @@ export interface ControlPlane {
   ): Promise<{ slug: string; name: string }>;
   listMemberships(userSub: string): Promise<Membership[]>;
   roleOf(userSub: string, teamSlug: string): Promise<'owner' | 'member' | null>;
+  /**
+   * The `user_sub` of the member with this email in `tenant`, matched
+   * case-insensitively, or null when no such member exists.
+   *
+   * The admin bootstrap mints a device token for a person, not for the
+   * machine: `actor()` then attributes what the device writes to the member,
+   * so the member sees it in the web app.
+   */
+  memberSubByEmail(tenant: string, email: string): Promise<string | null>;
   createInvite(teamSlug: string, role: 'owner' | 'member', emailHint: string | null, createdBy: string): Promise<{ invite: string; expiresAt: number }>;
   /**
    * Resolve an invite WITHOUT consuming it, so the caller can check the target
@@ -588,6 +597,13 @@ class SqliteControlPlane implements ControlPlane {
     const r = this.db.prepare(`SELECT role FROM cp_memberships WHERE user_sub = ? AND team_slug = ?`)
       .get(userSub, teamSlug) as { role: 'owner' | 'member' } | undefined;
     return r?.role ?? null;
+  }
+
+  async memberSubByEmail(tenant: string, email: string): Promise<string | null> {
+    const r = this.db.prepare(
+      `SELECT user_sub FROM cp_memberships WHERE team_slug = ? AND lower(email) = lower(?) LIMIT 1`,
+    ).get(tenant, email) as { user_sub: string } | undefined;
+    return r?.user_sub ?? null;
   }
 
   async createInvite(teamSlug: string, role: 'owner' | 'member', emailHint: string | null, createdBy: string): Promise<{ invite: string; expiresAt: number }> {
@@ -1043,6 +1059,14 @@ class PgControlPlane implements ControlPlane {
   async roleOf(userSub: string, teamSlug: string): Promise<'owner' | 'member' | null> {
     const r = (await this.q(`SELECT role FROM memberships WHERE user_sub = $1 AND team_slug = $2`, [userSub, teamSlug]))[0];
     return r?.role ?? null;
+  }
+
+  async memberSubByEmail(tenant: string, email: string): Promise<string | null> {
+    const r = (await this.q(
+      `SELECT user_sub FROM memberships WHERE team_slug = $1 AND lower(email) = lower($2) LIMIT 1`,
+      [tenant, email],
+    ))[0];
+    return r?.user_sub ?? null;
   }
 
   async createInvite(teamSlug: string, role: 'owner' | 'member', emailHint: string | null, createdBy: string): Promise<{ invite: string; expiresAt: number }> {
