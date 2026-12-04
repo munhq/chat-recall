@@ -2705,6 +2705,9 @@ export interface MeInfo {
   /** The first search of the first team that found something, in ms. Null
    *  until then; the Overview checklist reads it to know when to leave. */
   firstRecallAt?: number | null;
+  /** The session belongs to the demo account. The server derives it from the
+   *  address, so the bar shows exactly when the write guard is active. */
+  demo?: boolean;
 }
 export interface Entitlement {
   billingEnabled: boolean;
@@ -3201,6 +3204,15 @@ export async function setAlertConfig(webhookUrl: string): Promise<{ webhookUrl: 
   if (!res.ok) throw new Error(body.error || `setAlertConfig failed: ${res.statusText}`);
   return body;
 }
+/** Count one press of the demo bar. `install_copy` is the only value the server
+ *  accepts, and it answers 204 with no body, so there is nothing to parse. */
+export async function postDemoEvent(event: 'install_copy'): Promise<void> {
+  await fetchWithTimeout(`${API_BASE}/demo/event`, {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ event }),
+  });
+}
+
 export async function testAlertWebhook(webhookUrl?: string): Promise<{ ok: boolean; status?: number; error?: string }> {
   const res = await fetchWithTimeout(`${API_BASE}/account/alerts/test`, {
     method: 'POST', headers: { 'content-type': 'application/json' },

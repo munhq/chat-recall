@@ -65,6 +65,9 @@ import syncConfigRouter from './routes/sync-config.js';
 import fleetHealthRouter from './routes/fleet-health.js';
 import billingRouter from './routes/billing.js';
 import installRouter from './routes/install.js';
+import demoEventRouter from './routes/demo-event.js';
+import { demoRedirect } from './routes/demo.js';
+import { demoGuard } from './middleware/demo-guard.js';
 import dataControlsRouter from './routes/data-controls.js';
 import mcpRouter from './routes/mcp.js';
 import { capabilities, isServerMode } from './util/mode.js';
@@ -278,6 +281,11 @@ app.use(compression({ threshold: 1024 }));
 // Establish per-request correlation (reqId + tenant, echoed as x-request-id)
 // BEFORE the body parsers so even a parse error is traceable to one log line.
 app.use(requestContext);
+// The demo session's write guard. Mounted here, before the JSON parsers and
+// before every route, because it must answer its own 403 and it must answer it
+// before a body is read or a limiter is charged. It costs one cookie test per
+// request for a visitor who is not the demo account.
+app.use(demoGuard);
 // /api/sync carries whole (redacted) conversation batches — it gets its own
 // 32mb parser below; everything else keeps the tight 100kb bound.
 const smallJson = express.json({ limit: '100kb' });
@@ -333,6 +341,10 @@ app.use('/metrics', metricsRouter);
 // Public install surface (/install.sh + /install/chat-recall.tgz) — the
 // funnel's first touch happens before any credential exists, so it mounts
 // top-level like /metrics: outside /api auth, limiters, and entitlements.
+// The demo door: starts a session for the seeded account and redirects into the
+// app. 404 when DEMO_EMAIL is unset, so a server without a demo says nothing.
+// Beside /install for the same reason: it must work before any credential.
+app.get('/demo', rl('sensitive'), demoRedirect);
 app.use('/', installRouter);
 
 // CSP violation sink, named by report-uri above. Unauthenticated by necessity
@@ -472,6 +484,9 @@ if (authProviderName() === 'better-auth') {
 app.use('/api/contact', rl('sensitive'), contactRouter);
 // The setup steps of `init`, before any login: public, rate limited, counts only.
 app.use('/api/telemetry/funnel', rl('sensitive'), telemetryFunnelRouter);
+// The one counter of the demo bar. Public and pre-auth: the demo visitor has a
+// session, but the click is measured before any tenant is resolved.
+app.use('/api/demo/event', rl('sensitive'), demoEventRouter);
 app.use('/api/licence', licenceRouter);
 app.get('/api/capabilities', (_req, res) => res.json({ ...capabilities(), cli: cliRelease(), authProvider: authProviderName(), oidcIssuer: process.env.OIDC_ISSUER || null, socialProviders: socialProviderNames(), limits: advertisedLimits() }));
 

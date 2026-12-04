@@ -27,6 +27,7 @@ import TeamTasks from './components/TeamTasks';
 import ConnectTokenPage from './components/ConnectTokenPage';
 import SecuritySummaryBanner from './components/SecuritySummaryBanner';
 import TrialBanner from './components/TrialBanner';
+import DemoBar from './components/DemoBar';
 import AdminPage from './components/AdminPage';
 import ProjectsDashboard from './components/ProjectsDashboard';
 import { SidebarExtrasProvider, useSidebarExtras } from './context/sidebar-extras';
@@ -189,6 +190,8 @@ function AppInner() {
   // Whether to OFFER the admin console at all. Defaults false so the entry
   // never flashes for the ~everyone who is not an operator.
   const [isOperator, setIsOperator] = useState(false);
+  /** The session is the demo account, as the server reports it on /api/me. */
+  const [isDemo, setIsDemo] = useState(false);
   useEffect(() => { void getCapabilities().then(setCapabilities); }, []);
   // Cloud multi-team: the server needs `x-team` to resolve a >1-team user to a
   // tenant (else every data route 400s). Pick the first membership once so the
@@ -204,6 +207,7 @@ function AppInner() {
       const cur = getActiveTeam();
       if (!cur || !slugs.includes(cur)) setActiveTeam(me.teams[0]?.team_slug ?? null);
       setIsOperator(me.isOperator === true);
+      setIsDemo(me.demo === true);
     }).catch(() => { setIsOperator(false); });
   }, [capabilities]);
   // The TENANT's features, as opposed to the DEPLOYMENT's capabilities. null while
@@ -1079,6 +1083,10 @@ function AppInner() {
         mobileSidebarOpen={mobileSidebarOpen}
         onRefresh={handleRefreshAll}
       />
+
+      {/* The demo bar comes before every other banner: the other ones talk
+          about a billing state this session does not have. */}
+      {isDemo && <DemoBar />}
 
       {view !== 'settings' && view !== 'account' && (
         <TrialBanner onSubscribe={() => setView('account')} windowDays={searchWindow?.days} />

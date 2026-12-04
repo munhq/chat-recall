@@ -34,13 +34,14 @@ import { verifyJwsAccessToken } from 'better-auth/oauth2';
 import { mcp, type McpOptions } from '@better-auth/mcp';
 import { cimd, type CimdOptions } from '@better-auth/cimd';
 import { fetchClientMetadataResource } from '@better-auth/cimd/node';
-import type { IncomingMessage, ServerResponse } from 'node:http';
+import type { IncomingHttpHeaders, IncomingMessage, ServerResponse } from 'node:http';
 import { createHash, randomUUID } from 'node:crypto';
 import pg from 'pg';
 import { connectPool } from '@munhq/data-kit/pg';
 import { sendMail, resetPasswordMail, verifyOtpMail } from './mailer.js';
 import { funnelKit } from '../util/product-kit.js';
 import { authKit, mcpKit } from '../util/auth-kit.js';
+import { demoPlugin } from './demo.js';
 
 /** How long a reset link stays valid. One hour: long enough to survive a slow
  *  mail relay and a user who reads mail on a different device, short enough
@@ -163,6 +164,8 @@ export function authOptions(database: pg.Pool) {
       jwt(),
       mcp(mcpOptions),
       cimd(m.fleetCimd()),
+      // The demo session: one endpoint, /demo/sign-in, and only while DEMO_EMAIL is set.
+      demoPlugin(),
       // Registration is open, so only the callbacks of the known MCP clients and loopback are accepted.
       m.mcpRedirectGuard(),
       // A stale refresh token revokes only its own grant, and a rotation cut by a database error works again
@@ -218,6 +221,20 @@ type NodeHandler = (req: IncomingMessage, res: ServerResponse) => unknown;
 /** Express/Node adapter for every /api/auth/* route. */
 export function authHandler(): NodeHandler {
   return toNodeHandler(getAuth()) as NodeHandler;
+}
+
+/**
+ * The demo sign-in, as the response of the auth handler, so the caller can
+ * forward every `set-cookie` header the instance sets.
+ *
+ * It goes through `handler` and not through `api`, because the session cookie is
+ * built for the request the handler sees: the handler reads the origin and the
+ * headers, and it returns the cookies already in the shape this host needs
+ * (`__Secure-` on https, plain on http).
+ */
+export async function demoSignInResponse(headers: HeaderSource): Promise<Response> {
+  const url = `${baseURL()}/api/auth/demo/sign-in`;
+  return getAuth().handler(new Request(url, { method: 'GET', headers: fromNodeHeaders(headers as IncomingHttpHeaders) }));
 }
 
 /**

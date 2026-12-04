@@ -232,6 +232,14 @@ const MANIFEST: Record<string, { gates: string[]; reason: string }> = {
     gates: ['licenceRouter'],
     reason: 'Self-host licence activation: public and pre-auth by necessity — the serial IS the credential.',
   },
+  'get /demo': {
+    gates: ["rl('sensitive')", 'demoRedirect'],
+    reason: 'The demo door: starts a session for the seeded account only, answers 404 when DEMO_EMAIL is unset, and rate-limited as sensitive because it is anonymous and mints a session.',
+  },
+  'use /api/demo/event': {
+    gates: ["rl('sensitive')", 'demoEventRouter'],
+    reason: 'The one counter of the demo bar: accepts the single value install_copy and nothing else, so it cannot store data for any caller.',
+  },
   'get /api/capabilities': {
     gates: ['<inline>'],
     reason: 'Open metadata so the client can pick views and login flow before auth; skipped by the apiLimiter as a cheap probe.',

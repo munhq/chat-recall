@@ -33,6 +33,7 @@ import { firstTouchFromCookieHeader, countryFromHeaders } from '@chat-recall/eng
 import { sensitiveLimiter } from '../middleware/rate-limit.js';
 import { featureRequired } from '../util/entitlements.js';
 import { tenantLimits } from '../util/billing.js';
+import { isDemoEmail } from '../auth/demo.js';
 
 const router = express.Router();
 
@@ -63,7 +64,10 @@ router.get('/me', async (req, res) => {
   // and let the server refuse. Computed here, never trusted from the client:
   // every admin route still calls requireAdmin(), so flipping this in devtools
   // reveals an empty panel and nothing else.
-  res.json({ user, isOperator: await isOperatorRequest(req), teams, firstRecallAt });
+  // `demo` is derived from the session's address, never from the client: it
+  // only decides whether the demo bar renders, and the write guard does not
+  // read it at all.
+  res.json({ user, isOperator: await isOperatorRequest(req), teams, firstRecallAt, demo: isDemoEmail(user.email) });
 });
 
 router.post('/teams', async (req, res) => {
