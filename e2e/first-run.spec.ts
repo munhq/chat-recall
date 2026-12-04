@@ -9,22 +9,17 @@
  *
  * TWO WAYS TO RUN IT
  *   1. Standalone: `./e2e/first-run.spec.ts` — no dependencies, no browser, no
- *      server. This is the form the loop runs, and it must stay dependency-free
- *      because it runs in a checkout that has no node_modules.
- *   2. Playwright: `npx playwright test e2e/first-run.spec.ts` — when Playwright
- *      and the app are available, this file is a valid spec and exports the
- *      same four assertions as a real browser test.
- *
- * The static part is not a substitute for running the app; it is the part that
- * fails when someone deletes a step, drops a command, or renders the plate past
- * its last step. The rule itself lives in
- * packages/server/client/src/services/first-run.ts, and both this file and the
- * browser test run the same client code path.
+ *      server, no node_modules. This is the form the loop runs. It loads the
+ *      real derivation from packages/server/client/src/services/first-run.ts,
+ *      so it walks the account from empty to set up and reads the state of
+ *      every step; a change to the rule changes this result.
+ *   2. Playwright: `npx playwright test e2e/first-run.spec.ts` — the same
+ *      contract against the running app, in a browser.
  */
 
 import fs from 'node:fs';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const read = (rel) => fs.readFileSync(path.join(root, rel), 'utf8');
@@ -34,37 +29,89 @@ const ok = (label) => console.log(`ok   ${label}`);
 const bad = (label, detail) => { failures++; console.log(`FAIL ${label}${detail ? ` — ${detail}` : ''}`); };
 const check = (label, cond, detail) => (cond ? ok(label) : bad(label, detail));
 
-const rule = read('packages/server/client/src/services/first-run.ts');
+// ─────────────────── the rule, run for real ───────────────────
+// Node strips the TypeScript types of the rule file as it loads it, so this
+// needs no build step and no dependency. The rule has no import of its own.
+const rulePath = pathToFileURL(path.join(root, 'packages/server/client/src/services/first-run.ts')).href;
+const rule = await import(rulePath);
+
+const empty = {
+  devices: [],
+  sessions: 0,
+  tools: [],
+  firstRecallAt: null,
+  projects: ['acme'],
+};
+
+// 1. A new account: four steps, all open, plate shown.
+const start = rule.deriveFirstRun(empty);
+check('a new account sees four steps', start.length === 4, `got ${start.length}`);
+check(
+  'the four steps are the ones the contract names, in order',
+  start.map((i) => i.title).join(' | ') === 'Machine connected | Sessions synced | AI tools connected | First search',
+  start.map((i) => i.title).join(' | '),
+);
+check('every step of a new account is open', start.every((i) => i.state === 'open'));
+check('the plate shows for a new account', rule.firstRunDone(start) === false);
+
+// 2. Each open step carries the command that closes it, and the search step
+//    carries the control.
+const commandOf = (items, key) => items.find((i) => i.key === key)?.command ?? null;
+check('the machine step gives `npx chat-recall init`', commandOf(start, 'machine') === 'npx chat-recall init');
+check('the sessions step gives `chat-recall sync`', commandOf(start, 'sessions') === 'chat-recall sync');
+check('the tools step gives `chat-recall init`', commandOf(start, 'tools') === 'chat-recall init');
+check('the search step holds a control, not a command', commandOf(start, 'search') === null);
+
+// 3. After a device, a sync and a search, every step is done and the plate is
+//    gone. The values show what the account has.
+const set = rule.deriveFirstRun({
+  devices: ['laptop'],
+  sessions: 12,
+  tools: ['claude'],
+  firstRecallAt: 1_700_000_000_000,
+  projects: ['acme'],
+});
+check('a connected machine marks its step done', set[0].state === 'done');
+check('synced sessions mark their step done and show the count', set[1].state === 'done' && set[1].value === '12 synced');
+check('a connected AI tool marks its step done and names it', set[2].state === 'done' && set[2].value === 'claude');
+check('a first search marks its step done', set[3].state === 'done');
+check('the plate is gone once all four are done', rule.firstRunDone(set) === true);
+
+// 4. Each step turns done on its own: one data point does not tick the others.
+const onlyDevice = rule.deriveFirstRun({ ...empty, devices: ['laptop'] });
+check(
+  'one device leaves the other three steps open',
+  onlyDevice.filter((i) => i.state === 'done').length === 1 && onlyDevice[0].state === 'done',
+);
+check('one device alone does not remove the plate', rule.firstRunDone(onlyDevice) === false);
+
+// 5. An empty string is not a device and not a tool.
+const blank = rule.deriveFirstRun({ ...empty, devices: [''], tools: [''], sessions: 0 });
+check('a blank name does not count as a device or a tool', blank[0].state === 'open' && blank[2].state === 'open');
+
+// 6. Three example queries, built from the account's own project names.
+const examples = rule.firstRunSearchExamples(['acme']);
+check('three example queries are offered', examples.length === 3);
+check('the example queries name the account project', examples.every((q) => q.includes('acme')));
+check('the example queries are distinct', new Set(examples).size === 3);
+
+// ──────────────── the wiring that shows the rule ────────────────
 const plate = read('packages/server/client/src/components/FirstRunChecklist.tsx');
 const overview = read('packages/server/client/src/components/CommandCenter.tsx');
 const me = read('packages/server/client/src/services/api.ts');
 
-// 1. The four steps, in the order the contract names them.
-for (const title of ['Machine connected', 'Sessions synced', 'AI tools connected', 'First search']) {
-  check(`the checklist has the step "${title}"`, rule.includes(`'${title}'`));
-}
-check('the checklist has exactly four items', (rule.match(/state: done\(/g) || []).length === 4);
+// 7. The plate reads the same rule and removes itself on the last step.
+check('the plate derives its rows from the rule', /deriveFirstRun\(/.test(plate));
+check('the plate leaves once every step is done', /firstRunDone\(items\)/.test(plate) && /return null/.test(plate));
 
-// 2. Each open item carries the command that closes it, and every command is a
-//    real CLI command.
-for (const cmd of ['npx chat-recall init', 'chat-recall sync']) {
-  check(`the command "${cmd}" closes an item`, rule.includes(`'${cmd}'`));
-}
-
-// 3. The last item is the gate: the plate is not rendered once it is done.
-check('the plate is gated on every item being done', /firstRunDone\(items\)/.test(plate) && /return null/.test(plate));
-
-// 4. The plate is rendered on Overview, in both of its shapes: the normal page
-//    and the "Connect your first machine" page a brand-new account lands on.
+// 8. Overview renders the plate in both of its shapes: the normal page and the
+//    "Connect your first machine" page a brand-new account lands on.
 const mounts = (overview.match(/\{checklist\}/g) || []).length;
 check('Overview renders the checklist', mounts >= 1, `found ${mounts}`);
 check('the checklist also renders on the empty-account page', mounts >= 2, 'a new account takes the empty path');
 
-// 5. The first-search state reaches the plate from the server, not from a guess.
+// 9. The first-search state reaches the plate from the server, not from a guess.
 check('the marker is read from /api/teams/me', /firstRecallAt/.test(me) && /firstRecallAt/.test(overview));
-
-// 6. Three example queries, built from the account's own project names.
-check('three example queries are built from the project names', /firstRunSearchExamples/.test(rule) && /length === 3|\[/.test(rule));
 
 // True only when the Playwright runner loads this file: its worker sets
 // TEST_WORKER_INDEX before it imports the spec, and a plain `node` process
@@ -77,7 +124,7 @@ if (failures > 0) {
   // test below reports the same failures as one assertion instead.
   if (!inPlaywright) process.exit(1);
 }
-console.log('\nfirst-run checklist: 4 steps, 3 commands, 1 gate, 2 mounts — ok');
+console.log('\nfirst-run checklist: 4 steps open, all 4 done after setup, plate gone — ok');
 
 // ─────────────────────────── Playwright ───────────────────────────
 // The same contract as a browser test. Registered only when the Playwright
@@ -86,7 +133,7 @@ console.log('\nfirst-run checklist: 4 steps, 3 commands, 1 gate, 2 mounts — ok
 // browser.
 if (inPlaywright) {
   const { test, expect } = (await import('@playwright/test')) as typeof import('@playwright/test');
-  test('the checklist source still holds the contract', () => {
+  test('the rule still holds the contract', () => {
     expect(failures, 'the standalone checks above must pass').toBe(0);
   });
   test('a new account sees the 4 items open, and the plate goes after the first search', async ({ page }) => {
