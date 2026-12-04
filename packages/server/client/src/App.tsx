@@ -980,7 +980,7 @@ function AppInner() {
       modified: r.modified,
       firstPrompt: r.firstPrompt,
       summary: r.summary,
-      tool: '',
+      tool: r.tool || '',
       created: r.created,
       filePath: '',
       score: r.score,

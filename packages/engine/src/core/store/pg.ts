@@ -740,7 +740,8 @@ export class PgStore implements StorageDriver {
   async listThread(ownerSub: string, threadId: string, limit = 100): Promise<SessionMessage[]> {
     const rows = await this.q(
       `SELECT * FROM session_messages
-        WHERE tenant=$1 AND owner_sub=$2 AND (thread_id=$3 OR id=$3)
+        WHERE tenant=$1 AND owner_sub=$2
+          AND (thread_id=$3 OR id=$3 OR from_session=$3 OR to_session=$3)
         ORDER BY created_at, id LIMIT $4`,
       [this.t, ownerSub, threadId, Math.max(1, Math.min(500, limit))]);
     return rows.map((r) => this.rowToSessionMessage(r));

@@ -28,10 +28,64 @@ import { execFileSync } from 'node:child_process';
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
 import { join, resolve, dirname } from 'node:path';
 import { tmpdir, homedir } from 'node:os';
+import { createHash } from 'node:crypto';
+import { createRequire } from 'node:module';
 
 const SERVER = (process.env.SERVER || 'https://chatrecall.dev').replace(/\/+$/, '');
-const TOKEN = process.env.CHAT_RECALL_TOKEN || '';
-if (!TOKEN) { console.error('CHAT_RECALL_TOKEN is required (a device token for the demo tenant).'); process.exit(2); }
+let TOKEN = process.env.CHAT_RECALL_TOKEN || '';
+const DEVICE = 'demo-seeder';
+const ADMIN_KEY = process.env.ADMIN_KEY || '';
+const DEMO_TENANT = process.env.DEMO_TENANT || 'demo-ad0874';
+const DEMO_EMAIL = process.env.DEMO_EMAIL || 'demo@chatrecall.dev';
+
+/**
+ * RESOLVE THE DEVICE TOKEN — AND MINT ONE AS THE DEMO MEMBER WHEN WE CAN.
+ *
+ * A token in the environment wins, so a hosted run keeps the device it already
+ * has. Otherwise the script mints one with the admin key, owned by the member
+ * of DEMO_EMAIL, so the seeded sessions, decisions and messages belong to the
+ * person who signs in to the demo. A device token with no owner writes rows the
+ * member's own web session cannot see: `actor()` then answers `device:<id>` and
+ * every `owner_sub` filter misses them.
+ *
+ * The token is never printed. The HTTP response is the only place it appears.
+ */
+async function resolveToken() {
+  if (TOKEN) return TOKEN;
+  if (!ADMIN_KEY) {
+    console.error('CHAT_RECALL_TOKEN is required (a device token for the demo tenant).');
+    console.error('Or set ADMIN_KEY, DEMO_TENANT and DEMO_EMAIL so the script can mint one as that member.');
+    process.exit(2);
+  }
+  const r = await fetch(`${SERVER}/api/tenants/${encodeURIComponent(DEMO_TENANT)}/tokens`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', 'x-admin-key': ADMIN_KEY },
+    body: JSON.stringify({ device_id: DEVICE, email: DEMO_EMAIL }),
+  });
+  const body = await r.json().catch(() => ({}));
+  if (!r.ok || typeof body.token !== 'string') {
+    console.error(`could not mint a ${DEVICE} token for ${DEMO_EMAIL} in ${DEMO_TENANT}: HTTP ${r.status} ${body.error ?? ''}`.trim());
+    process.exit(2);
+  }
+  console.log(`minted a ${DEVICE} token owned by ${DEMO_EMAIL} in ${DEMO_TENANT}`);
+  return body.token;
+}
+
+/** One call against the target server, authenticated as the demo device. */
+async function api(method, path, body) {
+  const r = await fetch(`${SERVER}${path}`, {
+    method,
+    headers: { 'content-type': 'application/json', authorization: `Bearer ${TOKEN}` },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  const text = await r.text();
+  let parsed = {};
+  try { parsed = text ? JSON.parse(text) : {}; } catch { parsed = { raw: text }; }
+  if (!r.ok) throw new Error(`${method} ${path}: HTTP ${r.status} ${parsed.error ?? ''}`.trim());
+  return parsed;
+}
+
+TOKEN = await resolveToken();
 
 const ROOT = mkdtempSync(join(tmpdir(), 'cr-seed-'));
 const HOME = join(ROOT, 'claude');
@@ -309,6 +363,8 @@ const SESSIONS = [
       ['assistant', 'Moved the six read-only report queries to the replica pool in `db/reports.ts`. One of them wrote an audit row, so that stayed on the primary — a read replica cannot take it.'],
       ['user', 'Any risk of stale numbers?'],
       ['assistant', 'Yes, replication lag means a report can trail by a second or two. That is acceptable for daily reporting, and I noted the limit in the module comment so nobody moves a real-time query there later.'],
+      ['user', 'Should the report export page with the same cursor pagination as /search?'],
+      ['assistant', 'No. An export is one file, not a page: it takes the whole range and streams it. Cursor pagination would make the client fetch the export in pieces and stitch them together, and a row that arrives mid-export would land in a later piece than it belongs. The export keeps its range filter and its own `from`/`to` query.'],
     ],
     edits: [
       { file: '/home/user/code/acme-api/db/reports.ts', old: 'pool.query(', new: 'replicaPool.query(' },
@@ -593,14 +649,165 @@ try {
    * Each points at an empty directory inside the throwaway root, so a home we
    * forget to seed contributes nothing instead of contributing everything.
    */
+  /**
+   * THE OTHER TWO TOOLS.
+   *
+   * Every seeded session was a Claude Code transcript. A reviewer who followed
+   * the prompt "what did I do in Codex?" got nothing, the tool filter offered
+   * one value, and a search that should show three tools showed one. These
+   * fixtures go through the same sync as the Claude ones: a real rollout
+   * directory for Codex and a real `store.db` for Cursor, both inside ROOT.
+   */
+  const CODEX_SESSIONS = [
+    {
+      id: '0190f3a2-0000-7000-8000-000000000001',
+      cwd: '/home/user/code/acme-api',
+      hoursAgo: 3,
+      turns: [
+        ['user', 'Add pagination to GET /search. A customer with forty thousand rows gets the whole table in one response.'],
+        ['assistant', 'Cursor pagination, following the decision already recorded on this project: "Use cursor pagination on /search. Offset pagination skips rows when new rows arrive." The route returns `next_cursor`, and `limit` stays the page size.'],
+        ['user', 'What happens to the callers that send an offset today?'],
+        ['assistant', 'They keep working while `cursor` is absent, and the route logs one deprecation line with the caller id. Offset paging still skips rows when new rows arrive, so the log line says that and points at the decision.'],
+      ],
+    },
+    {
+      id: '0190f3a2-0000-7000-8000-000000000002',
+      cwd: '/home/user/code/example-app',
+      hoursAgo: 26,
+      turns: [
+        ['user', 'Continue the Redis price cache from the earlier session. It works, but nobody can tell whether it helps.'],
+        ['assistant', 'Added a hit-rate counter next to the cache. The counter reports hits, misses and evictions, and every price read increments exactly one of them.'],
+        ['user', 'Do not change the TTL. It is sixty seconds for a reason.'],
+        ['assistant', 'Left the TTL at 60 seconds and put that in a comment with the reason from the decision: an in-process cache drifts between the three replicas.'],
+      ],
+    },
+    {
+      id: '0190f3a2-0000-7000-8000-000000000003',
+      cwd: '/home/user/code/storefront',
+      hoursAgo: 50,
+      turns: [
+        ['user', 'Write the sweeper test that the checkout session never wrote. The reservation TTL is fifteen minutes.'],
+        ['assistant', 'Wrote the test against the sweeper with a clock, so it does not sleep fifteen minutes: a reservation made at t is still held at t+14m59s and released at t+15m.'],
+        ['user', 'Does it cover the case where the sweeper runs while a reservation is being extended?'],
+        ['assistant', 'Yes. That case is the reason the sweeper takes a row lock before it deletes, and the test drives both orders and asserts one winner.'],
+      ],
+    },
+  ];
+
+  const CURSOR_CHATS = [
+    {
+      id: '5f0c1d42-8a51-4c3e-9d11-00000000c001',
+      cwd: '/home/user/code/example-app',
+      hoursAgo: 5,
+      messages: cursorMessages(
+        'An invite link breaks when the invited address has a plus sign in it. The invitee lands on a 404.',
+        'The route split the address on `+` and used the first half as the lookup key. It now decodes the address once and matches the whole string, so `name+tag@example.com` finds its invite.',
+      ),
+    },
+    {
+      id: '5f0c1d42-8a51-4c3e-9d11-00000000c002',
+      cwd: '/home/user/code/dashboard',
+      hoursAgo: 30,
+      messages: cursorMessages(
+        'Rate-limit the dashboard export endpoint. It is anonymous and unthrottled.',
+        'The sliding-window limiter now covers the export route as well, keyed on the address and the account. The export response already carries `next_cursor`, so the limiter stores its window per page and does not break pagination.',
+      ),
+    },
+  ];
+
+  /** A Cursor composer's message list, in the shape the Vercel AI SDK writes. */
+  function cursorMessages(question, answer) {
+    return [
+      { role: 'system', content: 'You are an AI coding assistant, powered by Composer.' },
+      { role: 'user', content: `<timestamp>Monday, Aug 17, 2026, 9:12 AM (UTC)</timestamp>\n<user_query>\n${question}\n</user_query>` },
+      { role: 'assistant', id: '1', content: [
+        { type: 'text', text: answer },
+        { type: 'tool-call', toolCallId: 'tool_1', toolName: 'Read', args: { path: '/home/user/code/example-app/src/routes/invite.ts' } },
+      ] },
+      { role: 'tool', id: 'tool_1', content: [
+        { type: 'tool-result', toolCallId: 'tool_1', toolName: 'Read', result: 'export async function acceptInvite(req, res) { … }' },
+      ] },
+    ];
+  }
+
+  function writeCodexSessions(home) {
+    for (const s of CODEX_SESSIONS) {
+      const start = new Date(now - s.hoursAgo * HOUR);
+      const dir = join(home, 'sessions', String(start.getUTCFullYear()),
+        String(start.getUTCMonth() + 1).padStart(2, '0'), String(start.getUTCDate()).padStart(2, '0'));
+      mkdirSync(dir, { recursive: true });
+      const lines = [JSON.stringify({ type: 'session_meta', payload: { id: s.id, cwd: s.cwd } })];
+      s.turns.forEach(([role, text], i) => {
+        lines.push(JSON.stringify({
+          timestamp: new Date(start.getTime() + i * 90_000).toISOString(),
+          ordinal: i + 1,
+          type: 'response_item',
+          payload: { type: 'message', role, content: [{ type: role === 'user' ? 'input_text' : 'output_text', text }] },
+        }));
+      });
+      const stamp = start.toISOString().replace(/[:.]/g, '-');
+      writeFileSync(join(dir, `rollout-${stamp}-${s.id}.jsonl`), `${lines.join('\n')}\n`);
+    }
+  }
+
+  /**
+   * A Cursor composer on disk: `meta.json` beside a `store.db` whose root blob
+   * lists the message blobs. Written with node:sqlite, the same reader the CLI
+   * uses, so the fixture is the format the product actually reads.
+   */
+  function writeCursorChats(home) {
+    const { DatabaseSync } = createRequire(import.meta.url)('node:sqlite');
+    for (const chat of CURSOR_CHATS) {
+      const createdAt = now - chat.hoursAgo * HOUR;
+      const dir = join(home, 'chats', createHash('md5').update(chat.cwd).digest('hex'), chat.id);
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(join(dir, 'meta.json'), JSON.stringify({
+        schemaVersion: 1, createdAtMs: createdAt, updatedAtMs: createdAt + 60_000,
+        hasConversation: true, cwd: chat.cwd,
+      }));
+      const db = new DatabaseSync(join(dir, 'store.db'));
+      try {
+        db.exec('CREATE TABLE blobs (id TEXT PRIMARY KEY, data BLOB)');
+        db.exec('CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT)');
+        const put = db.prepare('INSERT INTO blobs (id, data) VALUES (?, ?)');
+        const refs = [];
+        for (const message of chat.messages) {
+          const bytes = Buffer.from(JSON.stringify(message));
+          const id = createHash('sha256').update(bytes).digest('hex');
+          put.run(id, bytes);
+          refs.push(Buffer.from(id, 'hex'));
+        }
+        const root = Buffer.concat([
+          ...refs.map((ref) => Buffer.concat([Buffer.from([0x0a, 0x20]), ref])),
+          Buffer.from([0x28, 0x96, 0x01]),
+        ]);
+        const rootId = createHash('sha256').update(root).digest('hex');
+        put.run(rootId, root);
+        db.prepare('INSERT INTO meta (key, value) VALUES (?, ?)').run('0', Buffer.from(JSON.stringify({
+          agentId: chat.id, latestRootBlobId: rootId, name: 'New Agent', mode: 'default',
+          createdAt, blobEncryptionKey: 'f'.repeat(64),
+        })).toString('hex'));
+      } finally {
+        db.close();
+      }
+    }
+  }
+
+  const CODEX_HOME = join(ROOT, 'codex');
+  const CURSOR_HOME = join(ROOT, 'cursor');
+  writeCodexSessions(CODEX_HOME);
+  writeCursorChats(CURSOR_HOME);
+  console.log(`wrote ${CODEX_SESSIONS.length} Codex sessions and ${CURSOR_CHATS.length} Cursor chats`);
+
   const empty = join(ROOT, 'empty');
   mkdirSync(empty, { recursive: true });
   const env = {
     ...process.env,
     CHAT_RECALL_CLAUDE_HOME: HOME,
-    CHAT_RECALL_CODEX_HOME: join(empty, 'codex'),
+    CHAT_RECALL_CODEX_HOME: CODEX_HOME,
+    CHAT_RECALL_GEMINI_HOME: join(empty, 'gemini'),
     CHAT_RECALL_AGY_HOME: join(empty, 'agy'),
-    CHAT_RECALL_CURSOR_HOME: join(empty, 'cursor'),
+    CHAT_RECALL_CURSOR_HOME: CURSOR_HOME,
     CHAT_RECALL_CURSOR_IDE_HOME: join(empty, 'cursor-ide'),
     CHAT_RECALL_OPENCODE_DB: join(empty, 'opencode', 'opencode.db'),
     // A fresh ledger too: reusing the operator's would make the sync think our
@@ -713,7 +920,7 @@ try {
     .then((d) => new Map((d.tasks ?? []).map((t) => [t.title, t])))
     .catch(() => new Map());
   let me = [...existingTasks.values()].map((t) => t.createdBy).find(Boolean) ?? null;
-  let made = 0; let fixed = 0;
+  let made = 0; let fixed = 0; let failedTasks = 0;
   for (const t of TASKS) {
     const already = existingTasks.get(t.title);
     if (already) {
@@ -733,7 +940,7 @@ try {
       headers: { authorization: `Bearer ${TOKEN}`, 'content-type': 'application/json' },
       body: JSON.stringify({ ...t, projectId: t.projectId ?? 'path:/home/user/code/storefront', assigneeSub: me }),
     });
-    if (!r.ok) { console.error(`task "${t.title.slice(0, 40)}…" failed: HTTP ${r.status}`); continue; }
+    if (!r.ok) { failedTasks += 1; console.error(`task "${t.title.slice(0, 40)}…" failed: HTTP ${r.status}`); continue; }
     const card = (await r.json().catch(() => ({}))).task;
     made += 1;
     // First card on an empty board: it just told us who the caller is, so every
@@ -748,7 +955,77 @@ try {
       if (back.ok) fixed += 1;
     }
   }
-  console.log(`task board: ${made} created, ${TASKS.length - made} already present${fixed ? `, ${fixed} assignee(s) backfilled` : ''}`);
+  console.log(`task board: ${made} created, ${TASKS.length - made} already present${fixed ? `, ${fixed} assignee(s) backfilled` : ''}`
+    + (failedTasks ? `, ${failedTasks} failed task card(s)` : ', no failed task card'));
+
+  /**
+   * THE TWO DECISIONS THE DEMO POINTS AT. Recorded through the HTTP route, so
+   * the knowledge-graph extractor sees them like any other decision. Each is
+   * keyed on a canonical area, so a later decision on the same area supersedes
+   * it instead of piling up beside it.
+   */
+  const DECISIONS = [
+    { area: 'api', project: '/home/user/code/acme-api',
+      value: 'Use cursor pagination on /search. Offset pagination skips rows when new rows arrive.',
+      reason: 'Offset pagination skips rows when new rows arrive.',
+      session_id: `codex_${CODEX_SESSIONS[0].id}` },
+    { area: 'database', project: '/home/user/code/example-app',
+      value: 'Cache prices in Redis with a 60-second TTL. An in-process cache drifts between the three replicas.',
+      reason: 'An in-process cache drifts between the three replicas.',
+      session_id: 'aa11bb22-cc33-4d44-8e55-f66600000002' },
+  ];
+  // A decision is listed under the scope of its project: GET /api/decisions
+  // without `project` answers the account tier, where a project decision never
+  // appears. Ask for each project, so the read proves what the write did.
+  const decisionsOf = async (project) =>
+    (await api('GET', `/api/decisions?project=${encodeURIComponent(project)}`)).decisions ?? [];
+  const PROJECTS = [...new Set(DECISIONS.map((d) => d.project))];
+  for (const project of PROJECTS) {
+    const recorded = new Set((await decisionsOf(project)).map((d) => String(d.value)));
+    for (const d of DECISIONS.filter((x) => x.project === project)) {
+      if (!recorded.has(d.value)) await api('POST', '/api/decisions', d);
+    }
+  }
+  let decisionCount = 0;
+  for (const project of PROJECTS) {
+    decisionCount += (await decisionsOf(project))
+      .filter((d) => DECISIONS.some((x) => x.value === d.value)).length;
+  }
+
+  /**
+   * THE CONVERSATION. Two live sessions in one project, the question from the
+   * Codex session and the answer from the Claude one, answered by the label the
+   * transcript describes. Registered black-box through the HTTP routes, the
+   * same way an agent tool registers itself.
+   */
+  const CLAUDE_THREAD = 'aa11bb22-cc33-4d44-8e55-f66600000003';
+  const CODEX_THREAD = `codex_${CODEX_SESSIONS[0].id}`;
+  const sessions = [
+    { sessionId: CLAUDE_THREAD, label: 'api-claude', project: 'acme-api', cwd: '/home/user/code/acme-api', doing: 'Move report queries to the replica' },
+    { sessionId: CODEX_THREAD, label: 'api-codex', project: 'acme-api', cwd: '/home/user/code/acme-api', doing: 'Add pagination to GET /search' },
+  ];
+  for (const s of sessions) await api('POST', '/api/live-sessions/register', s);
+  // A thread is keyed by its first message, not by a session id: the reply
+  // carries the id of the question it answers as its thread_id.
+  const threadOf = async (threadId) =>
+    threadId ? (await api('GET', `/api/live-sessions/thread/${threadId}`)).messages ?? [] : [];
+  let messages = await threadOf(CLAUDE_THREAD);
+  if (messages.length < 2) {
+    const asked = await api('POST', '/api/live-sessions/messages', {
+      from: CODEX_THREAD, to: CLAUDE_THREAD, body: 'Do we page /search with offsets or cursors?',
+    });
+    const first = asked.messages?.[0];
+    await api('POST', '/api/live-sessions/messages', {
+      from: CLAUDE_THREAD, to: CODEX_THREAD, replyTo: first?.id,
+      body: 'Cursors. We decided that on 2026-08-11: offset pages skip rows when new rows arrive. The decision is in Decisions.',
+    });
+    messages = await threadOf(first?.threadId ?? first?.id);
+  }
+  const messageCount = messages.length;
+
+  const synced = Number((out.match(/Synced\s+(\d+)\s+session/) ?? [])[1] ?? 0);
+  console.log(`seed summary: Synced ${synced} session(s), ${decisionCount} decisions, ${messageCount} messages`
+    + (failedTasks ? `, ${failedTasks} failed task card(s)` : ', no failed task card'));
 
   console.log(`\nseeded ${SERVER}`);
 } finally {

@@ -222,6 +222,21 @@ router.post('/tenants/:slug/tokens', sensitiveLimiter, async (req, res) => {
   } finally { await cp.close(); }
 });
 
+// Admin twin of GET /teams/:slug/tokens.
+//
+// The member route needs a signed-in user, so an operator holding only the
+// admin key (or a seeding script holding a DEVICE token, which is not a user)
+// cannot read the device list. The seeding script must prove that the demo
+// tenant keeps exactly one device, and the tenant page of the operator needs
+// the same answer without a Keycloak login. Same rows, same shape.
+router.get('/tenants/:slug/tokens', async (req, res) => {
+  if (!adminOk(req, res)) return;
+  const cp = await createControlPlane();
+  try {
+    res.json({ devices: await cp.listAgentTokens(req.params.slug) });
+  } finally { await cp.close(); }
+});
+
 // Purge a tenant and ALL of its data (control plane + tenant-scoped rows).
 // Irreversible; admin-key only. Exists to clean up test tenants.
 router.delete('/tenants/:slug', async (req, res) => {

@@ -5,6 +5,8 @@ import { isCloud, handleUnauthorized } from './auth';
 
 export interface SearchResult {
   sessionId: string;
+  /** The tool that produced the session: 'Claude Code', 'Codex', 'Cursor', … */
+  tool: string;
   score: number;
   chunkType: string;
   text: string;

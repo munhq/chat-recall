@@ -528,7 +528,11 @@ router.get('/asks', handle(async (req, res, store) => {
   res.json({ asks: await store.listOpenAsks(actor(req)) });
 }));
 
-/** One conversation, oldest message first. */
+/**
+ * One conversation, oldest message first. The id may be the root message, any
+ * message of the thread, or a session in it: a session names the conversation
+ * it takes part in, which is what the dashboard has in hand.
+ */
 router.get('/thread/:threadId', handle(async (req, res, store) => {
   res.json({ messages: await store.listThread(actor(req), req.params.threadId) });
 }));

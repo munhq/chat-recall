@@ -96,3 +96,42 @@ describe('POST /api/tenants/:slug/tokens (admin bootstrap)', () => {
     expect(res.status).toBe(401);
   });
 });
+
+/**
+ * The admin device list.
+ *
+ * The seeding script cannot read `/api/teams/:slug/tokens`: it holds a device
+ * token, not a user session, so the member route answers 401. The demo tenant
+ * must end a run with exactly one live device, and that fact has to be
+ * checkable from the script and from an operator who has only the admin key.
+ */
+describe('GET /api/tenants/:slug/tokens (admin device list)', () => {
+  test('lists the devices of the tenant, revoked ones included', async () => {
+    const app = await setup();
+    const slug = await createTeam(app, 'Admin Devices Inc');
+
+    const minted = await request(app)
+      .post(`/api/tenants/${slug}/tokens`)
+      .set('x-admin-key', ADMIN_KEY)
+      .send({ device_id: 'demo-seeder', email: 'alice@dev.local' });
+    expect(minted.status).toBe(200);
+
+    const listed = await request(app)
+      .get(`/api/tenants/${slug}/tokens`)
+      .set('x-admin-key', ADMIN_KEY);
+    expect(listed.status).toBe(200);
+    expect(listed.body.devices).toHaveLength(1);
+    expect(listed.body.devices[0]).toMatchObject({ deviceId: 'demo-seeder', revoked: false });
+    // The list is metadata only: a token hash must never travel to a client.
+    expect(JSON.stringify(listed.body)).not.toContain(minted.body.token);
+  });
+
+  test('refuses without the admin key', async () => {
+    const app = await setup();
+    const slug = await createTeam(app, 'Admin Devices No Key');
+
+    const res = await request(app).get(`/api/tenants/${slug}/tokens`);
+    expect(res.status).toBe(401);
+    expect(res.body).toEqual({ error: 'admin key required' });
+  });
+});

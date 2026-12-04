@@ -6,6 +6,7 @@
 // needs runs via getSessionProjectCounts (sessions.ts), which is server-mode-guarded.
 import { createMetadataCache, currentTenant } from '../imports.js';
 import type { SourceType, MemorySearchResult, VectorStore } from '../imports.js';
+import { toolOfSession } from '@chat-recall/engine/core/session-messages.js';
 import { SearchCore } from './search-core.js';
 import { TenantTtlCache } from '../util/tenant-cache.js';
 
@@ -25,6 +26,13 @@ function cleanBanner(text: string | undefined): string | undefined {
 /** Session search result shape (consumed by the frontend) */
 export interface SearchResult {
   sessionId: string;
+  /**
+   * The tool that produced the session: 'Claude Code', 'Codex', 'Cursor',
+   * 'opencode', 'Antigravity' or 'pi'. A reviewer sees one search answer come
+   * from three tools only if the answer names its tool per result, and the id
+   * prefix is the only place that fact is recorded for every session.
+   */
+  tool: string;
   score: number;
   chunkType: string;
   text: string;
@@ -88,6 +96,7 @@ export class SearchService extends SearchCore {
       const iso = r.mtime ? new Date(r.mtime).toISOString() : '';
       return {
         sessionId: r.itemId,
+        tool: toolOfSession(r.itemId),
         score: r.score,
         chunkType: r.matchedChunks[0]?.chunkType || 'unknown',
         text: r.matchedChunks[0]?.text || r.title,
