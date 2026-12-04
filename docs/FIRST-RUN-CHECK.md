@@ -57,9 +57,14 @@ The script:
 
 1. creates the account (address `check-<time>@example.com` unless `--email`),
 2. signs in with the password it set,
-3. opens `/?view=home` and waits for `#first-run-checklist`,
+3. opens `/app?view=home` and waits for `#first-run-checklist`,
 4. asserts the title and that the four items are `open`,
 5. writes a screenshot (`--shot`, default `first-run-live.png`).
+
+The app lives under `/app` on the hosted server: the root of that host is the
+marketing page and has no sign-in form, so a script that opens the root waits
+for a plate that is not there. On a self-host box the root is the app, and
+`/app` serves the same page.
 
 A new workspace has no device, no session and no first search, so all four items
 must be open. Exit code 0 means the plate rendered and the screenshot exists.
