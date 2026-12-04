@@ -66,19 +66,29 @@ check('the marker is read from /api/teams/me', /firstRecallAt/.test(me) && /firs
 // 6. Three example queries, built from the account's own project names.
 check('three example queries are built from the project names', /firstRunSearchExamples/.test(rule) && /length === 3|\[/.test(rule));
 
+// True only when the Playwright runner loads this file: its worker sets
+// TEST_WORKER_INDEX before it imports the spec, and a plain `node` process
+// (the loop) never has it.
+const inPlaywright = Boolean(process.env.TEST_WORKER_INDEX);
+
 if (failures > 0) {
   console.log(`\nfirst-run checklist: ${failures} check(s) failed`);
-  process.exit(1);
+  // In the Playwright worker an exit here would kill the worker mid-run; the
+  // test below reports the same failures as one assertion instead.
+  if (!inPlaywright) process.exit(1);
 }
 console.log('\nfirst-run checklist: 4 steps, 3 commands, 1 gate, 2 mounts — ok');
 
 // ─────────────────────────── Playwright ───────────────────────────
-// The same contract as a browser test. Loaded only when Playwright exists, so
-// the standalone run above never needs it.
-let pw: typeof import('@playwright/test') | null = null;
-try { pw = await import('@playwright/test'); } catch { /* standalone run */ }
-if (pw) {
-  const { test, expect } = pw;
+// The same contract as a browser test. Registered only when the Playwright
+// runner loads this file, because test() throws when a plain `node` process
+// calls it — which is how the loop runs this file, with no node_modules and no
+// browser.
+if (inPlaywright) {
+  const { test, expect } = (await import('@playwright/test')) as typeof import('@playwright/test');
+  test('the checklist source still holds the contract', () => {
+    expect(failures, 'the standalone checks above must pass').toBe(0);
+  });
   test('a new account sees the 4 items open, and the plate goes after the first search', async ({ page }) => {
     await page.goto('/');
     // The plate is on Overview until the first search finds something.
