@@ -35,7 +35,7 @@ import { AUDIT } from './design-audit-lib.mjs';
 import { SETTINGS, installRoutes } from './design-audit-fixtures.mjs';
 import { DEVICE_SPECS, ERROR_TEXT, OCCLUSION, contactSheet, failuresOf, launch, serve } from './design-audit-shot.mjs';
 import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { basename, join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
 
 const APP_DIST = resolve(process.env.APP_DIST ?? 'packages/server/client/dist');
@@ -322,19 +322,20 @@ try {
     );
   }
 
+  // The paths go into a committed file: keep only the name of each folder and image, never a path of this machine.
   const report = {
     generatedAt: new Date().toISOString(),
-    dist: { app: APP_DIST, cloud: CLOUD_DIST },
+    dist: { app: basename(APP_DIST), cloud: basename(CLOUD_DIST) },
     themes: THEMES,
     devices: DEVICES,
     screens: rows.map((r) => ({
       slug: r.slug, title: r.title, theme: r.theme, device: r.device,
-      image: r.device === 'desktop' ? r.image : undefined,
+      image: r.device === 'desktop' ? basename(r.image) : undefined,
       textLength: r.textLength,
       pageErrors: r.pageErrors,
       flags: failuresOf(r),
     })),
-    sheets,
+    sheets: sheets.map((s) => basename(s)),
     failures: rows.flatMap((r) => failuresOf(r).map((f) => `${r.theme}/${r.device}/${r.slug}: ${f}`)),
   };
   writeFileSync(join(OUT, 'audit-gated.json'), JSON.stringify(report, null, 2) + '\n');

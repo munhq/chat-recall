@@ -1,8 +1,8 @@
 {
-  "generatedAt": "2026-12-04T20:20:09.929Z",
+  "generatedAt": "2026-12-04T21:01:48.765Z",
   "dist": {
-    "app": "/data/build/desk-work/issue-44/packages/server/client/dist",
-    "cloud": "/data/build/desk-work/issue-44/packages/server/client/dist-cloud"
+    "app": "dist",
+    "cloud": "dist-cloud"
   },
   "themes": [
     "dark",
@@ -18,7 +18,7 @@
       "title": "Settings",
       "theme": "dark",
       "device": "desktop",
-      "image": "/data/build/desk-work/issue-44/docs/media/design/settings-dark-gated.jpg",
+      "image": "settings-dark-gated.jpg",
       "textLength": 3157,
       "flags": []
     },
@@ -27,7 +27,7 @@
       "title": "Connect a machine",
       "theme": "dark",
       "device": "desktop",
-      "image": "/data/build/desk-work/issue-44/docs/media/design/connect-dark-gated.jpg",
+      "image": "connect-dark-gated.jpg",
       "textLength": 288,
       "flags": []
     },
@@ -36,7 +36,7 @@
       "title": "Account",
       "theme": "dark",
       "device": "desktop",
-      "image": "/data/build/desk-work/issue-44/docs/media/design/account-dark-gated.jpg",
+      "image": "account-dark-gated.jpg",
       "textLength": 5175,
       "flags": []
     },
@@ -45,7 +45,7 @@
       "title": "Team",
       "theme": "dark",
       "device": "desktop",
-      "image": "/data/build/desk-work/issue-44/docs/media/design/team-dark-gated.jpg",
+      "image": "team-dark-gated.jpg",
       "textLength": 830,
       "flags": []
     },
@@ -54,7 +54,7 @@
       "title": "Plan picker",
       "theme": "dark",
       "device": "desktop",
-      "image": "/data/build/desk-work/issue-44/docs/media/design/planpicker-dark-gated.jpg",
+      "image": "planpicker-dark-gated.jpg",
       "textLength": 5175,
       "flags": []
     },
@@ -63,7 +63,7 @@
       "title": "Licence delivery",
       "theme": "dark",
       "device": "desktop",
-      "image": "/data/build/desk-work/issue-44/docs/media/design/licence-dark-gated.jpg",
+      "image": "licence-dark-gated.jpg",
       "textLength": 5595,
       "flags": []
     },
@@ -72,7 +72,7 @@
       "title": "Admin console",
       "theme": "dark",
       "device": "desktop",
-      "image": "/data/build/desk-work/issue-44/docs/media/design/admin-dark-gated.jpg",
+      "image": "admin-dark-gated.jpg",
       "textLength": 1458,
       "flags": []
     },
@@ -81,7 +81,7 @@
       "title": "Sign in",
       "theme": "dark",
       "device": "desktop",
-      "image": "/data/build/desk-work/issue-44/docs/media/design/auth-dark-gated.jpg",
+      "image": "auth-dark-gated.jpg",
       "textLength": 135,
       "flags": []
     },
@@ -90,7 +90,7 @@
       "title": "Set a password",
       "theme": "dark",
       "device": "desktop",
-      "image": "/data/build/desk-work/issue-44/docs/media/design/auth-reset-dark-gated.jpg",
+      "image": "auth-reset-dark-gated.jpg",
       "textLength": 124,
       "flags": []
     },
@@ -99,7 +99,7 @@
       "title": "Approve a device",
       "theme": "dark",
       "device": "desktop",
-      "image": "/data/build/desk-work/issue-44/docs/media/design/device-approve-dark-gated.jpg",
+      "image": "device-approve-dark-gated.jpg",
       "textLength": 188,
       "flags": []
     },
@@ -188,7 +188,7 @@
       "title": "Settings",
       "theme": "light",
       "device": "desktop",
-      "image": "/data/build/desk-work/issue-44/docs/media/design/settings-light-gated.jpg",
+      "image": "settings-light-gated.jpg",
       "textLength": 3157,
       "flags": []
     },
@@ -197,7 +197,7 @@
       "title": "Connect a machine",
       "theme": "light",
       "device": "desktop",
-      "image": "/data/build/desk-work/issue-44/docs/media/design/connect-light-gated.jpg",
+      "image": "connect-light-gated.jpg",
       "textLength": 288,
       "flags": []
     },
@@ -206,7 +206,7 @@
       "title": "Account",
       "theme": "light",
       "device": "desktop",
-      "image": "/data/build/desk-work/issue-44/docs/media/design/account-light-gated.jpg",
+      "image": "account-light-gated.jpg",
       "textLength": 5175,
       "flags": []
     },
@@ -215,7 +215,7 @@
       "title": "Team",
       "theme": "light",
       "device": "desktop",
-      "image": "/data/build/desk-work/issue-44/docs/media/design/team-light-gated.jpg",
+      "image": "team-light-gated.jpg",
       "textLength": 830,
       "flags": []
     },
@@ -224,7 +224,7 @@
       "title": "Plan picker",
       "theme": "light",
       "device": "desktop",
-      "image": "/data/build/desk-work/issue-44/docs/media/design/planpicker-light-gated.jpg",
+      "image": "planpicker-light-gated.jpg",
       "textLength": 5175,
       "flags": []
     },
@@ -233,7 +233,7 @@
       "title": "Licence delivery",
       "theme": "light",
       "device": "desktop",
-      "image": "/data/build/desk-work/issue-44/docs/media/design/licence-light-gated.jpg",
+      "image": "licence-light-gated.jpg",
       "textLength": 5595,
       "flags": []
     },
@@ -242,7 +242,7 @@
       "title": "Admin console",
       "theme": "light",
       "device": "desktop",
-      "image": "/data/build/desk-work/issue-44/docs/media/design/admin-light-gated.jpg",
+      "image": "admin-light-gated.jpg",
       "textLength": 1458,
       "flags": []
     },
@@ -251,7 +251,7 @@
       "title": "Sign in",
       "theme": "light",
       "device": "desktop",
-      "image": "/data/build/desk-work/issue-44/docs/media/design/auth-light-gated.jpg",
+      "image": "auth-light-gated.jpg",
       "textLength": 135,
       "flags": []
     },
@@ -260,7 +260,7 @@
       "title": "Set a password",
       "theme": "light",
       "device": "desktop",
-      "image": "/data/build/desk-work/issue-44/docs/media/design/auth-reset-light-gated.jpg",
+      "image": "auth-reset-light-gated.jpg",
       "textLength": 124,
       "flags": []
     },
@@ -269,7 +269,7 @@
       "title": "Approve a device",
       "theme": "light",
       "device": "desktop",
-      "image": "/data/build/desk-work/issue-44/docs/media/design/device-approve-light-gated.jpg",
+      "image": "device-approve-light-gated.jpg",
       "textLength": 188,
       "flags": []
     },
@@ -355,8 +355,8 @@
     }
   ],
   "sheets": [
-    "/data/build/desk-work/issue-44/docs/media/design/gated-screens-dark.jpg",
-    "/data/build/desk-work/issue-44/docs/media/design/gated-screens-light.jpg"
+    "gated-screens-dark.jpg",
+    "gated-screens-light.jpg"
   ],
   "failures": []
 }
