@@ -13,14 +13,22 @@
  * route through the same `signIn` seam the route uses in production: the route
  * must forward every `set-cookie` the auth response carries, whatever its count.
  */
-import { describe, test, expect, beforeEach, afterEach } from 'vitest';
+import { describe, test, expect, beforeEach, afterEach, vi } from 'vitest';
 import express from 'express';
 import request from 'supertest';
 import { createDemoRedirect, setCookiesOf, DEMO_LANDING } from './demo.js';
+import demoEvent from './demo-event.js';
 
 const DEMO = 'demo@chatrecall.dev';
 let prevDemoEmail: string | undefined;
 let events: Array<{ event: string; props: any }> = [];
+
+vi.mock('../util/growth.js', () => ({
+  growth: (event: string, props: any) => { events.push({ event, props }); },
+  recordMailSent: () => {},
+  growthEnabled: () => true,
+  closeGrowth: async () => {},
+}));
 
 beforeEach(() => {
   prevDemoEmail = process.env.DEMO_EMAIL;
@@ -95,6 +103,65 @@ describe('GET /demo', () => {
   test('a failed auth call does not leave a 500 in front of the visitor', async () => {
     const res = await request(app(async () => authResponse([], 500))).get('/demo').redirects(0);
     expect(res.status).toBe(404);
+  });
+});
+
+/** A `cr_src` cookie as the marketing site writes it. */
+function srcCookie(anonId: string): string {
+  return 'cr_src=' + encodeURIComponent(JSON.stringify({ r: '', u: '', c: '', t: Date.now(), a: anonId }));
+}
+
+describe('the visitor id on the demo events', () => {
+  const VISITOR = '2b5e951fd0d34ee19ef6df';
+
+  test('GET /demo puts the first-touch visitor id on demo_opened', async () => {
+    await request(app(async () => authResponse([DEMO_COOKIE])))
+      .get('/demo')
+      .set('Cookie', srcCookie(VISITOR))
+      .redirects(0);
+    expect(events).toEqual([
+      { event: 'funnel', props: { anonId: VISITOR, extra: { step: 'demo_opened' } } },
+    ]);
+  });
+
+  test('GET /demo without the cookie records the step with no visitor id', async () => {
+    await request(app(async () => authResponse([DEMO_COOKIE]))).get('/demo').redirects(0);
+    expect(events).toEqual([
+      { event: 'funnel', props: { anonId: null, extra: { step: 'demo_opened' } } },
+    ]);
+  });
+
+  test('a malformed visitor id is dropped, never forwarded', async () => {
+    await request(app(async () => authResponse([DEMO_COOKIE])))
+      .get('/demo')
+      .set('Cookie', srcCookie('<script>alert(1)</script>'))
+      .redirects(0);
+    expect(events[0]!.props.anonId).toBeNull();
+  });
+
+  test('POST /api/demo/event puts the same visitor id on demo_install_copy', async () => {
+    const a = express();
+    a.use('/api/demo/event', demoEvent);
+    const res = await request(a)
+      .post('/api/demo/event')
+      .set('Cookie', srcCookie(VISITOR))
+      .set('content-type', 'application/json')
+      .send({ event: 'install_copy' });
+    expect(res.status).toBe(204);
+    expect(events).toEqual([
+      { event: 'funnel', props: { anonId: VISITOR, extra: { step: 'demo_install_copy' } } },
+    ]);
+  });
+
+  test('POST /api/demo/event still refuses any other event', async () => {
+    const a = express();
+    a.use('/api/demo/event', demoEvent);
+    const res = await request(a)
+      .post('/api/demo/event')
+      .set('content-type', 'application/json')
+      .send({ event: 'first_recall' });
+    expect(res.status).toBe(400);
+    expect(events).toEqual([]);
   });
 });
 

@@ -11,6 +11,7 @@
  * 404 for the same reason.
  */
 import type { Request, Response as ExpressResponse } from 'express';
+import { firstTouchFromCookieHeader } from '@chat-recall/engine/core/attribution.js';
 import { growth } from '../util/growth.js';
 import { demoEmail } from '../auth/demo.js';
 
@@ -49,7 +50,10 @@ export function createDemoRedirect(signIn: DemoSignIn = numericSignIn) {
     }
     for (const c of cookies) res.append('set-cookie', c);
     // One event, no oncePerDay: every visit is a person who opened the demo.
-    growth('funnel', { extra: { step: 'demo_opened' } });
+    // The first-touch cookie carries the tracker's visitor id, so the funnel
+    // joins this visit to the page view and the copy click that follow it.
+    const { anonId } = firstTouchFromCookieHeader(req.headers.cookie ?? null);
+    growth('funnel', { anonId, extra: { step: 'demo_opened' } });
     res.redirect(302, DEMO_LANDING);
   };
 }

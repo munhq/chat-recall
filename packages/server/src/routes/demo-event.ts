@@ -11,6 +11,7 @@
  * the tenant's history.
  */
 import express from 'express';
+import { firstTouchFromCookieHeader } from '@chat-recall/engine/core/attribution.js';
 import { growth } from '../util/growth.js';
 
 const router = express.Router();
@@ -21,7 +22,10 @@ export const DEMO_EVENTS = ['install_copy'] as const;
 router.post('/', express.json({ limit: '4kb' }), (req, res) => {
   const event = (req.body ?? {}).event;
   if (event !== 'install_copy') { res.status(400).json({ error: 'event must be install_copy' }); return; }
-  growth('funnel', { extra: { step: 'demo_install_copy' } });
+  growth('funnel', {
+    anonId: firstTouchFromCookieHeader(req.headers.cookie ?? null).anonId,
+    extra: { step: 'demo_install_copy' },
+  });
   res.status(204).end();
 });
 
