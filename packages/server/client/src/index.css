@@ -665,6 +665,33 @@ a:hover { text-decoration: underline; }
   .cr-schedule.cr-sched-stack > tbody > tr.empty > td { display: block; padding: 14px 0; }
 }
 
+/* ── Responsive: a decision row becomes a stack ───────────────────────────── */
+/* A settled row is a 150px area, the decision text, and the date. At 390px the
+ * fixed 150px area and the date left the text 74px of a 362px row, so a
+ * two-sentence decision became a column of six short lines. Below 640px the
+ * row gives each part its own line, and the area and the date share the first
+ * one: the date is a stamp, and a stamp beside its row is where a reader looks. */
+.cr-dec-row {
+  display: grid; grid-template-columns: 150px 1fr auto; gap: 4px 16px;
+  align-items: baseline; width: 100%; text-align: left; font: inherit;
+  color: inherit; background: none; border: 0;
+  border-bottom: 1px solid var(--cr-line-1); padding: 12px; cursor: pointer;
+}
+.cr-dec-row.cr-dec-gap {
+  align-items: center;
+  background: var(--cr-warn-surf); border-bottom-color: var(--cr-warn-line);
+}
+@media (max-width: 640px) {
+  .cr-dec-row {
+    grid-template-columns: 1fr auto; gap: 6px 10px;
+  }
+  /* The area and the stamp share the first line; the decision text or the
+   * "Not decided" line takes the whole second line. */
+  .cr-dec-row > :nth-child(1) { grid-area: 1 / 1; }
+  .cr-dec-row > :nth-child(3) { grid-area: 1 / 2; justify-self: end; }
+  .cr-dec-row > :nth-child(2) { grid-area: 2 / 1 / 3 / 3; }
+}
+
 .app { display: flex; flex-direction: column; height: 100vh; height: 100dvh; }
 .app-row { display: flex; flex: 1; overflow: hidden; }
 

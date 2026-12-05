@@ -33,6 +33,14 @@
  *
  * The cascade itself is resolved server-side (routes/decisions.ts). This file
  * renders an answer; it never works out which scope wins.
+ *
+ * ── The row width ──────────────────────────────────────────────────────────
+ *
+ * A settled row is three parts: the area, the decision, and the date. At
+ * 390px a fixed 150px area and an 82px date left the decision 74px of a 362px
+ * row, so the text became a column of six short lines. The columns are in
+ * `index.css` (`.cr-dec-row`); below 640px the decision text takes the whole
+ * second line and the area and the date share the first.
  */
 
 import React, { useEffect, useState, useCallback } from 'react';
@@ -115,13 +123,8 @@ export default function Decisions({ project, embedded }: { project?: string | nu
         ) : decisions.map((d) => (
           <button
             key={`${d.scope}:${d.area}`}
+            className="cr-dec-row"
             onClick={() => setOpen(d)}
-            style={{
-              display: 'grid', gridTemplateColumns: '150px 1fr auto', gap: '4px 16px',
-              alignItems: 'baseline', width: '100%', textAlign: 'left', font: 'inherit',
-              color: 'inherit', background: 'none', border: 0,
-              borderBottom: '1px solid var(--cr-line-1)', padding: '12px', cursor: 'pointer',
-            }}
           >
             <span className="cr-annot" style={{ fontSize: 12, color: 'var(--cr-fg-2)' }}>{d.area}</span>
             <span style={{
@@ -158,14 +161,7 @@ export default function Decisions({ project, embedded }: { project?: string | nu
           />
           <div>
             {gaps.map((g) => (
-              <div
-                key={g.area}
-                style={{
-                  display: 'grid', gridTemplateColumns: '150px 1fr auto', gap: '4px 16px',
-                  alignItems: 'center', padding: '12px 12px',
-                  background: 'var(--cr-warn-surf)', borderBottom: '1px solid var(--cr-warn-line)',
-                }}
-              >
+              <div key={g.area} className="cr-dec-row cr-dec-gap">
                 <span className="cr-annot" style={{ fontSize: 12, color: 'var(--cr-fg-2)' }}>{g.area}</span>
                 <span style={{ color: 'var(--cr-warn-500)', fontWeight: 600, fontSize: 14.5 }}>Not decided</span>
                 <Button
