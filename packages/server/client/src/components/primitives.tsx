@@ -746,11 +746,13 @@ interface PlateProps {
   style?: React.CSSProperties;
   className?: string;
   id?: string;
+  /** A handle for a test or for the capture script of the marketing site. */
+  'data-testid'?: string;
 }
 
-export function Plate({ title, no, tone, tools, caption, flush, children, style, className, id }: PlateProps) {
+export function Plate({ title, no, tone, tools, caption, flush, children, style, className, id, 'data-testid': testId }: PlateProps) {
   return (
-    <div id={id} className={className ? `cr-plate ${className}` : 'cr-plate'} style={style}>
+    <div id={id} className={className ? `cr-plate ${className}` : 'cr-plate'} style={style} data-testid={testId}>
       {(title || tools || no !== undefined) && (
         <div className="cr-plate-h">
           <span style={{ display: 'inline-flex', alignItems: 'center', gap: 10, minWidth: 0 }}>
