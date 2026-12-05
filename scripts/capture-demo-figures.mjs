@@ -222,7 +222,9 @@ await shoot('sessions-thread', openThread);
  */
 async function capturePlate(name, selector, bodySelector) {
   const plate = p.locator(selector).first();
-  const box = await plate.boundingBox();
+  /* A server older than this script has no plate of that name yet. That is a
+   * missing figure, not a crash: say so and keep the other captures. */
+  const box = await plate.boundingBox({ timeout: 10_000 }).catch(() => null);
   if (!box) {
     log(`REFUSED ${name}: the plate ${selector} is not on the page`);
     failed += 1;
