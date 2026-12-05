@@ -632,7 +632,12 @@ a:hover { text-decoration: underline; }
   .cr-schedule.cr-sched-stack > tbody,
   .cr-schedule.cr-sched-stack > tbody > tr { display: block; }
   .cr-schedule.cr-sched-stack > thead { display: none; }
-  .cr-schedule.cr-sched-stack > caption { padding: 10px 12px; }
+  /* A table caption shrinks to its longest word, which on a phone left the
+   * intro sentence in a column one or two words wide (82 px of a 368 px
+   * table). A block caption takes the table's width. */
+  .cr-schedule.cr-sched-stack > caption {
+    display: block; width: 100%; box-sizing: border-box; padding: 10px 12px;
+  }
   .cr-schedule.cr-sched-stack > tbody > tr {
     display: flex; flex-wrap: wrap; align-items: baseline;
     gap: 3px 12px; padding: 12px;

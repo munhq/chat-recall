@@ -70,6 +70,10 @@ export function SessionsView() {
     }
   }, [includeEnded]);
 
+  /* A failure here is a panel that did not load, not an empty thread: the
+   * caption once read "0 messages, oldest first." under a bare
+   * "getLiveSession failed:" notice. Keep the reason, clear the stale thread,
+   * and leave the panel with a button that asks again. */
   const loadDetail = useCallback(async (sessionId: string) => {
     setDetailLoading(true);
     try {
@@ -228,9 +232,11 @@ export function SessionsView() {
           no="02"
           flush
           caption={
-            selected
-              ? `${thread.length} message${thread.length === 1 ? '' : 's'}, oldest first.`
-              : 'Pick a session above to read what it sent and received.'
+            !selected
+              ? 'Pick a session above to read what it sent and received.'
+              : detailError
+                ? 'The messages did not load.'
+                : `${thread.length} message${thread.length === 1 ? '' : 's'}, oldest first.`
           }
         >
           {!selected ? (
@@ -238,7 +244,12 @@ export function SessionsView() {
           ) : detailLoading ? (
             <div className="cr-session-empty">Loading messages…</div>
           ) : detailError ? (
-            <div className="cr-session-empty" role="status">{detailError}</div>
+            <div className="cr-session-empty" role="status">
+              {detailError}
+              <div style={{ marginTop: 10 }}>
+                <Button size="sm" onClick={() => void loadDetail(selected.sessionId)}>Try again</Button>
+              </div>
+            </div>
           ) : thread.length === 0 ? (
             <div className="cr-session-empty" data-testid="sessions-empty">No messages yet.</div>
           ) : (

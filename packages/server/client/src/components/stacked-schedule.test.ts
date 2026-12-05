@@ -19,12 +19,16 @@ import { fileURLToPath } from 'node:url';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const read = (p: string) => readFileSync(resolve(HERE, p), 'utf-8');
+/* The repository root, so a check can read a script outside the client. */
+const readRoot = (p: string) => readFileSync(resolve(HERE, '../../../../..', p), 'utf-8');
 
 const PRIMITIVES = read('primitives.tsx');
 const SESSIONS = read('SessionsView.tsx');
 const FIRST_RUN = read('FirstRunChecklist.tsx');
 const COMMAND_CENTER = read('CommandCenter.tsx');
 const CSS = read('../index.css');
+const API = read('../services/api.ts');
+const CAPTURE = readRoot('scripts/capture-demo-figures.mjs');
 
 /** The `@media (max-width: 640px) { … }` block, braces balanced. */
 function phoneBlock(css: string): string {
@@ -60,6 +64,13 @@ describe('a schedule on a phone', () => {
     expect(block).toMatch(/td\.pn\s*,/);
   });
 
+  test('the caption of a stacked table takes the full width', () => {
+    // A table caption shrinks to its longest word: at 390 px the intro sentence
+    // of a session row wrapped one or two words per line.
+    expect(block).toMatch(/\.cr-schedule\.cr-sched-stack\s*>\s*caption\s*\{[^}]*display:\s*block/s);
+    expect(block).toMatch(/\.cr-schedule\.cr-sched-stack\s*>\s*caption\s*\{[^}]*width:\s*100%/s);
+  });
+
   test('the primitive emits the label and the opt-in flag', () => {
     expect(PRIMITIVES).toContain("stack ? 'cr-sched-stack' : ''");
     expect(PRIMITIVES).toContain('data-label={typeof c.head');
@@ -70,6 +81,39 @@ describe('a schedule on a phone', () => {
     expect(SESSIONS).toMatch(/<Schedule\s+scroll\s+stack/);
     expect(SESSIONS).toContain("{ key: 'doing', head: 'Doing', wide: true }");
     expect(FIRST_RUN).toMatch(/<Schedule\s+stack/);
+  });
+});
+
+describe('a thread that did not load', () => {
+  test('the plate says so instead of counting zero messages', () => {
+    // The caption read "0 messages, oldest first." under a failure notice.
+    expect(SESSIONS).toContain("? 'The messages did not load.'");
+  });
+
+  test('the reader can ask again', () => {
+    expect(SESSIONS).toMatch(/loadDetail\(selected\.sessionId\)[^>]*>Try again</);
+  });
+
+  test('the message carries the server text, not an empty status text', () => {
+    // HTTP/2 has no status text, so `${res.statusText}` ended in a bare colon:
+    // the published figure read "getLiveSession failed:".
+    expect(API).toContain("await throwForResponse(res, 'Could not load the messages of this session')");
+    expect(API).toContain("await throwForResponse(res, 'Could not load the live sessions')");
+    expect(API).not.toContain('getLiveSession failed: ${res.statusText}');
+  });
+});
+
+describe('a figure of the demo', () => {
+  test('waits for the demo bar before the screenshot', () => {
+    // The bar mounts after `/api/capabilities`, so a fixed sleep published an
+    // anonymous overview with a bare "U" avatar.
+    expect(CAPTURE).toContain("bar.waitFor({ state: 'visible'");
+    expect(CAPTURE).toMatch(/REFUSED \$\{name\}: no demo bar on the page/);
+  });
+
+  test('refuses to continue unsigned, and refuses an unloaded panel', () => {
+    expect(CAPTURE).toContain('REFUSED: no /demo session on ${BASE}');
+    expect(CAPTURE).toMatch(/did not load\|getLiveSession failed/);
   });
 });
 

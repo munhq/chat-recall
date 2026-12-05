@@ -86,8 +86,11 @@ await ctx.addInitScript(`try{localStorage.setItem('cr-theme','${THEME}')}catch{}
 const p = await ctx.newPage();
 
 /* SIGN IN ONCE. `/demo` starts a two-hour read-only session and lands on the
- * Overview. A local server without DEMO_EMAIL answers 404 there; in that case
- * continue unsigned, so the script still works against a seeded dev server. */
+ * Overview. Every published figure is of the demo, and the demo bar is what
+ * tells a reader that — so a run that cannot sign in stops here. A local server
+ * without DEMO_EMAIL answers 404 there; set ALLOW_ANONYMOUS=1 to capture from a
+ * seeded dev server without the bar (an unpublished check, never a figure). */
+const ALLOW_ANONYMOUS = process.env.ALLOW_ANONYMOUS === '1';
 let signedIn = false;
 try {
   await p.goto(`${BASE}/demo`, { waitUntil: 'domcontentloaded', timeout: 60_000 });
@@ -107,21 +110,47 @@ try {
 }
 if (signedIn) {
   log('signed in through /demo');
-} else {
-  log('no /demo session on this BASE; continuing without sign-in');
+} else if (ALLOW_ANONYMOUS) {
+  log('no /demo session on this BASE; continuing without sign-in (ALLOW_ANONYMOUS=1)');
   await p.goto(`${BASE}/?view=home`, { waitUntil: 'networkidle' });
+} else {
+  log(`REFUSED: no /demo session on ${BASE}, so no capture carries the demo bar`);
+  await b.close();
+  process.exit(1);
 }
 await p.waitForTimeout(1500);
 
 let failed = 0;
 let captured = 0;
 
+/* The bar mounts after `/api/capabilities` answers, so a screenshot taken on a
+ * fixed sleep can catch the page before it — which published an anonymous
+ * overview with a bare "U" avatar. Wait for the bar itself. */
+async function demoBar() {
+  const bar = p.locator('[data-testid="demo-bar"]').first();
+  await bar.waitFor({ state: 'visible', timeout: 15_000 }).catch(() => {});
+  return (await p.locator('[data-testid="demo-bar"]').count()) > 0;
+}
+
 async function shoot(name, go) {
   await go();
+  if (signedIn && !(await demoBar())) {
+    log(`REFUSED ${name}: no demo bar on the page`);
+    failed += 1;
+    return;
+  }
   const text = await p.evaluate(() => document.body.innerText || '');
   const hits = FORBIDDEN.filter((w) => text.includes(w));
   if (hits.length) {
     log(`REFUSED ${name}: real data on the page — ${hits.join(', ')}`);
+    failed += 1;
+    return;
+  }
+  /* A thread that did not load is a defect, not a figure. The plate says so in
+   * its caption and in its body, and an earlier capture published both. */
+  const unloaded = /did not load|getLiveSession failed/i.test(text);
+  if (unloaded) {
+    log(`REFUSED ${name}: a panel on the page reports that it did not load`);
     failed += 1;
     return;
   }
@@ -159,7 +188,8 @@ await shoot('sessions-thread', async () => {
   const row = p.locator('[data-testid="live-session-row"]').filter({ hasText: 'api-claude' }).first();
   if (await row.count()) {
     await row.click();
-    await p.waitForTimeout(1800);
+    await p.locator('[data-testid="session-message"]').first().waitFor({ state: 'visible', timeout: 15_000 }).catch(() => {});
+    await p.waitForTimeout(600);
   }
 });
 

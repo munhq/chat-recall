@@ -2675,7 +2675,9 @@ export interface LiveSessionResponse {
  *  for, because the list is a roster of work in progress. */
 export async function getLiveSessions(opts: { includeEnded?: boolean; limit?: number } = {}): Promise<LiveSession[]> {
   const res = await fetchWithTimeout(`${API_BASE}/live-sessions${qs({ includeEnded: opts.includeEnded ? 'true' : undefined, limit: opts.limit })}`);
-  if (!res.ok) throw new Error(`getLiveSessions failed: ${res.statusText}`);
+  /* HTTP/2 carries no status text, so `${res.statusText}` is the empty string on
+   * every deployed response and the message ended in a bare colon. */
+  if (!res.ok) await throwForResponse(res, 'Could not load the live sessions');
   const body = await res.json();
   return Array.isArray(body.sessions) ? body.sessions : [];
 }
@@ -2683,7 +2685,7 @@ export async function getLiveSessions(opts: { includeEnded?: boolean; limit?: nu
 /** One session and the messages it sent or received, newest first. */
 export async function getLiveSession(address: string, messages = 50): Promise<LiveSessionResponse> {
   const res = await fetchWithTimeout(`${API_BASE}/live-sessions/${encodeURIComponent(address)}${qs({ messages })}`);
-  if (!res.ok) throw new Error(`getLiveSession failed: ${res.statusText}`);
+  if (!res.ok) await throwForResponse(res, 'Could not load the messages of this session');
   return await res.json();
 }
 
