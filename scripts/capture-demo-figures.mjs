@@ -77,6 +77,21 @@ const FORBIDDEN = [
     : []),
 ];
 
+/* A NAME MATCHES A WHOLE WORD, NOT A PART OF ONE.
+ *
+ * The list holds an org and its client names, and one of them is also the
+ * start of the word "incoming" in "Discord or Slack incoming-webhook URL" —
+ * which sits in the copy of the Account screen's alert card. A plain
+ * `includes` refused that figure for text that carries no private name at all.
+ * A match must therefore not touch a letter or a digit on either side, so
+ * `acme-corp` still hits inside "the acme-corp tenant" and "incoming" does not
+ * hit on `acme`. */
+function namePattern(word) {
+  const escaped = word.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  return new RegExp(`(^|[^\\p{L}\\p{N}_])${escaped}([^\\p{L}\\p{N}_]|$)`, 'iu');
+}
+const FORBIDDEN_PATTERNS = FORBIDDEN.map((word) => [word, namePattern(word)]);
+
 log(`capture ${WIDTH}x${HEIGHT} ${THEME} from ${BASE}`);
 log(`log ${LOG}`);
 
@@ -147,7 +162,7 @@ async function write(name, target) {
     return;
   }
   const text = await p.evaluate(() => document.body.innerText || '');
-  const hits = FORBIDDEN.filter((w) => text.includes(w));
+  const hits = FORBIDDEN_PATTERNS.filter(([, pattern]) => pattern.test(text)).map(([w]) => w);
   if (hits.length) {
     log(`REFUSED ${name}: real data on the page — ${hits.join(', ')}`);
     failed += 1;
@@ -299,6 +314,21 @@ await shoot('conversation-overview', async () => {
     await target.click();
     await p.waitForTimeout(3000);
   }
+});
+
+/* THE ACCOUNT SCREEN. The plan, the profile, the security cards and the
+ * machines — the screens a person sees after the trial, and the ones the brief
+ * had no picture of.
+ *
+ * The Settings screen has no figure, and it does not need one: its capabilities
+ * flag is `settings: !server`, so the hosted service answers `?view=settings`
+ * with the Account view, where the sync rules and the data controls live now.
+ * A capture of Settings would show this same page under another name. */
+await shoot('account', async () => {
+  await p.goto(`${BASE}/?view=account`, { waitUntil: 'networkidle' });
+  /* The page reads the shares, the sync rules and the project tree after the
+   * first paint, and the machines table fills last. */
+  await p.waitForTimeout(3000);
 });
 
 await b.close();
