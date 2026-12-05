@@ -156,7 +156,11 @@ export function SessionsView() {
       `}</style>
 
       <div style={{ display: 'flex', flexDirection: 'column', gap: 'clamp(10px, 2vw, 16px)', minWidth: 0 }}>
+        {/* Each plate is a figure of the marketing site on its own, so the
+            capture script names each of them on its own. */}
         <Plate
+          className="cr-figure-sessions"
+          data-testid="sessions-plate"
           title="Live sessions"
           no="01"
           flush
@@ -226,8 +230,9 @@ export function SessionsView() {
           />
           {error && <div className="cr-session-empty" role="status">{error}</div>}
         </Plate>
-
         <Plate
+          className="cr-figure-messages"
+          data-testid="messages-plate"
           title={selected ? `Messages with ${selectedLabel}` : 'Messages'}
           no="02"
           flush

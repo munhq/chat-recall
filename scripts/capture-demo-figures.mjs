@@ -25,7 +25,7 @@
  * holds real data is not written, and the script exits 1.
  */
 import { chromium } from 'playwright';
-import { mkdirSync, appendFileSync } from 'node:fs';
+import { mkdirSync, appendFileSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { readFileSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
@@ -133,7 +133,14 @@ async function demoBar() {
 }
 
 async function shoot(name, go) {
-  await go();
+  const target = await go();
+  return write(name, target);
+}
+
+/* Write the file only when the page is the demo, holds no real data and shows
+ * no panel that failed to load. `target` is a locator when the file is the
+ * element and the page when the file is the window. */
+async function write(name, target) {
   if (signedIn && !(await demoBar())) {
     log(`REFUSED ${name}: no demo bar on the page`);
     failed += 1;
@@ -160,9 +167,12 @@ async function shoot(name, go) {
     () => document.documentElement.scrollWidth - document.documentElement.clientWidth,
   );
   const file = `${name}-${WIDTH}${SUFFIX}`;
-  await p.screenshot({ path: `${OUT}/${file}.png`, fullPage: false });
+  const path = `${OUT}/${file}.png`;
+  if (target) await p.locator(target).screenshot({ path });
+  else await p.screenshot({ path, fullPage: false });
   captured += 1;
   log(`${file.padEnd(36)} captured, clean${overflow > 1 ? ` (horizontal overflow ${overflow}px)` : ''}`);
+  return file;
 }
 
 await shoot('overview', async () => {
@@ -181,8 +191,10 @@ await shoot('tasks', async () => {
 });
 
 /* THE SESSIONS THREAD. Two sessions addressing each other, and the answer
- * under the question it answers — the screen the demo never had. */
-await shoot('sessions-thread', async () => {
+ * under the question it answers — the screen the demo never had. The window
+ * shot is the whole screen; the crop is the two plates only, and it is what
+ * Fig. 1 on the site shows. */
+async function openThread() {
   await p.goto(`${BASE}/?view=sessions`, { waitUntil: 'networkidle' });
   await p.waitForTimeout(2000);
   const row = p.locator('[data-testid="live-session-row"]').filter({ hasText: 'api-claude' }).first();
@@ -191,7 +203,66 @@ await shoot('sessions-thread', async () => {
     await p.locator('[data-testid="session-message"]').first().waitFor({ state: 'visible', timeout: 15_000 }).catch(() => {});
     await p.waitForTimeout(600);
   }
-});
+}
+await shoot('sessions-thread', openThread);
+
+/* THE TWO PLATES OF THE THREAD, EACH AT A READABLE SIZE.
+ *
+ * Fig. 1 of the site shows a plate of this screen, and a reader at 1440 px must
+ * not zoom. The height of a glyph on the screen is `glyphPx * width / captureWidth`:
+ * a 1150 CSS px plate shown at 1150 px keeps its 14 px text, and the same plate
+ * shown at 575 px halves it. The site gate refuses a figure under 12 px, so each
+ * capture writes the number the gate divides with, beside the file:
+ * `<OUT>/<name>-<W><suffix>.json` holds `captureWidth` and `glyphPx`, and the
+ * file itself is cropped to the plate, so a later reader can check the pair.
+ *
+ * Two plates, not one crop of both: the list of sessions and the thread pass
+ * each other on a phone screen, and a reader who arrives from a search result
+ * for "sessions" wants the first one at the top.
+ */
+async function capturePlate(name, selector, bodySelector) {
+  const plate = p.locator(selector).first();
+  const box = await plate.boundingBox();
+  if (!box) {
+    log(`REFUSED ${name}: the plate ${selector} is not on the page`);
+    failed += 1;
+    return;
+  }
+  const metrics = await p.evaluate((bodySel) => {
+    const body = document.querySelector(bodySel);
+    if (!body) return { glyphPx: 0, fontSize: 0 };
+    const css = getComputedStyle(body);
+    const canvas = document.createElement('canvas').getContext('2d');
+    if (!canvas) return { glyphPx: 0, fontSize: 0 };
+    canvas.font = `${css.fontStyle} ${css.fontWeight} ${css.fontSize} ${css.fontFamily}`;
+    /* The x-height is the shortest letter of the running text, so a heading in
+     * capitals cannot stand in for text that a reader can read. */
+    const t = canvas.measureText('x');
+    return {
+      glyphPx: Math.round((t.actualBoundingBoxAscent ?? 0) + (t.actualBoundingBoxDescent ?? 0)),
+      fontSize: Math.round(Number.parseFloat(css.fontSize)),
+    };
+  }, bodySelector);
+  const captureWidth = Math.round(box.width);
+  const captureHeight = Math.round(box.height);
+  if (!metrics.glyphPx) {
+    log(`REFUSED ${name}: no ${bodySelector} on the page, so the glyph has no size`);
+    failed += 1;
+    return;
+  }
+  const file = await write(name, selector);
+  if (!file) return;
+  const record = { captureWidth, captureHeight, ...metrics };
+  writeFileSync(`${OUT}/${file}.json`, `${JSON.stringify(record)}\n`);
+  log(`${file}: capture ${captureWidth}x${captureHeight} CSS px, the shortest glyph is ${metrics.glyphPx} px of a ${metrics.fontSize} px font`);
+}
+
+async function captureThreadPlates() {
+  await openThread();
+  await capturePlate('sessions-thread-sessions', '[data-testid="sessions-plate"]', '[data-testid="live-session-row"]');
+  await capturePlate('sessions-thread-messages', '[data-testid="messages-plate"]', '[data-testid="session-message-body"]');
+}
+await captureThreadPlates();
 
 await shoot('project-overview', async () => {
   await p.goto(`${BASE}/?view=projects`, { waitUntil: 'networkidle' });

@@ -115,6 +115,21 @@ describe('a figure of the demo', () => {
     expect(CAPTURE).toContain('REFUSED: no /demo session on ${BASE}');
     expect(CAPTURE).toMatch(/did not load\|getLiveSession failed/);
   });
+
+  test('crops each plate of the thread and publishes the size of its glyphs', () => {
+    // Fig. 1 of the site shows this crop. The height of a glyph on the screen
+    // is the glyph in the bitmap times the shown width over the captured
+    // width, so the capture must hand over both numbers the gate divides.
+    const crop = CAPTURE.slice(CAPTURE.indexOf('async function capturePlate'));
+    expect(CAPTURE).toContain('[data-testid="sessions-plate"]');
+    expect(CAPTURE).toContain('[data-testid="messages-plate"]');
+    expect(crop).toContain('sessions-thread-sessions');
+    expect(crop).toContain('sessions-thread-messages');
+    expect(crop).toContain('session-message-body');
+    expect(crop).toMatch(/capture \$\{captureWidth\}x\$\{captureHeight\} CSS px, the shortest glyph is/);
+    expect(SESSIONS).toContain('data-testid="sessions-plate"');
+    expect(SESSIONS).toContain('data-testid="messages-plate"');
+  });
 });
 
 describe('the demo never shows the first-run plate', () => {
