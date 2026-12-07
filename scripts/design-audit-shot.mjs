@@ -181,8 +181,13 @@ export async function contactSheet(browser, { theme, rows, order, sheetDir, file
   writeFileSync(htmlFile, html);
   const page = await browser.newPage({ viewport: { width: 1180, height: 1000 }, deviceScaleFactor: 1 });
   await page.goto(`file://${htmlFile}`, { waitUntil: 'load' });
-  await page.evaluate(() => document.fonts.ready);
-  await page.waitForTimeout(300);
+  // The sheet is a local file with its images inline: once the fonts are loaded,
+  // two painted frames are enough, with no fixed pause.
+  await page.evaluate(async () => {
+    await document.fonts.ready;
+    await Promise.all([...document.images].map((i) => (i.complete ? null : new Promise((done) => { i.onload = i.onerror = done; }))));
+    await new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)));
+  });
   await page.screenshot({ path: file, fullPage: true, type: 'jpeg', quality });
   await page.close();
   return file;
