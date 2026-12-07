@@ -15,6 +15,9 @@
  * built and shipped could never be reached.
  */
 
+import { createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+
 /**
  * The only paths the client owns.
  *
@@ -199,4 +202,26 @@ export function parseMovedPages(json: string): Array<[from: string, to: string]>
     }
   }
   return entries as Array<[string, string]>;
+}
+
+/**
+ * The ETag of a built file, from a hash of its content.
+ *
+ * The image sets the time of every file to 1970-01-01, so serve-static sent
+ * `Last-Modified: Thu, 01 Jan 1970` and the ETag `W/"<size>-0"`, and Cloudflare
+ * removed the ETag. A browser with a cached page sent `If-Modified-Since: 1970`
+ * and got 304 after every deploy, so it kept the old page (measured on
+ * chatrecall.dev/how-it-works/ on 2026-12-07). The static mounts turn
+ * Last-Modified off and set this ETag. It changes when the bytes change.
+ *
+ * The files of an image do not change while the process runs, so each hash is
+ * computed once and kept in `cache`.
+ */
+export function contentEtag(filePath: string, cache: Map<string, string>): string {
+  let tag = cache.get(filePath);
+  if (tag === undefined) {
+    tag = `W/"${createHash('sha256').update(readFileSync(filePath)).digest('base64url').slice(0, 27)}"`;
+    cache.set(filePath, tag);
+  }
+  return tag;
 }

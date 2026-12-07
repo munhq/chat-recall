@@ -12,7 +12,10 @@
  * kind of defect that needs a test rather than a reviewer.
  */
 import { describe, test, expect } from 'vitest';
-import { classifyStaticPath, cacheControlFor, robotsTagFor, parseMovedPages } from './static-routing.js';
+import { mkdtempSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { classifyStaticPath, cacheControlFor, robotsTagFor, parseMovedPages, contentEtag } from './static-routing.js';
 
 describe('the app owns three paths and no others', () => {
   test.each(['/app', '/app/', '/device', '/device/', '/consent', '/consent/'])('%s gets the app shell', (p) => {
@@ -209,5 +212,32 @@ describe('moved-pages.json', () => {
 
   test.each(['[]', 'null', '"x"', '{"/a/": 1}'])('the shape %s is refused', (json) => {
     expect(() => parseMovedPages(json)).toThrow(/moved-pages\.json/);
+  });
+});
+
+describe('contentEtag', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'etag-'));
+
+  test('two files of the same size and time get different tags when the bytes differ', () => {
+    const a = join(dir, 'a.html'); const b = join(dir, 'b.html');
+    writeFileSync(a, '<h1>old</h1>'); writeFileSync(b, '<h1>new</h1>');
+    const cache = new Map<string, string>();
+    expect(contentEtag(a, cache)).not.toBe(contentEtag(b, cache));
+    expect(contentEtag(a, cache)).toMatch(/^W\/"[A-Za-z0-9_-]{27}"$/);
+  });
+
+  test('the same bytes give the same tag', () => {
+    const a = join(dir, 'c.html'); const b = join(dir, 'd.html');
+    writeFileSync(a, 'same'); writeFileSync(b, 'same');
+    expect(contentEtag(a, new Map())).toBe(contentEtag(b, new Map()));
+  });
+
+  test('a file is hashed once for each process', () => {
+    const a = join(dir, 'e.html');
+    writeFileSync(a, 'first');
+    const cache = new Map<string, string>();
+    const first = contentEtag(a, cache);
+    writeFileSync(a, 'second');
+    expect(contentEtag(a, cache)).toBe(first);
   });
 });

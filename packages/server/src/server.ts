@@ -15,7 +15,7 @@ import helmet from 'helmet';
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { resolve, relative } from 'node:path';
-import { classifyStaticPath, cacheControlFor, robotsTagFor, parseMovedPages } from './util/static-routing.js';
+import { classifyStaticPath, cacheControlFor, robotsTagFor, parseMovedPages, contentEtag } from './util/static-routing.js';
 import searchRouter from './routes/search.js';
 import conversationsRouter from './routes/conversations.js';
 import statusRouter from './routes/status.js';
@@ -848,10 +848,15 @@ if (existsSync(STATIC_DIR)) {
    * adds none: there it would give every file of dist/ a second address.
    * redirect is off, so /docs serves docs/index.html with no slash appended.
    */
+  // The ETags of the built files, by path. See contentEtag.
+  const STATIC_ETAGS = new Map<string, string>();
   const docsStatic = express.static(resolve(STATIC_DIR, 'docs'), {
     extensions: ['html'],
     redirect: false,
+    lastModified: false,
+    etag: false,
     setHeaders: (res, filePath) => {
+      res.setHeader('ETag', contentEtag(filePath, STATIC_ETAGS));
       const value = cacheControlFor(relative(STATIC_DIR, filePath));
       if (value) res.setHeader('Cache-Control', value);
     },
@@ -861,12 +866,18 @@ if (existsSync(STATIC_DIR)) {
   // mount then appended a slash (301 to /docs/), while the docs name /docs as
   // their canonical address. The home of the docs answers at /docs itself.
   const docsHome = (_req: express.Request, res: express.Response, next: express.NextFunction): void => {
-    res.sendFile(resolve(STATIC_DIR, 'docs', 'index.html'), (err) => { if (err) next(); });
+    const file = resolve(STATIC_DIR, 'docs', 'index.html');
+    if (!existsSync(file)) { next(); return; }
+    res.setHeader('ETag', contentEtag(file, STATIC_ETAGS));
+    res.sendFile(file, { lastModified: false, etag: false }, (err) => { if (err) next(); });
   };
   app.get('/docs', docsHome);
 
   app.use(express.static(STATIC_DIR, {
+    lastModified: false,
+    etag: false,
     setHeaders: (res, filePath) => {
+      res.setHeader('ETag', contentEtag(filePath, STATIC_ETAGS));
       const rel = relative(STATIC_DIR, filePath);
       const value = cacheControlFor(rel);
       if (value) res.setHeader('Cache-Control', value);
