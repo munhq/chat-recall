@@ -39,7 +39,7 @@
 import express from 'express';
 import { tombstoneBatchTooLarge, TombstoneBatchRefused, splitTombstoned } from './tombstone-guard.js';
 import { summariseIngestBatch } from './ingest-log.js';
-import { markerTail, TAIL_SEGMENT_TARGET_BYTES, type TailState, type TailBody } from '@chat-recall/engine/core/store/session-tails.js';
+import { markerTail, rebuildTailId, rebuildHeadBody, REBUILD_SUFFIX, INGEST_PARSE_MAX_BYTES, TAIL_SEGMENT_TARGET_BYTES, type TailState, type TailBody } from '@chat-recall/engine/core/store/session-tails.js';
 import {
   createControlPlane, createStore, createMetadataCache, createOutcomeCache,
   createKnowledgeGraph, runWithTenant, runWithAuthor, classifyChunk,
@@ -86,6 +86,11 @@ interface ConvContext {
   /** Where the appended tail of each session in the batch ends (issue #27). A
    *  session in this map appends as a segment and its stored envelope is not read. */
   tailStates: Map<string, TailState>;
+  /** Where the staged rebuild of each session in the batch ends (issue #53). An
+   *  append that starts at that offset extends the rebuild as a segment. */
+  rebuildStates: Map<string, TailState>;
+  /** The stored message count of each session of a full sync, read without a parse. */
+  storedCounts: Map<string, number>;
   /** Segments to write, flushed with the batch. */
   sessionTailBatch: NonNullable<IngestBatch['sessionTails']>;
   /** Appended to, never written — the handler flushes the batch once. */
@@ -106,8 +111,8 @@ interface ConvContext {
 }
 
 /**
- * A chunked session is rebuilt in the `rebuild` field of its own envelope row,
- * and replaces the stored copy when the rebuild is complete.
+ * A chunked session is rebuilt in rows of its own, and replaces the stored copy
+ * when the rebuild is complete (issue #53).
  *
  * A session too large to build at once ships as a head chunk (a FULL sync) and
  * then appends. The head always holds fewer messages than a stored copy, so the
@@ -115,21 +120,13 @@ interface ConvContext {
  * with gaps kept them for good. Measured on 2026-10-02: five sessions lacked 7
  * to 29 messages that the file holds, and no re-send could restore them.
  *
- * The head goes to the `rebuild` field, the appends extend it, and the final
- * append promotes it when it holds at least as many messages as the stored
- * copy. Readers keep the stored copy until then, so an append that never
- * arrives costs nothing. The field lives in the envelope row because the row's
- * RLS policy requires a metadata row of the same source type, which a separate
- * staging row never has: `new row violates row-level security policy
- * "author_visibility" for table "content_cache"`.
+ * The head goes to the segment rows of `<session>~r` (seq 0, and a marker at
+ * seq 1), each append adds a segment there, and the final append promotes the
+ * rebuild when it holds at least as many messages as the stored copy. Readers
+ * keep the stored copy until then. Each step reads and writes one segment; the
+ * rebuild used to live in a `rebuild` field of the session's row, and a row of
+ * 53 MB ended every API pod at 512 MiB on 2026-12-07.
  */
-interface StoredEnvelope {
-  v?: number;
-  messages?: EnvelopeMessage[];
-  subagents?: unknown[];
-  o?: number;
-  rebuild?: { messages?: EnvelopeMessage[]; subagents?: unknown[]; o?: number };
-}
 
 /**
  * A tail's messages with the file's line numbers. The client's tail parser
@@ -181,9 +178,31 @@ export function parseInventory(raw: unknown): Array<{ sourceType: string; ids: s
   return out;
 }
 
+/**
+ * The next segment of a tail: a small newest segment takes the tail, so a session
+ * that appends every few seconds adds one row for each 256 KB.
+ */
+async function nextSegment(store: StorageDriver, sessionId: string, state: TailState, cv: SyncConversation): Promise<{ seq: number; tail: TailBody }> {
+  const tailMsgs = (cv.envelope?.messages ?? []) as EnvelopeMessage[];
+  const numbered = numberTail([{ line: state.lastLine } as EnvelopeMessage], tailMsgs, cv.base_line);
+  const lastLine = numbered.length > 0 ? (numbered[numbered.length - 1].line ?? state.lastLine) : state.lastLine;
+  let seq = state.seq + 1;
+  let base = state.o;
+  let messages: unknown[] = numbered;
+  if (state.seq >= 1 && state.bytes < TAIL_SEGMENT_TARGET_BYTES) {
+    const open = await store.getSessionTailBody(sessionId, state.seq);
+    if (open && Array.isArray(open.messages)) {
+      seq = state.seq;
+      base = open.base;
+      messages = [...open.messages, ...numbered];
+    }
+  }
+  return { seq, tail: { v: PARSER_VERSION, base, o: cv.from_offset ?? state.o, lastLine, messages } };
+}
+
 async function ingestConversation(cv: SyncConversation, ctx: ConvContext): Promise<void> {
   const {
-    store, agent, deadSet, priorContent, priorChunkIdx, priorArchive, tailStates, sessionTailBatch,
+    store, agent, deadSet, priorContent, priorChunkIdx, priorArchive, tailStates, rebuildStates, storedCounts, sessionTailBatch,
     itemBatch, chunkBatch, appendChunkBatch, cachedContentBatch, sessionMetaBatch,
     touchBatch, fullResyncNeeded, shrinkGuardedIds, rebuildStagedIds, tally,
   } = ctx;
@@ -211,10 +230,47 @@ async function ingestConversation(cv: SyncConversation, ctx: ConvContext): Promi
         fullResyncNeeded.push(cv.session_id);
         return;
       }
+      // A tail that starts where the staged rebuild ends extends the rebuild: one
+      // segment of the rows `<session>~r`, and no stored envelope is read (issue #53).
+      const rebuild = rebuildStates.get(cv.session_id);
+      if (rebuild && rebuild.o === (cv.base_offset ?? -1)) {
+        const rid = rebuildTailId(cv.session_id);
+        const segment = await nextSegment(store, rid, rebuild, cv);
+        tally.appendConv++;
+        if (!cv.final) {
+          sessionTailBatch.push({ sessionId: rid, seq: segment.seq, mtime, tail: segment.tail });
+          return;
+        }
+        // The last chunk: write it now, then promote the rebuild with row moves.
+        await store.appendSessionTails([{ sessionId: rid, seq: segment.seq, mtime, tail: segment.tail }]);
+        const promoted = await store.promoteSessionRebuild(cv.session_id, mtime);
+        if (!promoted?.promoted) {
+          log.warn({ session: cv.session_id, storedCount: promoted?.storedCount, rebuiltCount: promoted?.rebuiltCount }, 'rebuild: kept the fuller stored conversation');
+          return;
+        }
+        // The search chunks of the new conversation, read one row at a time.
+        const turns: Array<{ role: SyncTurn['role']; text: string }> = [];
+        let subagents: EnvSubagent[] = [];
+        for await (const body of store.sessionBodies(cv.session_id)) {
+          if (body.length > INGEST_PARSE_MAX_BYTES) continue;
+          let part: { messages?: EnvelopeMessage[]; subagents?: unknown[] };
+          try { part = JSON.parse(body); } catch { continue; }
+          for (const m of part.messages ?? []) if (m.content?.trim()) turns.push({ role: chunkRole(m) as SyncTurn['role'], text: m.content });
+          if (Array.isArray(part.subagents) && part.subagents.length > 0) subagents = part.subagents as EnvSubagent[];
+        }
+        const firstPrompt = (turns.find((t) => t.role === 'user')?.text || '').slice(0, 200);
+        chunkBatch.push(
+          ...chunksFromTurns(cv.session_id, turns, projectPath, mtime, cv.project_id || undefined, firstPrompt),
+          ...subagentChunks(cv.session_id, subagents, projectPath, mtime),
+        );
+        touchBatch.push({ sessionId: cv.session_id, mtime });
+        log.info({ session: cv.session_id, storedCount: promoted.storedCount, rebuiltCount: promoted.rebuiltCount }, 'rebuild: replaced the stored conversation');
+        return;
+      }
       // A session that has a tail state appends as a segment: the stored envelope
       // is not read, and the work is proportional to the tail (issue #27).
       const state = tailStates.get(cv.session_id);
-      if (state && cv.final === undefined) {
+      if (state) {
         // The same continuity guard as below: the tail must start where the stored
         // envelope ends.
         if (state.o !== (cv.base_offset ?? -1)) {
@@ -253,47 +309,6 @@ async function ingestConversation(cv: SyncConversation, ctx: ConvContext): Promi
         touchBatch.push({ sessionId: cv.session_id, mtime });
         tally.appendConv++;
         return;
-      }
-      // A rebuild that this tail continues takes it, and the stored messages
-      // stay for readers until the rebuild is complete.
-      const row = priorContent.get(cv.session_id);
-      if (row?.content) {
-        try {
-          const env = JSON.parse(row.content) as StoredEnvelope;
-          const st = env.rebuild;
-          if (st && typeof st.o === 'number' && st.o === (cv.base_offset ?? -1) && Array.isArray(st.messages)) {
-            const tailMsgs = cv.envelope.messages as EnvelopeMessage[];
-            const rebuilt = {
-              v: PARSER_VERSION,
-              messages: [...st.messages, ...numberTail(st.messages, tailMsgs, cv.base_line)],
-              subagents: st.subagents ?? [],
-              o: cv.from_offset ?? st.o,
-            };
-            tally.appendConv++;
-            const { rebuild: _done, ...stored } = env;
-            if (!cv.final) {
-              cachedContentBatch.push({ id: cv.session_id, sourceType: 'session', mtime: row.mtime, content: JSON.stringify({ ...stored, rebuild: rebuilt }) });
-              return;
-            }
-            const storedCount = Array.isArray(stored.messages) ? stored.messages.length : 0;
-            if (rebuilt.messages.length < storedCount) {
-              // The file holds fewer messages than the stored copy: an
-              // in-place truncation. The stored copy stays.
-              cachedContentBatch.push({ id: cv.session_id, sourceType: 'session', mtime: row.mtime, content: JSON.stringify(stored) });
-              log.warn({ session: cv.session_id, storedCount, rebuiltCount: rebuilt.messages.length }, 'rebuild: kept the fuller stored conversation');
-              return;
-            }
-            cachedContentBatch.push({ id: cv.session_id, sourceType: 'session', mtime, content: JSON.stringify(rebuilt) });
-            const textSource = rebuilt.messages.filter((m) => m.content?.trim()).map((m) => ({ role: chunkRole(m), text: m.content! }));
-            const firstPrompt = (textSource.find((t) => t.role === 'user')?.text || '').slice(0, 200);
-            const cks = chunksFromTurns(cv.session_id, textSource.map((t) => ({ role: t.role as SyncTurn['role'], text: t.text })), projectPath, mtime, cv.project_id || undefined, firstPrompt);
-            const subChunks = subagentChunks(cv.session_id, rebuilt.subagents as EnvSubagent[], projectPath, mtime);
-            chunkBatch.push(...cks, ...subChunks);
-            touchBatch.push({ sessionId: cv.session_id, mtime });
-            log.info({ session: cv.session_id, storedCount, rebuiltCount: rebuilt.messages.length }, 'rebuild: replaced the stored conversation');
-            return;
-          }
-        } catch { /* corrupt stored row — the live path below decides */ }
       }
       // Read the existing envelope from content_cache (stale read —
       // the stored mtime may be older than the incoming append's mtime;
@@ -453,10 +468,8 @@ async function ingestConversation(cv: SyncConversation, ctx: ConvContext): Promi
     // normal ingest, never blocking a legitimate sync.
     if (envelope) {
       try {
-        const stored = priorContent.get(cv.session_id) ?? null;
-        if (stored?.content) {
-          const prevEnv = JSON.parse(stored.content) as { messages?: unknown[] };
-          const storedCount = Array.isArray(prevEnv.messages) ? prevEnv.messages.length : 0;
+        const storedCount = storedCounts.get(cv.session_id);
+        if (storedCount !== undefined) {
           const incomingCount = envelope.messages.length;
           const bytesShrank = rawArchiveResult === 'shrink-protected';
           const suspectedShrink = incomingCount < storedCount &&
@@ -467,8 +480,13 @@ async function ingestConversation(cv: SyncConversation, ctx: ConvContext): Promi
           // staged whenever it holds fewer messages.
           if (cv.chunk_head === true && incomingCount < storedCount) {
             const headOffset = typeof cv.from_offset === 'number' ? cv.from_offset : 0;
-            const { rebuild: _prior, ...kept } = prevEnv as StoredEnvelope;
-            cachedContentBatch.push({ id: cv.session_id, sourceType: 'session', mtime: stored.mtime, content: JSON.stringify({ ...kept, rebuild: { ...envelope, o: headOffset } }) });
+            const lastLine = envelope.messages.length > 0 ? (envelope.messages[envelope.messages.length - 1].line ?? 0) : 0;
+            const rid = rebuildTailId(cv.session_id);
+            await store.dropSessionRebuild([cv.session_id]);
+            sessionTailBatch.push(
+              { sessionId: rid, seq: 0, mtime, tail: rebuildHeadBody(envelope, headOffset, lastLine) },
+              { sessionId: rid, seq: 1, mtime, tail: markerTail(PARSER_VERSION, headOffset, lastLine) },
+            );
             rebuildStagedIds.push(cv.session_id);
             log.info({ session: cv.session_id, storedCount, incomingCount }, 'rebuild: staged a chunked head');
             return;
@@ -482,8 +500,10 @@ async function ingestConversation(cv: SyncConversation, ctx: ConvContext): Promi
             // Tell the client where the stored copy is synced through. A
             // chunked session's head is always smaller than the stored
             // conversation, and without this offset its appends never match.
-            const storedO = (prevEnv as { o?: unknown }).o;
-            shrinkGuardedIds.push({ session_id: cv.session_id, o: typeof storedO === 'number' ? storedO : null });
+            const storedState = tailStates.get(cv.session_id)
+              ?? (await store.getSessionTailStates([cv.session_id])).get(cv.session_id)
+              ?? (await store.seedSessionTailStates([cv.session_id], PARSER_VERSION)).get(cv.session_id);
+            shrinkGuardedIds.push({ session_id: cv.session_id, o: storedState?.o ?? null });
             return; // preserve stored envelope/chunks/title — write nothing
           }
         }
@@ -978,7 +998,8 @@ router.post('/', async (req, res) => {
           // A session that appends as a segment needs only where its tail ends. Its
           // stored envelope is not read, so the batch holds the envelopes of the
           // full conversations alone (issue #27).
-          const appendIds = conversations.filter((c) => c.append && c.final === undefined).map((c) => c.session_id).filter(Boolean);
+          const appendIds = conversations.filter((c) => c.append).map((c) => c.session_id).filter(Boolean);
+          const fullIds = conversations.filter((c) => !c.append).map((c) => c.session_id).filter(Boolean);
           ingestStage('before states', agent.tenant);
           const tailStates = await store.getSessionTailStates(appendIds);
           ingestStage('after states', agent.tenant);
@@ -990,7 +1011,18 @@ router.post('/', async (req, res) => {
             for (const [id, s] of await store.seedSessionTailStates(unseeded, PARSER_VERSION)) tailStates.set(id, s);
           }
           ingestStage('after seed', agent.tenant);
-          const priorContent = await store.getCachedContentStaleMany('session', convIds.filter((id) => !tailStates.has(id)));
+          // A staged rebuild of an appended session (issue #53), and the stored
+          // message count of each full sync, both read with no parse.
+          const rebuildStates = new Map<string, TailState>();
+          for (const [rid, st] of await store.getSessionTailStates(appendIds.map(rebuildTailId))) rebuildStates.set(rid.slice(0, -REBUILD_SUFFIX.length), st);
+          const storedCounts = await store.sessionMessageCounts(fullIds);
+          // The stored envelope is read only for an append that has no tail state and
+          // continues no rebuild, and only when its row is at most INGEST_PARSE_MAX_BYTES.
+          // A larger one gets full_resync_needed in ingestConversation.
+          const wanted = appendIds.filter((id) => !tailStates.has(id) && !rebuildStates.has(id));
+          const sizes = await store.sessionContentBytesMany(wanted);
+          const priorContent = await store.getCachedContentStaleMany('session',
+            wanted.filter((id) => (sizes.get(id) ?? 0) <= INGEST_PARSE_MAX_BYTES));
           ingestStage('after prior content', agent.tenant);
           const priorChunkIdx = await store.maxSyncChunkIndexMany(convIds);
           const priorArchive = await store.rawSessionMetaMany(convIds);
@@ -1000,7 +1032,7 @@ router.post('/', async (req, res) => {
           for (const cv of conversations) {
             await ingestConversation(cv, {
               store, agent: { tenant: agent.tenant, deviceId: agent.deviceId },
-              deadSet, priorContent, priorChunkIdx, priorArchive, tailStates, sessionTailBatch,
+              deadSet, priorContent, priorChunkIdx, priorArchive, tailStates, rebuildStates, storedCounts, sessionTailBatch,
               itemBatch, chunkBatch, appendChunkBatch, cachedContentBatch,
               sessionMetaBatch, touchBatch, fullResyncNeeded, shrinkGuardedIds, rebuildStagedIds, tally,
             });

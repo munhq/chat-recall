@@ -370,6 +370,24 @@ export interface StorageDriver {
    * leave the marker. One session at a time. Null when there was nothing to merge.
    */
   compactSessionTails(sessionId: string, version?: number): Promise<{ segments: number; messages: number } | null>;
+  /** The stored size in bytes of each session's base row, without reading its body. */
+  sessionContentBytesMany(ids: string[]): Promise<Map<string, number>>;
+  /**
+   * The message count of each session: its base row and its segments. It reads
+   * the stored counts, and a body only when a row has no count; a body above
+   * INGEST_PARSE_MAX_BYTES is counted by a scan of its text, with no parse.
+   */
+  sessionMessageCounts(ids: string[]): Promise<Map<string, number>>;
+  /** Drop the staged rebuild of these sessions (the rows of `<session>~r`). */
+  dropSessionRebuild(sessionIds: string[]): Promise<void>;
+  /**
+   * Replace a session with its staged rebuild when the rebuild holds at least as
+   * many messages: the head becomes the base and the rebuild segments become the
+   * segments of the session, by row moves. Otherwise the rebuild is dropped.
+   */
+  promoteSessionRebuild(sessionId: string, mtime: number): Promise<{ promoted: boolean; storedCount: number; rebuiltCount: number } | null>;
+  /** The bodies of a session's base and segments, one at a time, in order. */
+  sessionBodies(sessionId: string): AsyncIterable<string>;
   /** Write tail segments, outside an ingest batch. */
   appendSessionTails(rows: Array<{ sessionId: string; seq: number; mtime: number; tail: import('./session-tails.js').TailBody }>): Promise<void>;
   /** Which of these ids already have a metadata row — one query for a batch. */

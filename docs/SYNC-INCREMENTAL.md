@@ -247,6 +247,19 @@ The server now keeps a tail as a segment:
   does not build the merged envelope.
 - **Replace and purge.** A full sync, a rebuild and a purge delete the segments of
   the session and their objects.
+- **Rebuild (issue #53).** A chunked head that holds fewer messages than the stored
+  copy is staged as the segment rows of the id `<session id>~r`: seq 0 is the head,
+  seq 1 a marker. An append that starts at the offset of the rebuild adds a segment
+  there and reads no envelope. The final append promotes the rebuild when it holds
+  at least as many messages as the stored copy (`msg_count`, or a scan of the text
+  when a row has no count): the head row becomes the base and the rebuild segments
+  become the segments of the session, by row moves in one transaction. A row
+  written before this, with the rebuild in a `rebuild` field, loses the field at
+  its next append, and the collector stages the rebuild again.
+- **Parse limit.** The ingest does not parse a stored session row above
+  `INGEST_PARSE_MAX_BYTES` (16 MiB, the request body limit). An append to such a
+  row that has no tail state gets `full_resync_needed`. The shrink guard of a full
+  sync reads the stored count without a parse.
 - **Compaction.** The worker tier merges the base and the segments of a session
   into a new base when it has more than 16 segments or 2 MB of them and no append
   came in the last five minutes. It works on one session at a time, under the lock

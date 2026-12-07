@@ -182,3 +182,26 @@ describe('pageEnvelope', () => {
     expect(p).toMatchObject({ v: 6, mtime: 1234, subagents: [{ id: 'a' }] });
   });
 });
+
+describe('scanEnvelopeText and splitInRowRebuild (issue #53)', () => {
+  test('the scan counts the messages and finds the top-level keys, with braces and quotes in strings', async () => {
+    const { scanEnvelopeText } = await import('./session-tails.js');
+    const text = JSON.stringify({ v: 6, messages: [{ line: 1, content: 'a } ] { "rebuild": 1' }, { line: 2, content: 'b', tool: { x: [1, 2] } }], subagents: [{ messages: [{}, {}] }], o: 9 });
+    const scan = scanEnvelopeText(text)!;
+    expect(scan.messages).toBe(2);
+    expect([...scan.keys.keys()]).toEqual(['v', 'messages', 'subagents', 'o']);
+    expect(scanEnvelopeText('[1,2]')).toBeNull();
+    expect(scanEnvelopeText('{"v":6,"messages":[')).toBeNull();
+  });
+
+  test('a row with a rebuild field splits into the stored envelope and the rebuild, which both parse', async () => {
+    const { splitInRowRebuild, peekEnvelopeTail } = await import('./session-tails.js');
+    const stored = { v: 6, messages: [{ line: 1, content: '"rebuild":{"v":6}' }, { line: 2, content: 'two' }], subagents: [], o: 300 };
+    const rebuild = { v: 6, messages: [{ line: 1, content: 'one' }], subagents: [], o: 100 };
+    const split = splitInRowRebuild(JSON.stringify({ ...stored, rebuild }))!;
+    expect(JSON.parse(split.stored)).toEqual(stored);
+    expect(JSON.parse(split.rebuild)).toEqual(rebuild);
+    expect(peekEnvelopeTail(split.stored)).toEqual({ o: 300, lastLine: 2 });
+    expect(splitInRowRebuild(JSON.stringify(stored))).toBeNull();
+  });
+});

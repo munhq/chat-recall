@@ -31,7 +31,7 @@ import { applyChunkPrivacy } from '../secret-redactor.js';
 import { SERVER_DETECTOR } from '../secret-detectors.js';
 import { currentAuthor, runUnrestricted } from './tenant-context.js';
 import { getObjectStore, rawObjectKey, contentObjectKey, contentDigest, gzipText, readCachedBody } from './object-store.js';
-import { TAIL_SOURCE_TYPE, TAIL_INLINE_MAX_BYTES, TAIL_COMPACT_MAX_SEGMENTS, TAIL_COMPACT_MAX_BYTES, TAIL_COMPACT_IDLE_MS, TAIL_SEGMENT_TARGET_BYTES, tailRowId, parseTailRowId, tailStateOf, mergeEnvelopeWithTails, pageEnvelope, peekEnvelopeTail, markerTail, planPageRead, splitIntoPages, TAIL_REPAGE_MIN_BASE_BYTES, type EnvelopePage, type TailBody, type TailState } from './session-tails.js';
+import { TAIL_SOURCE_TYPE, TAIL_INLINE_MAX_BYTES, TAIL_COMPACT_MAX_SEGMENTS, TAIL_COMPACT_MAX_BYTES, TAIL_COMPACT_IDLE_MS, TAIL_SEGMENT_TARGET_BYTES, tailRowId, parseTailRowId, tailStateOf, mergeEnvelopeWithTails, pageEnvelope, peekEnvelopeTail, markerTail, planPageRead, rebuildTailId, splitInRowRebuild, scanEnvelopeText, INGEST_PARSE_MAX_BYTES, splitIntoPages, TAIL_REPAGE_MIN_BASE_BYTES, type EnvelopePage, type TailBody, type TailState } from './session-tails.js';
 import { embedPolicy, trivialSessionPredicateSql } from './embed-policy.js';
 
 type Args<M extends keyof MemoryStore> = MemoryStore[M] extends (...a: infer A) => any ? A : never;
@@ -997,7 +997,8 @@ export class PgStore implements StorageDriver {
       const row = await this.one(
         `SELECT content_json, object_key, mtime FROM content_cache WHERE tenant=$1 AND id=$2 AND source_type='session'`, [this.t, id]);
       if (!row) continue;
-      const base = await readCachedBody(row);
+      let base = await readCachedBody(row);
+      if (base && !peekEnvelopeTail(base)) base = await this.splitLegacyRebuild(id, Number(row.mtime), base);
       const peek = base ? peekEnvelopeTail(base) : null;
       if (!peek) continue;
       await this.appendSessionTails([{ sessionId: id, seq: 0, mtime: Number(row.mtime), tail: markerTail(version, peek.o, peek.lastLine) }]);
@@ -1013,6 +1014,134 @@ export class PgStore implements StorageDriver {
   async appendSessionTails(rows: Array<{ sessionId: string; seq: number; mtime: number; tail: TailBody }>): Promise<void> {
     if (rows.length === 0) return;
     await runUnrestricted(() => this.tx((client) => this.writeSessionTails(client, rows)));
+  }
+
+  /**
+   * A stored row that still holds a staged rebuild in a `rebuild` field (written
+   * before issue #53) loses the field, cut off with string operations. The base
+   * keeps the stored envelope. The appends of that rebuild then get
+   * full_resync_needed, and the collector stages it again as rows of
+   * `<session>~r`, whose head is at most one request. Returns the new base text,
+   * or the old one when the row has no field.
+   */
+  private async splitLegacyRebuild(sessionId: string, mtime: number, base: string): Promise<string> {
+    const split = splitInRowRebuild(base);
+    const scan = split ? scanEnvelopeText(split.stored) : null;
+    if (!split || !scan) return base;
+    await runUnrestricted(() => this.tx(async (client: any) => withViewerOn(client, async () => {
+      await this.lockSessionTails(client, [sessionId]);
+      await this.writeCachedContent(client, [{ id: sessionId, sourceType: 'session', mtime, content: split.stored, messageCount: scan.messages }]);
+    })));
+    console.warn(`[store] session ${sessionId}: dropped its in-row rebuild (${split.rebuild.length} bytes); the collector stages it again`);
+    return split.stored;
+  }
+
+  async sessionContentBytesMany(ids: string[]): Promise<Map<string, number>> {
+    const out = new Map<string, number>();
+    const list = [...new Set(ids.filter(Boolean))];
+    if (list.length === 0) return out;
+    const rows = await this.q(
+      `SELECT id, CASE WHEN object_key <> '' THEN content_bytes ELSE octet_length(content_json) END AS bytes
+         FROM content_cache WHERE tenant=$1 AND source_type='session' AND id = ANY($2)`,
+      [this.t, list]);
+    for (const r of rows) out.set(r.id as string, Number(r.bytes));
+    return out;
+  }
+
+  async sessionMessageCounts(ids: string[]): Promise<Map<string, number>> {
+    const out = new Map<string, number>();
+    const list = [...new Set(ids.filter(Boolean))];
+    if (list.length === 0) return out;
+    const bases = await this.q(
+      `SELECT id, msg_count, content_json, object_key,
+              CASE WHEN object_key <> '' THEN content_bytes ELSE octet_length(content_json) END AS bytes
+         FROM content_cache WHERE tenant=$1 AND source_type='session' AND id = ANY($2)`,
+      [this.t, list]);
+    const tails = await runUnrestricted(() => this.q(
+      `SELECT left(id, -11) AS sid, id, msg_count, content_json, object_key FROM content_cache
+        WHERE tenant=$1 AND source_type=$2 AND left(id, -11) = ANY($3)`,
+      [this.t, TAIL_SOURCE_TYPE, list]));
+    const countOf = async (row: any, bytes: number): Promise<number> => {
+      if (Number(row.msg_count) >= 0) return Number(row.msg_count);
+      const body = await readCachedBody(row);
+      if (!body) return 0;
+      if (bytes <= INGEST_PARSE_MAX_BYTES) {
+        try { const env = JSON.parse(body) as { messages?: unknown[] }; return Array.isArray(env.messages) ? env.messages.length : 0; } catch { return 0; }
+      }
+      return scanEnvelopeText(body)?.messages ?? 0;
+    };
+    for (const b of bases) {
+      let n = await countOf(b, Number(b.bytes));
+      for (const t of tails) if (t.sid === b.id) n += await countOf(t, 0);
+      out.set(b.id as string, n);
+    }
+    return out;
+  }
+
+  async dropSessionRebuild(sessionIds: string[]): Promise<void> {
+    const rids = [...new Set(sessionIds.filter(Boolean))].map(rebuildTailId);
+    if (rids.length === 0) return;
+    await runUnrestricted(() => this.tx(async (client: any) => {
+      await this.lockSessionTails(client, rids);
+      const dead = await this.deleteSessionTails(client, rids);
+      if (dead.length > 0) await this.deleteObjectsAfterCommit(dead);
+    }));
+  }
+
+  async promoteSessionRebuild(sessionId: string, mtime: number): Promise<{ promoted: boolean; storedCount: number; rebuiltCount: number } | null> {
+    const rid = rebuildTailId(sessionId);
+    const rows = await runUnrestricted(() => this.q(
+      `SELECT id, msg_count FROM content_cache WHERE tenant=$1 AND source_type=$2 AND left(id, -11) = $3 ORDER BY id`,
+      [this.t, TAIL_SOURCE_TYPE, rid]));
+    if (rows.length === 0 || rows[0].id !== tailRowId(rid, 0)) return null;
+    const rebuiltCount = rows.reduce((n: number, r: any) => n + Math.max(0, Number(r.msg_count)), 0);
+    const storedCount = (await this.sessionMessageCounts([sessionId])).get(sessionId) ?? 0;
+    if (rebuiltCount < storedCount) {
+      await this.dropSessionRebuild([sessionId]);
+      return { promoted: false, storedCount, rebuiltCount };
+    }
+    await runUnrestricted(() => this.tx(async (client: any) => withViewerOn(client, async () => {
+      await this.lockSessionTails(client, [sessionId, rid]);
+      const prev = await client.query(
+        `SELECT object_key FROM content_cache WHERE tenant=$1 AND id=$2 AND source_type='session'`, [this.t, sessionId]);
+      // The head row becomes the base: its body (or the key of its object) moves, with no read.
+      await client.query(
+        `UPDATE content_cache b
+            SET content_json=h.content_json, object_key=h.object_key, content_hash=h.content_hash,
+                content_bytes=h.content_bytes, msg_count=h.msg_count, mtime=GREATEST(b.mtime, $4)
+           FROM content_cache h
+          WHERE b.tenant=$1 AND b.id=$2 AND b.source_type='session'
+            AND h.tenant=$1 AND h.id=$3 AND h.source_type=$5`,
+        [this.t, sessionId, tailRowId(rid, 0), intMs(mtime), TAIL_SOURCE_TYPE]);
+      const dead = await this.deleteSessionTails(client, [sessionId]);
+      // The marker (seq 1) and the segments become the session's seq 0, 1, …
+      await client.query(
+        `UPDATE content_cache SET id = $3 || '#' || lpad((right(id, 10)::bigint - 1)::text, 10, '0')
+          WHERE tenant=$1 AND source_type=$2 AND left(id, -11) = $4 AND id <> $5`,
+        [this.t, TAIL_SOURCE_TYPE, sessionId, rid, tailRowId(rid, 0)]);
+      await client.query(`DELETE FROM content_cache WHERE tenant=$1 AND id=$2 AND source_type=$3`, [this.t, tailRowId(rid, 0), TAIL_SOURCE_TYPE]);
+      const old = prev.rows[0]?.object_key as string | undefined;
+      if (old) dead.push(old);
+      if (dead.length > 0) await this.deleteObjectsAfterCommit(dead);
+    })));
+    return { promoted: true, storedCount, rebuiltCount };
+  }
+
+  async *sessionBodies(sessionId: string): AsyncIterable<string> {
+    const base = await this.one(
+      `SELECT content_json, object_key FROM content_cache WHERE tenant=$1 AND id=$2 AND source_type='session'`, [this.t, sessionId]);
+    if (!base) return;
+    const body = await readCachedBody(base);
+    if (body) yield body;
+    const ids = await runUnrestricted(() => this.q(
+      `SELECT id FROM content_cache WHERE tenant=$1 AND source_type=$2 AND left(id, -11) = $3 ORDER BY id`,
+      [this.t, TAIL_SOURCE_TYPE, sessionId]));
+    for (const r of ids) {
+      const row = await runUnrestricted(() => this.one(
+        `SELECT content_json, object_key FROM content_cache WHERE tenant=$1 AND id=$2 AND source_type=$3`, [this.t, r.id, TAIL_SOURCE_TYPE]));
+      const t = row ? await readCachedBody(row) : null;
+      if (t) yield t;
+    }
   }
 
   /** Serialises the writers of one session's segments: an append and a compaction never overlap. */
@@ -1078,7 +1207,7 @@ export class PgStore implements StorageDriver {
     const rows = await runUnrestricted(() => this.q(
       `SELECT left(id, -11) AS sid, sum(${size}) FILTER (WHERE ${size} < $7) AS bytes
          FROM content_cache
-        WHERE tenant=$1 AND source_type=$2
+        WHERE tenant=$1 AND source_type=$2 AND left(id, -11) NOT LIKE '%~r'
         GROUP BY left(id, -11)
        HAVING (count(*) FILTER (WHERE ${size} < $7) > $3 OR sum(${size}) FILTER (WHERE ${size} < $7) > $4)
           AND max(mtime) < $5
@@ -2345,7 +2474,7 @@ export class PgStore implements StorageDriver {
           `DELETE FROM content_cache WHERE tenant=$1 AND id = ANY($2) AND source_type='session' RETURNING object_key`,
           [this.t, ids]);
         objectKeys = objectKeys.concat(purged.rows.map((r: any) => r.object_key).filter(Boolean));
-        objectKeys = objectKeys.concat(await this.deleteSessionTails(client, ids));
+        objectKeys = objectKeys.concat(await this.deleteSessionTails(client, [...ids, ...ids.map(rebuildTailId)]));
       }
       if (present.has('memory_metadata')) {
         await client.query(

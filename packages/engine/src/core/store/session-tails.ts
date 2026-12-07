@@ -213,3 +213,111 @@ export function splitIntoPages<T>(messages: readonly T[], targetBytes: number = 
   if (page.length > 0) pages.push(page);
   return pages;
 }
+
+/**
+ * The staged rebuild of a chunked session (issue #53).
+ *
+ * A chunked head that holds fewer messages than the stored copy is staged, the
+ * appends extend it, and the final append promotes it. The staged copy is kept
+ * as the segment rows of the id `<session>~r`: seq 0 is the head envelope, seq 1
+ * a marker with the offset and the last line, and each append is a segment. An
+ * append then writes one segment and reads no stored envelope. The stored copy
+ * and its segments stay for readers until the promotion.
+ *
+ * The rebuild used to live in a `rebuild` field of the session's own row. Each
+ * append parsed and rewrote that row: on 2026-12-07 a row of 53,554,544 bytes
+ * (the session two times) ended every API pod at 512 MiB.
+ */
+export const REBUILD_SUFFIX = '~r';
+
+export function rebuildTailId(sessionId: string): string {
+  return `${sessionId}${REBUILD_SUFFIX}`;
+}
+
+/** The body of the head row of a staged rebuild. The key order puts `o` last, so
+ *  the text ends the way `peekEnvelopeTail` reads after the promotion. */
+export function rebuildHeadBody(env: { v: number; messages: unknown[]; subagents?: unknown[] }, o: number, lastLine: number): TailBody {
+  return { v: env.v, base: o, lastLine, messages: env.messages, subagents: env.subagents ?? [], o } as TailBody;
+}
+
+/**
+ * The size above which the ingest does not parse a stored session row: the
+ * request body limit (`DEFAULT_INGEST_MAX_BODY_BYTES`, 16 MiB). A row above it
+ * was built from appends, and its parse costs several times its size.
+ */
+export const INGEST_PARSE_MAX_BYTES = 16 * 1024 * 1024;
+
+/**
+ * The keys of the top-level object of a JSON text, with the offsets of each one,
+ * and the number of objects in its `messages` array. It reads the text once and
+ * builds no object, so its memory does not grow with the text. Returns null when
+ * the text is not one JSON object.
+ */
+export function scanEnvelopeText(text: string): {
+  keys: Map<string, { comma: number; value: number }>;
+  messages: number;
+} | null {
+  const keys = new Map<string, { comma: number; value: number }>();
+  let depth = 0;
+  let inString = false;
+  let keyStart = -1;
+  let pendingKey: string | null = null;
+  let lastComma = -1;
+  let inMessages = false;
+  let messages = 0;
+  for (let i = 0; i < text.length; i++) {
+    const c = text.charCodeAt(i);
+    if (inString) {
+      if (c === 92) { i++; continue; }           // backslash: skip the escaped char
+      if (c === 34) {
+        inString = false;
+        if (keyStart >= 0) { pendingKey = text.slice(keyStart, i); keyStart = -1; }
+      }
+      continue;
+    }
+    if (c === 34) {
+      inString = true;
+      // A string at depth 1 that follows `{` or `,` is a key of the top object.
+      if (depth === 1 && pendingKey === null) keyStart = i + 1;
+      continue;
+    }
+    if (c === 58) {                                 // ':'
+      if (depth === 1 && pendingKey !== null) {
+        keys.set(pendingKey, { comma: lastComma, value: i + 1 });
+        inMessages = pendingKey === 'messages';
+      }
+      continue;
+    }
+    if (c === 44) {                                 // ','
+      if (depth === 1) { lastComma = i; pendingKey = null; inMessages = false; }
+      continue;
+    }
+    if (c === 123 || c === 91) {                    // '{' or '['
+      if (depth === 2 && inMessages) messages++;
+      depth++;
+      if (depth === 1 && c !== 123) return null;
+      continue;
+    }
+    if (c === 125 || c === 93) {                    // '}' or ']'
+      depth--;
+      if (depth < 0) return null;
+      if (depth === 0 && i !== text.trimEnd().length - 1) return null;
+      continue;
+    }
+  }
+  return depth === 0 && keys.size > 0 ? { keys, messages } : null;
+}
+
+/**
+ * A stored row that holds a staged rebuild in its `rebuild` field, cut in two
+ * with string operations: the stored envelope without the field, and the text of
+ * the rebuild. Returns null when the row has no such field. The field is always
+ * the last key, because it was written as `{ ...stored, rebuild }`.
+ */
+export function splitInRowRebuild(text: string): { stored: string; rebuild: string } | null {
+  const scan = scanEnvelopeText(text);
+  const at = scan?.keys.get('rebuild');
+  if (!scan || !at || at.comma < 0) return null;
+  const end = text.trimEnd().length - 1;           // the closing '}' of the top object
+  return { stored: `${text.slice(0, at.comma)}}`, rebuild: text.slice(at.value, end) };
+}

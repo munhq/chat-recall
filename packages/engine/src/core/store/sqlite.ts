@@ -11,7 +11,7 @@
 
 import { MemoryStore } from '../memory-store.js';
 import { isEmptyBatch, emptyCounts, type IngestBatch, type IngestCounts, type IngestMetaWriter, type IngestSideWriters } from './ingest-batch.js';
-import { TAIL_SOURCE_TYPE, tailRowId, tailStateOf, mergeEnvelopeWithTails, pageEnvelope, peekEnvelopeTail, markerTail, type EnvelopePage, type TailBody, type TailState } from './session-tails.js';
+import { TAIL_SOURCE_TYPE, tailRowId, tailStateOf, mergeEnvelopeWithTails, pageEnvelope, peekEnvelopeTail, markerTail, rebuildTailId, splitInRowRebuild, scanEnvelopeText, type EnvelopePage, type TailBody, type TailState } from './session-tails.js';
 
 import type { StorageDriver } from './driver.js';
 
@@ -124,6 +124,7 @@ export class SqliteStore implements StorageDriver {
     const out = new Map<string, TailState>();
     for (const id of new Set(sessionIds.filter(Boolean))) {
       const row = this.inner.getCachedContentStale(id, 'session');
+      if (row?.content && !peekEnvelopeTail(row.content)) row.content = this.splitLegacyRebuild(id, row.mtime, row.content);
       const peek = row?.content ? peekEnvelopeTail(row.content) : null;
       if (!row || !peek) continue;
       this.inner.setCachedContent(tailRowId(id, 0), TAIL_SOURCE_TYPE, row.mtime, JSON.stringify(markerTail(version, peek.o, peek.lastLine)));
@@ -158,6 +159,64 @@ export class SqliteStore implements StorageDriver {
     this.inner.setCachedContent(tailRowId(sessionId, 0), TAIL_SOURCE_TYPE, row.mtime,
       JSON.stringify(markerTail(version, typeof env.o === 'number' ? env.o : 0, last?.line ?? 0)));
     return { segments: tails.length, messages: env.messages.length };
+  }
+
+  /** See the Postgres driver: a `rebuild` field in the stored row is cut off. */
+  private splitLegacyRebuild(sessionId: string, mtime: number, base: string): string {
+    const split = splitInRowRebuild(base);
+    if (!split) return base;
+    this.inner.setCachedContent(sessionId, 'session', mtime, split.stored);
+    return split.stored;
+  }
+  async sessionContentBytesMany(ids: string[]): Promise<Map<string, number>> {
+    const out = new Map<string, number>();
+    for (const id of new Set(ids.filter(Boolean))) {
+      const row = this.inner.getCachedContentStale(id, 'session');
+      if (row) out.set(id, Buffer.byteLength(row.content ?? '', 'utf8'));
+    }
+    return out;
+  }
+  async sessionMessageCounts(ids: string[]): Promise<Map<string, number>> {
+    const out = new Map<string, number>();
+    const count = (body: string): number => {
+      try { const env = JSON.parse(body) as { messages?: unknown[] }; return Array.isArray(env.messages) ? env.messages.length : 0; }
+      catch { return scanEnvelopeText(body)?.messages ?? 0; }
+    };
+    for (const id of new Set(ids.filter(Boolean))) {
+      const row = this.inner.getCachedContentStale(id, 'session');
+      if (!row) continue;
+      out.set(id, (row.content ? count(row.content) : 0) + this.tailRows(id).reduce((n, t) => n + count(t.body), 0));
+    }
+    return out;
+  }
+  async dropSessionRebuild(sessionIds: string[]): Promise<void> {
+    for (const id of new Set(sessionIds.filter(Boolean))) this.dropTails(rebuildTailId(id));
+  }
+  async promoteSessionRebuild(sessionId: string, mtime: number): Promise<{ promoted: boolean; storedCount: number; rebuiltCount: number } | null> {
+    const rid = rebuildTailId(sessionId);
+    const rows = this.tailRows(rid);
+    if (rows.length === 0) return null;
+    const count = (body: string): number => {
+      try { const env = JSON.parse(body) as { messages?: unknown[] }; return Array.isArray(env.messages) ? env.messages.length : 0; } catch { return 0; }
+    };
+    const rebuiltCount = rows.reduce((n, t) => n + count(t.body), 0);
+    const storedCount = (await this.sessionMessageCounts([sessionId])).get(sessionId) ?? 0;
+    if (rebuiltCount < storedCount) {
+      this.dropTails(rid);
+      return { promoted: false, storedCount, rebuiltCount };
+    }
+    const prior = this.inner.getCachedContentStale(sessionId, 'session');
+    this.inner.setCachedContent(sessionId, 'session', Math.max(prior?.mtime ?? 0, mtime), rows[0].body);
+    this.dropTails(sessionId);
+    for (const t of rows.slice(1)) this.inner.setCachedContent(tailRowId(sessionId, t.seq - 1), TAIL_SOURCE_TYPE, mtime, t.body);
+    this.dropTails(rid);
+    return { promoted: true, storedCount, rebuiltCount };
+  }
+  async *sessionBodies(sessionId: string): AsyncIterable<string> {
+    const row = this.inner.getCachedContentStale(sessionId, 'session');
+    if (!row?.content) return;
+    yield row.content;
+    for (const t of this.tailRows(sessionId)) yield t.body;
   }
   async appendSessionTails(rows: Array<{ sessionId: string; seq: number; mtime: number; tail: TailBody }>) {
     for (const r of rows) this.inner.setCachedContent(tailRowId(r.sessionId, r.seq), TAIL_SOURCE_TYPE, r.mtime, JSON.stringify(r.tail));
