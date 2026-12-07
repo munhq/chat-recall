@@ -28,6 +28,7 @@
  *   DEVICES     desktop,mobile                 (default desktop,mobile)
  *   ONLY        comma list of screen slugs     (default all)
  *   CHROME      the browser binary             (default the Chromium of Playwright)
+ *   DESIGN_AUDIT_CONCURRENCY  renders at once  (default 4)
  *
  * The exit code is 1 when any screen breaks a rule or does not mount.
  */
@@ -44,7 +45,6 @@ const OUT = resolve(process.env.OUT ?? 'docs/media/design');
 const THEMES = (process.env.THEMES ?? 'dark,light').split(',').map((s) => s.trim()).filter(Boolean);
 const DEVICES = (process.env.DEVICES ?? 'desktop,mobile').split(',').map((s) => s.trim()).filter(Boolean);
 const ONLY = (process.env.ONLY ?? '').split(',').map((s) => s.trim()).filter(Boolean);
-const SETTLE_MS = Number(process.env.SETTLE_MS ?? 1200);
 const WAIT_MS = Number(process.env.WAIT_MS ?? 20000);
 const QUALITY = Number(process.env.QUALITY ?? 78);
 /** Renders at once. Each has its own browser context. */
@@ -114,7 +114,7 @@ const APP_SCREENS = [
   { slug: 'account', title: 'Account', url: '/?view=account', expect: 'Display name' },
   { slug: 'team', title: 'Team', url: '/?view=team', expect: 'Team' },
   // PlanPicker renders inside AccountPage's dormant branch when entitled=false.
-  { slug: 'planpicker', title: 'Plan picker', url: '/?view=account', wait: 1800, expect: 'Seats' },
+  { slug: 'planpicker', title: 'Plan picker', url: '/?view=account', expect: 'Seats' },
   // LicenceDelivery mounts purely on the URL shape; the session id is validated
   // client-side against /^cs_[A-Za-z0-9_]{10,200}$/.
   { slug: 'licence', title: 'Licence delivery', url: '/?view=account&checkout=success&session_id=cs_test_aaaaaaaaaaaaaaaa', expect: 'CR-DEMO-0000-0000' },
@@ -166,6 +166,21 @@ async function stub(ctx, { signedIn = true } = {}) {
   });
 }
 
+/**
+ * Wait until the page is still: its fonts are loaded, every animation that ends
+ * has ended, and two frames are painted. It replaces a fixed pause of 1.2 s after
+ * each load and each click (40 renders, 48 s of pause in each run). The marker
+ * of a screen (`expect`) is still checked after this.
+ */
+async function settle(page) {
+  await page.evaluate(async () => {
+    await document.fonts.ready;
+    const finite = document.getAnimations().filter((a) => a.effect?.getComputedTiming().iterations !== Infinity);
+    await Promise.all(finite.map((a) => a.finished.catch(() => {})));
+    await new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)));
+  });
+}
+
 /** One screen on one theme and one device. It returns the row it measured. */
 async function shoot(browser, base, screen, { theme, device, sheetDir }) {
   const spec = DEVICE_SPECS[device];
@@ -192,7 +207,7 @@ async function shoot(browser, base, screen, { theme, device, sheetDir }) {
       }
     }, theme);
     await page.goto(base + screen.url, { waitUntil: 'networkidle', timeout: WAIT_MS });
-    await page.waitForTimeout(screen.wait ?? SETTLE_MS);
+    await settle(page);
     // A screen with no url of its own opens from a click, so the click runs
     // first. The launcher button arrives with the session response, not with
     // the first paint, so wait for the target itself.
@@ -204,7 +219,8 @@ async function shoot(browser, base, screen, { theme, device, sheetDir }) {
         .catch(() => false);
       if (there) {
         await el.click().catch(() => {});
-        await page.waitForTimeout(SETTLE_MS);
+        await page.waitForLoadState('networkidle', { timeout: WAIT_MS }).catch(() => {});
+        await settle(page);
       } else {
         row.notRendered = `no click target ${screen.click}`;
       }
@@ -266,7 +282,6 @@ try {
     const warm = await browser.newContext();
     const wp = await warm.newPage();
     await wp.goto(base + '/', { waitUntil: 'networkidle', timeout: WAIT_MS }).catch(() => {});
-    await wp.waitForTimeout(500);
     await warm.close();
   }
 
