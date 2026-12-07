@@ -12,7 +12,7 @@
  * kind of defect that needs a test rather than a reviewer.
  */
 import { describe, test, expect } from 'vitest';
-import { classifyStaticPath, cacheControlFor, robotsTagFor } from './static-routing.js';
+import { classifyStaticPath, cacheControlFor, robotsTagFor, parseMovedPages } from './static-routing.js';
 
 describe('the app owns three paths and no others', () => {
   test.each(['/app', '/app/', '/device', '/device/', '/consent', '/consent/'])('%s gets the app shell', (p) => {
@@ -171,5 +171,43 @@ describe('robotsTagFor', () => {
 
   test('reads a Windows-style relative path', () => {
     expect(robotsTagFor('guides\\index.html')).toBeNull();
+  });
+});
+
+describe('moved-pages.json', () => {
+  test('a valid file gives each old path and its new path', () => {
+    expect(parseMovedPages('{"/sessions/": "/guides/messages/"}')).toEqual([['/sessions/', '/guides/messages/']]);
+  });
+
+  test('an empty object moves nothing', () => {
+    expect(parseMovedPages('{}')).toEqual([]);
+  });
+
+  test.each([
+    'https://evil.example/',
+    '//evil.example/',
+    '/\\evil.example',
+    '/a?b=1',
+    '/a#b',
+    'guides/x/',
+    '',
+  ])('the target %j is refused', (to) => {
+    expect(() => parseMovedPages(JSON.stringify({ '/old/': to }))).toThrow(/not a path on this site/);
+  });
+
+  test('a source that is not a path is refused', () => {
+    expect(() => parseMovedPages('{"//x": "/y/"}')).toThrow(/not a path on this site/);
+  });
+
+  test.each(['/', '/app', '/device/'])('%s cannot be moved', (from) => {
+    expect(() => parseMovedPages(JSON.stringify({ [from]: '/y/' }))).toThrow(/cannot be moved/);
+  });
+
+  test('a chain is refused', () => {
+    expect(() => parseMovedPages('{"/a/": "/b/", "/b/": "/c/"}')).toThrow(/both a target and a moved page/);
+  });
+
+  test.each(['[]', 'null', '"x"', '{"/a/": 1}'])('the shape %s is refused', (json) => {
+    expect(() => parseMovedPages(json)).toThrow(/moved-pages\.json/);
   });
 });

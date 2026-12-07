@@ -165,3 +165,38 @@ export function robotsTagFor(path: string): string | null {
   const rel = path.replace(/\\/g, '/').replace(/^\.?\//, '');
   return rel === 'index.html' ? 'noindex' : null;
 }
+
+/**
+ * The pages that the marketing build moved, as `{ "/old/": "/new/" }`.
+ *
+ * The site layer (chat-recall-site) writes `moved-pages.json` into the static
+ * directory when it retires a URL. The server answers each old path with a 301
+ * to the new one, so inbound links and the search index follow the page. The
+ * public repository holds the mechanism and no marketing URL.
+ *
+ * Each key and each value must be a path on this origin: it starts with one
+ * `/`, has no scheme, no `//`, no `\`, no query and no fragment. A value is
+ * never a key, so a chain or a loop cannot form. The function throws on any
+ * other input. A bad file stops the boot, so no entry can redirect to another
+ * host.
+ */
+const SAME_ORIGIN_PATH = /^\/(?!\/)[A-Za-z0-9\-._~/%]*$/;
+
+export function parseMovedPages(json: string): Array<[from: string, to: string]> {
+  const data: unknown = JSON.parse(json);
+  if (data === null || typeof data !== 'object' || Array.isArray(data)) {
+    throw new Error('moved-pages.json: expected an object of "/old/": "/new/"');
+  }
+  const entries = Object.entries(data as Record<string, unknown>);
+  for (const [from, to] of entries) {
+    if (!SAME_ORIGIN_PATH.test(from)) throw new Error(`moved-pages.json: "${from}" is not a path on this site`);
+    if (typeof to !== 'string' || !SAME_ORIGIN_PATH.test(to)) {
+      throw new Error(`moved-pages.json: the target of "${from}" is not a path on this site`);
+    }
+    if (from === '/' || APP_PATHS.has(from)) throw new Error(`moved-pages.json: "${from}" cannot be moved`);
+    if (Object.prototype.hasOwnProperty.call(data, to)) {
+      throw new Error(`moved-pages.json: "${to}" is both a target and a moved page`);
+    }
+  }
+  return entries as Array<[string, string]>;
+}

@@ -15,7 +15,7 @@ import helmet from 'helmet';
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { resolve, relative } from 'node:path';
-import { classifyStaticPath, cacheControlFor, robotsTagFor } from './util/static-routing.js';
+import { classifyStaticPath, cacheControlFor, robotsTagFor, parseMovedPages } from './util/static-routing.js';
 import searchRouter from './routes/search.js';
 import conversationsRouter from './routes/conversations.js';
 import statusRouter from './routes/status.js';
@@ -819,6 +819,19 @@ if (existsSync(STATIC_DIR)) {
   app.get('/landing.html', (_req, res) => {
     res.redirect(301, '/');
   });
+
+  /**
+   * The marketing pages that moved, from moved-pages.json of the site build.
+   * Each old path answers a 301 to its new path. A file that does not parse
+   * stops the boot (parseMovedPages throws). Registered BEFORE express.static,
+   * so a stale file at the old path cannot answer instead.
+   */
+  const MOVED_PAGES = resolve(STATIC_DIR, 'moved-pages.json');
+  if (existsSync(MOVED_PAGES)) {
+    for (const [from, to] of parseMovedPages(readFileSync(MOVED_PAGES, 'utf8'))) {
+      app.get(from, (_req, res) => { res.redirect(301, to); });
+    }
+  }
 
   app.get('/404.html', (_req, res) => {
     res.status(404);
