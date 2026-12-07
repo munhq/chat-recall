@@ -2,6 +2,13 @@
 
 All notable changes are tracked here, newest first. Versioning follows [SemVer](https://semver.org).
 
+## [0.7.87] — 2026-12-07
+### Fixed
+- **A sync walk stops when the server is down.** A failed append was logged and the walk went on to the next session, each one with its full retry schedule, while the process held the sync lock. On 2026-12-07 one walk held the lock for 27 minutes during an API outage, and the watch daemon skipped every tick. An append that still fails with a server error, a timeout or a failed connection after its retries now ends the walk, and the circuit breaker takes over.
+- **The watch daemon names a long holder of the sync lock.** When another process holds the lock for more than 2 minutes, the daemon logs its pid, its kind of work and for how long, at most once in 5 minutes. Before, the skip was silent.
+- **Server: a staged rebuild lives in rows of its own (issue #53).** An append to a chunked session that is being rebuilt writes one segment and reads no stored envelope, and the ingest parses no stored row above 16 MiB. A row of 53 MB ended every API pod at 512 MiB before.
+- **Server: static pages send a content ETag and no `Last-Modified`.** The image dates every file 1970-01-01, so a browser kept an old page after a deploy.
+
 ## [0.7.86] — 2026-12-03
 ### Added
 - **`init` says how many sessions hold a password or a key, before the sign-in.** It reads the newest transcripts with the redactor that the sync applies, for at most 2 seconds, and prints for example "8 of your 9 newest sessions hold 80 passwords or keys. They are removed before upload." The line names how many sessions it read. `cli_sources_found` carries the count of sessions with a secret.

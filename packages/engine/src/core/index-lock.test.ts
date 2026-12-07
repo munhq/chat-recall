@@ -106,3 +106,16 @@ describe('index-lock', () => {
     expect(existsSync(lockPath)).toBe(true);
   });
 });
+
+describe('readIndexLockHolder', () => {
+  test('names the live holder, and null when nobody holds the lock', async () => {
+    const { acquireIndexLock, readIndexLockHolder } = await import('./index-lock.js');
+    const file = `.holder-test-${process.pid}.lock`;
+    expect(readIndexLockHolder(file)).toBeNull();
+    const lock = acquireIndexLock({ kind: 'sync-incremental', file });
+    expect(lock).not.toBeNull();
+    expect(readIndexLockHolder(file)).toMatchObject({ pid: process.pid, kind: 'sync-incremental', alive: true });
+    lock!.release();
+    expect(readIndexLockHolder(file)).toBeNull();
+  });
+});

@@ -82,7 +82,7 @@ import { getSyncedRows, markSynced, getLedgerData, persistLedgerData,
   syncMode, markFullResync, forgetFullCoverage, loadItemVersions, saveItemVersions, loadInventoryHashes, saveInventoryHashes, flushLedger, pruneLedgerTargets, type SyncedRow } from './sync-ledger.js';
 import { extractorVersionForTool, extractorVersionForId, extractorVersionForItem, toolOfId, EXTRACTOR_VERSION } from '@chat-recall/engine/core/extractor-version.js';
 import { SYNC_FIELDS } from '@chat-recall/engine/core/sync-fields.js';
-import { acquireIndexLock } from '@chat-recall/engine/core/index-lock.js';
+import { acquireIndexLock, readIndexLockHolder } from '@chat-recall/engine/core/index-lock.js';
 import { fetchWithTimeout } from './http.js';
 import { gzipSync } from 'zlib';
 import { redactDeep } from './redact-deep.js';
@@ -183,6 +183,19 @@ export type FailureClass =
  * server recovers (issue #16: the collector sat in cooldown on 502s and on
  * rate limits while the pods were restarting).
  */
+/**
+ * Does a failed upload of one session end the walk?
+ *
+ * The upload has already retried with backoff. A server error, a timeout or a
+ * failed connection after that means the target is down, and every later session
+ * of the walk would wait through the same retries while this process holds the
+ * sync lock. On 2026-12-07 a walk did that for 27 minutes during an API outage,
+ * and the watch daemon skipped every tick with lock-held.
+ */
+export function endsWalk(cls: FailureClass): boolean {
+  return cls === 'server_error' || cls === 'timeout' || cls === 'refused' || cls === 'network' || cls === 'dns';
+}
+
 export function countsForBreaker(cls: FailureClass): boolean {
   return cls !== 'rate_limited' && cls !== 'payload_too_large';
 }
@@ -2111,6 +2124,8 @@ const refs = listAvailableBackends().flatMap((b) => {
         }
       } catch (err) {
         console.error(`[sync] append tail failed for ${ref.prefixedId} (will retry as full next tick): ${err instanceof Error ? err.message : err}`);
+        // The target is down: end the walk, so the breaker takes over and the lock is free.
+        if (endsWalk(classifyError(err instanceof Error ? err.message : String(err), err))) throw err;
         // Don't mark synced → next tick re-classifies. If the tail failed, a
         // FULL sync is the safe fallback (the gate sees an unchanged cursor).
         skipped++;
@@ -3321,7 +3336,11 @@ export async function buildConversationTail(
  *  'no-credentials'/'paused' are user-actionable. Historically all three were
  *  a bare `null` and every skip logged as "not logged in" — thousands of
  *  misleading lines in the watch log. */
-export interface SyncSkip { skipped: 'no-credentials' | 'paused' | 'lock-held' }
+export interface SyncSkip {
+  skipped: 'no-credentials' | 'paused' | 'lock-held';
+  /** For 'lock-held': the process that holds the sync lock. */
+  holder?: { pid: number; kind: string; startedAt: number; alive: boolean } | null;
+}
 
 export function isSyncSkip(r: SyncResult | SyncSkip): r is SyncSkip {
   return typeof (r as SyncSkip).skipped === 'string';
@@ -3351,7 +3370,7 @@ export async function syncIncremental(opts: { scope?: 'full' | 'changed' } = {})
   // mid-sync ⇒ skip this tick. Nothing is lost (the per-session ledger +
   // watermark make ticks idempotent; the next tick picks up the rest).
   const lock = acquireIndexLock({ kind: 'sync-incremental', staleAfterMs: 10 * 60_000 });
-  if (!lock) return { skipped: 'lock-held' };
+  if (!lock) return { skipped: 'lock-held', holder: readIndexLockHolder() };
   try {
     const startedAt = Date.now();
     // Per-session ledger replaces the global watermark for sessions: a FULL

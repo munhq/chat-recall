@@ -94,6 +94,20 @@ export function acquireIndexLock(opts: AcquireOpts): IndexLock | null {
   };
 }
 
+/**
+ * Who holds the lock now, read from the lock file: the pid, the kind of work, when
+ * it started, and whether that process is alive. Null when nobody holds it.
+ */
+export function readIndexLockHolder(file?: string): { pid: number; kind: string; startedAt: number; alive: boolean } | null {
+  try {
+    const payload = JSON.parse(readFileSync(lockFilePath(file), 'utf-8')) as { pid: number; kind: string; startedAt: number };
+    if (!Number.isInteger(payload.pid)) return null;
+    return { pid: payload.pid, kind: String(payload.kind ?? ''), startedAt: Number(payload.startedAt) || 0, alive: isProcessAlive(payload.pid) };
+  } catch {
+    return null;
+  }
+}
+
 function lockFilePath(file = '.compact.lock'): string {
   return join(getIndexDir(), file);
 }

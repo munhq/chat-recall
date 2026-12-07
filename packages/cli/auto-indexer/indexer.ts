@@ -126,6 +126,9 @@ const ticks = new TickQueue({
 });
 
 let syncInFlight = false;
+/** A sync lock held longer than this by another process is logged. */
+const LOCK_HELD_WARN_MS = 2 * 60_000;
+let lastLockWarnAt = 0;
 let pendingFileCount = 0;
 
 /**
@@ -160,7 +163,15 @@ async function shipToServer(trigger: string): Promise<void> {
       // 'lock-held' is routine writer election (an MCP session's sync tick
       // won the lock) — nothing to say. Only the user-actionable reasons
       // warrant a log line.
-      if (result.skipped === 'no-credentials') {
+      if (result.skipped === 'lock-held' && result.holder) {
+        // Routine while it is short. A holder that keeps the lock for minutes stops
+        // every sync of this daemon, so name it, at most once in 5 minutes.
+        const heldMs = Date.now() - result.holder.startedAt;
+        if (heldMs > LOCK_HELD_WARN_MS && Date.now() - lastLockWarnAt > 5 * 60_000) {
+          lastLockWarnAt = Date.now();
+          daemonLog.warn(`Sync skipped (${trigger}): pid ${result.holder.pid} (${result.holder.kind}${result.holder.alive ? '' : ', not running'}) has held the sync lock for ${Math.round(heldMs / 60_000)} min`);
+        }
+      } else if (result.skipped === 'no-credentials') {
         daemonLog.warn(`Sync skipped (${trigger}): not logged in — run \`chat-recall login\` to ship sessions to a server.`);
       } else if (result.skipped === 'paused') {
         daemonLog.warn(`Sync skipped (${trigger}): sync is paused in settings — re-run \`chat-recall login <server-url>\` to resume.`);

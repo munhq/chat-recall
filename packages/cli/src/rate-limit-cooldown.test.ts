@@ -68,3 +68,17 @@ describe('the breaker', () => {
     expect(walkFailure(DOWN)).toBe(true);
   });
 });
+
+describe('a failed append ends the walk when the target is down', () => {
+  test('a server error, a timeout or a failed connection ends the walk; a 429, a 413 and an auth error do not', async () => {
+    const { endsWalk, classifyError } = await import('./sync-client.js');
+    expect(endsWalk(classifyError('append sync failed: HTTP 502 <!DOCTYPE html>'))).toBe(true);
+    expect(endsWalk(classifyError('chunked head sync failed: HTTP 503 no available server'))).toBe(true);
+    expect(endsWalk(classifyError('upload timed out after 90000ms'))).toBe(true);
+    expect(endsWalk(classifyError('fetch failed'))).toBe(true);
+    expect(endsWalk(classifyError('connect ECONNREFUSED 127.0.0.1:8080'))).toBe(true);
+    expect(endsWalk(classifyError('sync failed after 4 attempts: HTTP 429'))).toBe(false);
+    expect(endsWalk(classifyError('HTTP 413 body_too_large'))).toBe(false);
+    expect(endsWalk(classifyError('server rejected this machine\'s device token (HTTP 401 — revoked?)'))).toBe(false);
+  });
+});
