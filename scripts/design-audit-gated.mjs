@@ -47,6 +47,8 @@ const ONLY = (process.env.ONLY ?? '').split(',').map((s) => s.trim()).filter(Boo
 const SETTLE_MS = Number(process.env.SETTLE_MS ?? 1200);
 const WAIT_MS = Number(process.env.WAIT_MS ?? 20000);
 const QUALITY = Number(process.env.QUALITY ?? 78);
+/** Renders at once. Each has its own browser context. */
+const CONCURRENCY = Math.max(1, Number(process.env.DESIGN_AUDIT_CONCURRENCY ?? 4));
 
 const json = (body) => ({ status: 200, contentType: 'application/json', body: JSON.stringify(body) });
 
@@ -281,24 +283,39 @@ try {
     }
   }
 
+  // Each render has its own browser context, so CONCURRENCY of them run at once.
+  // One after the other, the 40 renders took about 100 s of the 201 s of this
+  // check on 2026-12-07. The rows and the log keep the order of the loops.
+  const jobs = [];
   for (const theme of THEMES) {
     for (const device of DEVICES) {
       for (const [base, screens] of bases) {
-        for (const screen of screens) {
-          const row = await shoot(browser, base, screen, { theme, device, sheetDir });
-          rows.push(row);
-          const bad = failuresOf(row);
-          console.log(`${bad.length ? 'FAIL' : 'ok  '} ${theme}/${device}/${screen.slug}${bad.length ? `: ${bad.length} flag(s)` : ''}`);
-          for (const line of bad.slice(0, 6)) console.log(`       ${line}`);
-          if (bad.length > 6) console.log(`       ... ${bad.length - 6} more`);
-          // The page errors and the console are the only record of WHY a screen
-          // never mounted. Without them a failing run says "Something went
-          // wrong" and stops there.
-          for (const e of row.pageErrors ?? []) console.log(`       page error: ${e}`);
-          if (process.env.DEBUG_TEXT && bad.length) console.log(`       text: ${(row.text ?? '').slice(0, 600)}`);
-        }
+        for (const screen of screens) jobs.push({ base, screen, theme, device });
       }
     }
+  }
+  const results = new Array(jobs.length);
+  let next = 0;
+  await Promise.all(Array.from({ length: Math.min(CONCURRENCY, jobs.length) }, async () => {
+    while (next < jobs.length) {
+      const i = next++;
+      const { base, screen, theme, device } = jobs[i];
+      results[i] = await shoot(browser, base, screen, { theme, device, sheetDir });
+    }
+  }));
+  for (let i = 0; i < jobs.length; i++) {
+    const { screen, theme, device } = jobs[i];
+    const row = results[i];
+    rows.push(row);
+    const bad = failuresOf(row);
+    console.log(`${bad.length ? 'FAIL' : 'ok  '} ${theme}/${device}/${screen.slug}${bad.length ? `: ${bad.length} flag(s)` : ''}`);
+    for (const line of bad.slice(0, 6)) console.log(`       ${line}`);
+    if (bad.length > 6) console.log(`       ... ${bad.length - 6} more`);
+    // The page errors and the console are the only record of WHY a screen
+    // never mounted. Without them a failing run says "Something went
+    // wrong" and stops there.
+    for (const e of row.pageErrors ?? []) console.log(`       page error: ${e}`);
+    if (process.env.DEBUG_TEXT && bad.length) console.log(`       text: ${(row.text ?? '').slice(0, 600)}`);
   }
 
   const order = all.map((s) => s.slug);
