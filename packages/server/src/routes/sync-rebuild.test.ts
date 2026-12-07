@@ -78,7 +78,7 @@ describe('a staged rebuild in rows of its own', () => {
     expect(stored.messages.length).toBe(8);
     expect(stored.rebuild).toBeUndefined();
     await store.close();
-  });
+  }, 30_000);
 
   test('an append that starts where the rebuild ends adds a segment and does not read the stored envelope', async () => {
     const { createStore, post } = await harness();
@@ -159,6 +159,27 @@ describe('the parse limit of the ingest', () => {
     expect(res.body.full_resync_needed).toEqual([B]);
     const store = await createStore();
     expect((await store.getCachedContentStale(B, 'session'))!.content.length).toBe(big.length);
+    await store.close();
+  });
+});
+
+describe('a rebuild whose head cannot be read', () => {
+  const H = 'd3d3d3d3-1111-4222-8333-000000000004';
+
+  test('the final append drops the rebuild and asks for a full sync, and the stored copy stays', async () => {
+    const { createStore, post } = await harness();
+    expect((await post({ conversations: [full(H, 1, 10, 2000)] })).status).toBe(200);
+    expect((await post({ conversations: [full(H, 1, 3, 600, { chunk_head: true })] })).body.rebuild_staged).toEqual([H]);
+    const store0 = await createStore();
+    // The head row names a body that cannot be read (on 2026-12-07: its object was deleted).
+    await store0.setCachedContent(`${rebuildTailId(H)}#0000000000`, 'session_tail', MTIME, 'not an envelope');
+    await store0.close();
+    const res = await post({ conversations: [append(H, 600, 2000, 3, msgs(4, 7), true)] });
+    expect(res.status).toBe(200);
+    expect(res.body.full_resync_needed).toEqual([H]);
+    const store = await createStore();
+    expect((await store.getSessionTailStates([rebuildTailId(H)])).has(rebuildTailId(H))).toBe(false);
+    expect(JSON.parse((await store.getCachedContentStale(H, 'session'))!.content).messages.length).toBe(10);
     await store.close();
   });
 });

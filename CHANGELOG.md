@@ -2,6 +2,11 @@
 
 All notable changes are tracked here, newest first. Versioning follows [SemVer](https://semver.org).
 
+## [0.7.88] — 2026-12-07
+### Fixed
+- **A 500 no longer ends a sync walk.** 0.7.87 ended the walk on any server error, so one session that got HTTP 500 on each append stopped every sync of the machine. Only a 502, 503 or 504, a timeout or a failed connection ends the walk now; after a 500 the walk goes on to the next session.
+- **Server: an object that a committed row names again is not deleted.** A rebuild staged twice wrote its head under the same content key that the drop of the first one deleted after the commit, so every append of that session failed with `ObjectNotFound` (HTTP 500). The delete after a commit now skips a key that a row still names, and a rebuild whose head cannot be read is dropped and staged again by the collector.
+
 ## [0.7.87] — 2026-12-07
 ### Fixed
 - **A sync walk stops when the server is down.** A failed append was logged and the walk went on to the next session, each one with its full retry schedule, while the process held the sync lock. On 2026-12-07 one walk held the lock for 27 minutes during an API outage, and the watch daemon skipped every tick. An append that still fails with a server error, a timeout or a failed connection after its retries now ends the walk, and the circuit breaker takes over.

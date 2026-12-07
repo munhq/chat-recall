@@ -70,10 +70,15 @@ describe('the breaker', () => {
 });
 
 describe('a failed append ends the walk when the target is down', () => {
-  test('a server error, a timeout or a failed connection ends the walk; a 429, a 413 and an auth error do not', async () => {
+  test('a 502, 503 or 504, a timeout or a failed connection ends the walk; a 500, a 429, a 413 and an auth error do not', async () => {
     const { endsWalk, classifyError } = await import('./sync-client.js');
-    expect(endsWalk(classifyError('append sync failed: HTTP 502 <!DOCTYPE html>'))).toBe(true);
-    expect(endsWalk(classifyError('chunked head sync failed: HTTP 503 no available server'))).toBe(true);
+    const m502 = 'append sync failed: HTTP 502 <!DOCTYPE html>';
+    const m503 = 'chunked head sync failed: HTTP 503 no available server';
+    const m500 = 'append sync failed: HTTP 500 {"error":"content/acme/session_tail/x"}';
+    expect(endsWalk(classifyError(m502), m502)).toBe(true);
+    expect(endsWalk(classifyError(m503), m503)).toBe(true);
+    // A 500 is one request's fault: the walk goes on to the next session.
+    expect(endsWalk(classifyError(m500), m500)).toBe(false);
     expect(endsWalk(classifyError('upload timed out after 90000ms'))).toBe(true);
     expect(endsWalk(classifyError('fetch failed'))).toBe(true);
     expect(endsWalk(classifyError('connect ECONNREFUSED 127.0.0.1:8080'))).toBe(true);

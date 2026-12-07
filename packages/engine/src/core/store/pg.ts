@@ -215,6 +215,17 @@ export class PgStore implements StorageDriver {
     const store = getObjectStore();
     if (!store || keys.length === 0) return;
     await this.afterCommit(async () => {
+      // A key that a committed row names again is live. The same body has the same
+      // key, so a rebuild staged twice wrote its head under the key that the drop of
+      // the first one queued here, and the delete removed the object of the new
+      // row: every later read of that session failed with ObjectNotFound (issue #53).
+      const live = await runUnrestricted(() => this.q(
+        `SELECT object_key FROM content_cache WHERE tenant=$1 AND object_key = ANY($2)
+         UNION SELECT object_key FROM raw_sessions WHERE tenant=$1 AND object_key = ANY($2)`,
+        [this.t, keys]));
+      const named = new Set(live.map((r: any) => r.object_key as string));
+      keys = keys.filter((k) => !named.has(k));
+      if (keys.length === 0) return;
       const results = await Promise.allSettled(keys.map((k) => store.delete(k)));
       const failed = results.filter((r) => r.status === 'rejected').length;
       if (failed > 0) {

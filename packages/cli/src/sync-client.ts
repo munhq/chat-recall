@@ -190,10 +190,15 @@ export type FailureClass =
  * failed connection after that means the target is down, and every later session
  * of the walk would wait through the same retries while this process holds the
  * sync lock. On 2026-12-07 a walk did that for 27 minutes during an API outage,
- * and the watch daemon skipped every tick with lock-held.
+ * and the watch daemon skipped every tick with lock-held. Pass the message: the
+ * class does not say which 5xx it was.
  */
-export function endsWalk(cls: FailureClass): boolean {
-  return cls === 'server_error' || cls === 'timeout' || cls === 'refused' || cls === 'network' || cls === 'dns';
+export function endsWalk(cls: FailureClass, msg = ''): boolean {
+  // A 500 is the fault of one request (on 2026-12-07 one session got 500 on each
+  // append), so the walk goes on to the next session. A 502, 503 or 504 is the
+  // proxy saying that no server answers.
+  if (cls === 'server_error') return /\bHTTP 50[234]\b|\b50[234]\b/.test(msg);
+  return cls === 'timeout' || cls === 'refused' || cls === 'network' || cls === 'dns';
 }
 
 export function countsForBreaker(cls: FailureClass): boolean {
@@ -2125,7 +2130,8 @@ const refs = listAvailableBackends().flatMap((b) => {
       } catch (err) {
         console.error(`[sync] append tail failed for ${ref.prefixedId} (will retry as full next tick): ${err instanceof Error ? err.message : err}`);
         // The target is down: end the walk, so the breaker takes over and the lock is free.
-        if (endsWalk(classifyError(err instanceof Error ? err.message : String(err), err))) throw err;
+        const failure = err instanceof Error ? err.message : String(err);
+        if (endsWalk(classifyError(failure, err), failure)) throw err;
         // Don't mark synced → next tick re-classifies. If the tail failed, a
         // FULL sync is the safe fallback (the gate sees an unchanged cursor).
         skipped++;

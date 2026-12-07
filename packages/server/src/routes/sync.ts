@@ -241,6 +241,17 @@ async function ingestConversation(cv: SyncConversation, ctx: ConvContext): Promi
           sessionTailBatch.push({ sessionId: rid, seq: segment.seq, mtime, tail: segment.tail });
           return;
         }
+        // The head must be readable before the rebuild replaces the stored copy. If
+        // it is not, the rebuild is dropped and the client stages it again.
+        const head = await store.getSessionTailBody(rid, 0).catch((err: unknown) => {
+          log.warn({ err, session: cv.session_id }, 'rebuild: the head cannot be read');
+          return null;
+        });
+        if (!head) {
+          await store.dropSessionRebuild([cv.session_id]);
+          fullResyncNeeded.push(cv.session_id);
+          return;
+        }
         // The last chunk: write it now, then promote the rebuild with row moves.
         await store.appendSessionTails([{ sessionId: rid, seq: segment.seq, mtime, tail: segment.tail }]);
         const promoted = await store.promoteSessionRebuild(cv.session_id, mtime);
