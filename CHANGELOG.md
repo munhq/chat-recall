@@ -2,6 +2,11 @@
 
 All notable changes are tracked here, newest first. Versioning follows [SemVer](https://semver.org).
 
+## [0.7.89] — 2026-12-08
+### Fixed
+- **OpenCode sessions show their replies again.** A later OpenCode 2.x writes each reply with `content: []` and its text, reasoning and tool calls to the table `session_part`. chat-recall read only `content`, so such a session showed the prompts and no reply, no tool call and no edit. On one machine 6,988 replies were empty. The `part` view now reads the blocks of a reply from `session_part` when it holds any, and from `content` otherwise.
+- **An OpenCode database with no 1.x tables reads.** The `part` view took its column names from its first query, which named none when the 1.x tables were absent, so each read failed with `no such column: p.message_id`.
+
 ## [0.7.88] — 2026-12-07
 ### Fixed
 - **A 500 no longer ends a sync walk.** 0.7.87 ended the walk on any server error, so one session that got HTTP 500 on each append stopped every sync of the machine. Only a 502, 503 or 504, a timeout or a failed connection ends the walk now; after a 500 the walk goes on to the next session.

@@ -139,4 +139,47 @@ describe('OpenCode 2.x views', () => {
       expect(db.prepare("SELECT name FROM temp.sqlite_master WHERE type = 'view'").all()).toEqual([]);
     } finally { db.close(); }
   });
+
+  it('read the blocks of a reply from session_part when the reply holds content: []', () => {
+    const p = join(dir, 'parts.db');
+    const db2 = new DatabaseSync(p);
+    db2.exec(`
+      CREATE TABLE project (id TEXT PRIMARY KEY, worktree TEXT);
+      CREATE TABLE session_v2 (id TEXT PRIMARY KEY, project_id TEXT, directory TEXT, title TEXT, time_created INT, time_updated INT);
+      CREATE TABLE session_message (id TEXT PRIMARY KEY, session_id TEXT, type TEXT, seq INT, time_created INT, time_updated INT, data TEXT);
+      CREATE TABLE session_part (message_id TEXT, session_id TEXT, ordinal INT, type TEXT, call_id TEXT, time_created INT, time_updated INT, data TEXT);
+      INSERT INTO project VALUES ('p1', '/home/user/code/example');
+      INSERT INTO session_v2 VALUES ('ses_parts', 'p1', '/home/user/code/example', 'parts', 5000, 6000);
+    `);
+    const m = db2.prepare('INSERT INTO session_message VALUES (?, ?, ?, ?, ?, ?, ?)');
+    m.run('m_u', 'ses_parts', 'user', 1, 5000, 5000, JSON.stringify({ time: { created: 5000 }, text: 'what changed?' }));
+    m.run('m_a', 'ses_parts', 'assistant', 2, 5010, 5020, JSON.stringify({
+      time: { created: 5010, completed: 5020 }, model: { id: 'example-model', providerID: 'example' },
+      cost: 0.5, tokens: { input: 10, output: 2, reasoning: 0, cache: { read: 0, write: 0 } }, content: [],
+    }));
+    // A reply whose blocks are still inline, in the same database.
+    m.run('m_b', 'ses_parts', 'assistant', 3, 5030, 5040, JSON.stringify({
+      time: { created: 5030, completed: 5040 }, content: [{ type: 'text', text: 'An inline reply.' }],
+    }));
+    const part = db2.prepare('INSERT INTO session_part VALUES (?, ?, ?, ?, ?, ?, ?, ?)');
+    part.run('m_a', 'ses_parts', 0, 'reasoning', null, 5011, 5011, JSON.stringify({ type: 'reasoning', text: 'read the log' }));
+    part.run('m_a', 'ses_parts', 1, 'tool', 'call_9', 5012, 5013, JSON.stringify({
+      type: 'tool', id: 'call_9', name: 'shell',
+      state: { status: 'completed', input: { command: 'git log -1' }, content: [{ type: 'text', text: 'one commit' }] },
+    }));
+    part.run('m_a', 'ses_parts', 2, 'text', null, 5014, 5014, JSON.stringify({ type: 'text', text: 'One commit changed.' }));
+    db2.close();
+
+    process.env.CHAT_RECALL_OPENCODE_DB = p;
+    try {
+      const events = new OpencodeBackend().readEvents('opencode_ses_parts');
+      expect(events.filter((e) => e.kind === 'user').map((e) => e.text)).toEqual(['what changed?']);
+      expect(events.filter((e) => e.kind === 'assistant_text').map((e) => e.text))
+        .toEqual(['One commit changed.', 'An inline reply.']);
+      expect(events.find((e) => e.kind === 'tool_use')).toMatchObject({ toolName: 'shell', toolUseId: 'call_9', toolInput: { command: 'git log -1' } });
+      expect(events.find((e) => e.kind === 'tool_result')).toMatchObject({ toolUseId: 'call_9', resultBody: 'one commit' });
+    } finally {
+      process.env.CHAT_RECALL_OPENCODE_DB = dbPath;
+    }
+  });
 });

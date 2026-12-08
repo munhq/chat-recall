@@ -1,6 +1,6 @@
 {
   "name": "chat-recall",
-  "version": "0.7.88",
+  "version": "0.7.89",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/munhq/chat-recall.git"

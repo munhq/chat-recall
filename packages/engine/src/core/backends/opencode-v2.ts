@@ -20,6 +20,12 @@
  *            content block of a reply (text, reasoning, tool with its output),
  *            and a `step-finish` row per reply for the cost and token totals
  *
+ * A later 2.x writes a reply with `content: []` and its blocks to
+ * `session_part`, one row per block with its `ordinal`. On one machine 6,988
+ * replies had their blocks only there, so every reply read as empty. The `part`
+ * view reads the blocks of a reply from `session_part` when it holds any, and
+ * from `data.content` otherwise.
+ *
  * A session whose messages exist in both stores is read from the 2.x store, so
  * nothing is counted twice. A database without `session_v2` is left as it is.
  */
@@ -53,6 +59,21 @@ export function installOpencodeV2Views(db: DatabaseSync): boolean {
   const v2Cols = columnsOf(db, 'session_v2');
   const sessionCols = SESSION_COLUMNS.map((c) => (v2Cols.has(c) ? c : `NULL AS ${c}`)).join(', ');
   const hasV1 = hasTable(db, 'message') && hasTable(db, 'part');
+  const hasPartTable = hasTable(db, 'session_part');
+
+  // The blocks of each reply, as (message, key, block JSON).
+  const blocks = hasPartTable
+    ? `SELECT m.id AS mid, m.session_id, m.time_created, m.time_updated, p.ordinal AS k, p.data AS v
+         FROM main.session_message m JOIN main.session_part p ON p.message_id = m.id
+        WHERE m.type = 'assistant'
+       UNION ALL
+       SELECT m.id, m.session_id, m.time_created, m.time_updated, c.key, c.value
+         FROM main.session_message m, json_each(m.data, '$.content') c
+        WHERE m.type = 'assistant'
+          AND NOT EXISTS (SELECT 1 FROM main.session_part p WHERE p.message_id = m.id)`
+    : `SELECT m.id AS mid, m.session_id, m.time_created, m.time_updated, c.key AS k, c.value AS v
+         FROM main.session_message m, json_each(m.data, '$.content') c
+        WHERE m.type = 'assistant'`;
 
   const v1Messages = hasV1
     ? `SELECT id, session_id, time_created, time_updated, data FROM main.message WHERE session_id NOT IN (${V2_SESSIONS}) UNION ALL `
@@ -82,27 +103,27 @@ export function installOpencodeV2Views(db: DatabaseSync): boolean {
 
     CREATE TEMP VIEW IF NOT EXISTS part AS
     ${v1Parts}
-    SELECT m.id || ':text', m.id, m.session_id, m.time_created, m.time_updated,
-      json_object('type', 'text', 'text', json_extract(m.data, '$.text'))
+    SELECT m.id || ':text' AS id, m.id AS message_id, m.session_id AS session_id,
+      m.time_created AS time_created, m.time_updated AS time_updated,
+      json_object('type', 'text', 'text', json_extract(m.data, '$.text')) AS data
     FROM main.session_message m
     WHERE m.type = 'user' AND json_extract(m.data, '$.text') IS NOT NULL
     UNION ALL
-    SELECT m.id || ':' || c.key, m.id, m.session_id, m.time_created + c.key, m.time_updated,
-      CASE json_extract(c.value, '$.type')
+    SELECT b.mid || ':' || b.k, b.mid, b.session_id, b.time_created + b.k, b.time_updated,
+      CASE json_extract(b.v, '$.type')
         WHEN 'tool' THEN json_object(
           'type', 'tool',
-          'tool', json_extract(c.value, '$.name'),
-          'callID', json_extract(c.value, '$.id'),
+          'tool', json_extract(b.v, '$.name'),
+          'callID', json_extract(b.v, '$.id'),
           'state', json_object(
-            'status', json_extract(c.value, '$.state.status'),
-            'input', json(coalesce(json_extract(c.value, '$.state.input'), '{}')),
+            'status', json_extract(b.v, '$.state.status'),
+            'input', json(coalesce(json_extract(b.v, '$.state.input'), '{}')),
             'output', (SELECT group_concat(json_extract(o.value, '$.text'), char(10))
-                       FROM json_each(c.value, '$.state.content') o
+                       FROM json_each(b.v, '$.state.content') o
                        WHERE json_extract(o.value, '$.type') = 'text')))
-        ELSE json_object('type', json_extract(c.value, '$.type'), 'text', json_extract(c.value, '$.text'))
+        ELSE json_object('type', json_extract(b.v, '$.type'), 'text', json_extract(b.v, '$.text'))
       END
-    FROM main.session_message m, json_each(m.data, '$.content') c
-    WHERE m.type = 'assistant'
+    FROM (${blocks}) b
     UNION ALL
     SELECT m.id || ':step', m.id, m.session_id,
       coalesce(json_extract(m.data, '$.time.completed'), m.time_created), m.time_updated,
