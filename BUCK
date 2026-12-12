@@ -104,7 +104,7 @@ CLIENT = glob(["packages/server/client/**", "packages/server/client/.*", "packag
 # The packages of the web client, which has an install of its own.
 node_modules(
     name = "client_modules",
-    srcs = ["packages/server/client/package.json", "packages/server/client/package-lock.json"],
+    srcs = ["packages/server/client/package.json", "packages/server/client/package-lock.json", "packages/server/client/.npmrc"],
     root = "packages/server/client",
     private_packages = True,
     toolchain = {"DESK_TOOLCHAIN": read_root_config("desk", "toolchain", "")},

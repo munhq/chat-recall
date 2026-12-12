@@ -7,8 +7,6 @@ interface ImportMetaEnv {
   readonly VITE_CLOUD?: string;
   /** Legacy (Keycloak era): also counts as cloud so old build recipes fail loud at login. */
   readonly VITE_OIDC_ISSUER?: string;
-  /** GlitchTip crash-reporting DSN (public key), baked at build. */
-  readonly VITE_GLITCHTIP_DSN?: string;
 }
 
 interface ImportMeta {

@@ -1,7 +1,7 @@
 /**
  * OpenTelemetry traces → Tempo.
  *
- * Imported FIRST in server.ts, before instrument.ts and before any instrumented
+ * Imported FIRST in server.ts, before any instrumented
  * library loads, because an instrumentation can only patch a module it sees
  * required after it is registered.
  *

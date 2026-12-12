@@ -1,23 +1,20 @@
 import React from 'react';
 import ReactDOM from 'react-dom/client';
-import * as Sentry from '@sentry/browser';
 import ErrorBoundary from './components/ErrorBoundary';
 import { isCloud, isSignedIn, clearLegacyTokens } from './services/auth';
 import { authorizeResumeUrl } from './utils/oauth-resume';
 import './index.css';
 
-// Crash reporting → the operator's shared frontend GlitchTip project. The `app` tag
-// marks these as chat-recall (tier project stays per-app filterable). The DSN
-// is a public key, baked at build (Vite inlines VITE_GLITCHTIP_DSN); no-ops
-// when unset. Default integrations capture window.onerror + unhandledrejection.
-const glitchtipDsn = import.meta.env.VITE_GLITCHTIP_DSN;
-if (glitchtipDsn) {
-  Sentry.init({
-    dsn: glitchtipDsn,
-    initialScope: { tags: { app: 'chat-recall' } },
-    tracesSampleRate: 0,
-  });
-}
+// Browser telemetry → the Grafana Faro collector that the server names in
+// /api/capabilities (FARO_URL of the pod), through @munhq/otel-kit/faro: errors,
+// Web Vitals and the traceparent of each API call. Loaded after the first paint
+// and in its own chunk, so it costs the sign-in screen nothing. A server with no
+// FARO_URL answers null, and the client sends nothing.
+void import('./services/api').then((api) => api.getCapabilities()).then(async (caps) => {
+  if (!caps.faroUrl) return;
+  const { initFaro } = await import('@munhq/otel-kit/faro');
+  initFaro({ service: 'chat-recall', url: caps.faroUrl, traceCorsUrls: [window.location.origin] });
+}).catch(() => { /* telemetry must never break the app */ });
 
 /**
  * The three screens, each in its own chunk.

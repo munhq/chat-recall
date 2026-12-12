@@ -2,12 +2,10 @@
  * Express server for chat-recall UI backend.
  */
 
-// MUST be first, in this order. An instrumentation only patches a module that
-// is required AFTER it registers, so tracing comes before Sentry and both come
-// before express, pg and everything they reach.
+// MUST be first. An instrumentation only patches a module that is required AFTER
+// it registers, so tracing comes before express, pg and everything they reach.
 import './otel-start.js';
-import './instrument.js';
-import * as Sentry from '@sentry/node';
+import { captureError } from '@munhq/otel-kit/errors';
 import express from 'express';
 import cors from 'cors';
 import compression from 'compression';
@@ -160,12 +158,16 @@ function inlineScriptHashes(): string[] {
   return [...hashes];
 }
 
-// Origin of the crash reporter, so the browser is allowed to POST to it. Parsed
-// from the DSN rather than hardcoded: self-hosters point this at their own
-// GlitchTip/Sentry, and a wrong literal here silently swallows every crash report.
-function sentryOrigin(): string[] {
-  const dsn = process.env.GLITCHTIP_DSN || process.env.SENTRY_DSN || '';
-  try { return dsn ? [new URL(dsn).origin] : []; } catch { return []; }
+// The Grafana Faro collector of the browser telemetry, from FARO_URL (the chart
+// sets it with observability.faro). Unset, the client sends no telemetry and the
+// policy allows no other origin. A value that is not a URL counts as unset.
+function faroUrl(): string {
+  const raw = (process.env.FARO_URL || '').trim();
+  try { return raw ? new URL(raw).toString() : ''; } catch { return ''; }
+}
+function faroOrigin(): string[] {
+  const url = faroUrl();
+  return url ? [new URL(url).origin] : [];
 }
 
 // ── Security headers ─────────────────────────────────────────────────────────
@@ -205,7 +207,7 @@ app.use(helmet({
       styleSrc: ["'self'", "'unsafe-inline'"],
       fontSrc: ["'self'"],
       imgSrc: ["'self'", 'data:', 'blob:'],
-      connectSrc: ["'self'", ...sentryOrigin()],
+      connectSrc: ["'self'", ...faroOrigin()],
       // Nothing here is meant to be framed. Blocks clickjacking outright.
       frameAncestors: ["'none'"],
       frameSrc: ["'none'"],
@@ -488,7 +490,7 @@ app.use('/api/telemetry/funnel', rl('sensitive'), telemetryFunnelRouter);
 // session, but the click is measured before any tenant is resolved.
 app.use('/api/demo/event', rl('sensitive'), demoEventRouter);
 app.use('/api/licence', licenceRouter);
-app.get('/api/capabilities', (_req, res) => res.json({ ...capabilities(), cli: cliRelease(), authProvider: authProviderName(), oidcIssuer: process.env.OIDC_ISSUER || null, socialProviders: socialProviderNames(), limits: advertisedLimits() }));
+app.get('/api/capabilities', (_req, res) => res.json({ ...capabilities(), cli: cliRelease(), authProvider: authProviderName(), oidcIssuer: process.env.OIDC_ISSUER || null, socialProviders: socialProviderNames(), limits: advertisedLimits(), faroUrl: faroUrl() || null }));
 
 // Self-authenticating surfaces, mounted BEFORE tenantAuth:
 //   /api/sync       — agent (device) token; resolves + scopes its own tenant.
@@ -939,15 +941,18 @@ if (existsSync(STATIC_DIR)) {
   log.info({ staticDir: STATIC_DIR, landing: hasLanding }, 'serving client');
 }
 
-// Capture request errors to GlitchTip before our own handler formats the 500.
-// Registered after all routes, before the JSON error handler (no-ops if Sentry
-// wasn't initialized — i.e. GLITCHTIP_DSN unset).
-Sentry.setupExpressErrorHandler(app);
-
-// Error handler. pino serializes the `err` key (message + stack); the reqId and
-// tenant ride along from the request log context.
-app.use((err: Error, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
-  log.error({ err }, 'unhandled error');
+// Error handler. captureError of @munhq/otel-kit marks the active span of the
+// request as failed with the exception (Tempo), and writes the error through this
+// pino logger, so the reqId and tenant of the request log context stay on the line.
+const errorLog = {
+  debug: (msg: string, fields?: Record<string, unknown>) => log.debug(fields ?? {}, msg),
+  info: (msg: string, fields?: Record<string, unknown>) => log.info(fields ?? {}, msg),
+  warn: (msg: string, fields?: Record<string, unknown>) => log.warn(fields ?? {}, msg),
+  error: (msg: string, fields?: Record<string, unknown>) => log.error(fields ?? {}, msg),
+  child() { return errorLog; },
+};
+app.use((err: Error, req: express.Request, res: express.Response, _next: express.NextFunction) => {
+  captureError(err, { method: req.method, route: req.route?.path ?? req.path }, errorLog);
   res.status(500).json({
     error: 'Internal server error',
     message: err.message,

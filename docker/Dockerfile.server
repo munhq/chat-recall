@@ -49,8 +49,12 @@ RUN npx tsc -b packages/engine
 # ── Stage 1: build the React client → static dist ─────────────────────────────
 FROM node:24-bookworm-slim AS client
 WORKDIR /client
-COPY packages/server/client/package.json packages/server/client/package-lock.json* ./
-RUN --mount=type=cache,target=/root/.npm npm ci || npm install
+# The client installs @munhq/otel-kit from GitHub Packages, so this install reads the
+# registry of its own npm config and the token of the build secret npmtoken.
+COPY packages/server/client/package.json packages/server/client/package-lock.json packages/server/client/.npmrc ./
+RUN --mount=type=cache,target=/root/.npm \
+    --mount=type=secret,id=npmtoken \
+    NODE_AUTH_TOKEN="$(cat /run/secrets/npmtoken)" npm ci
 COPY packages/server/client/ ./
 # Provide the compiled engine as a resolvable package so Vite bundles the shared
 # classifier (only the pure subpath is imported — no engine barrel).
@@ -61,19 +65,12 @@ COPY --from=engine /app/packages/engine/dist ./node_modules/@chat-recall/engine/
 # landing + embedded better-auth login (services/auth.ts).
 ARG VITE_CLOUD
 ARG VITE_API_BASE
-# GlitchTip DSN for browser crash reporting (the operator's shared frontend project).
-# Public key, baked into the client bundle; Vite reads it from the env.
-ARG VITE_GLITCHTIP_DSN
-ENV VITE_GLITCHTIP_DSN=$VITE_GLITCHTIP_DSN
 # Builds the DASHBOARD only. The marketing site, the legal pages and the seller
 # identity are the operator's: they live in a private repo, and the target
 # `cloud` below layers them onto this image for chatrecall.dev. A self-host
 # build therefore serves the app and never the hosted service's prices,
 # "Buy a licence" button, or a sitemap advertising someone else's domain.
-# The desk build of chatrecall.dev gives the DSN as the build secret
-# glitchtipdsn; the build argument wins when both are set.
-RUN --mount=type=secret,id=glitchtipdsn,required=false \
-    VITE_GLITCHTIP_DSN="${VITE_GLITCHTIP_DSN:-$(cat /run/secrets/glitchtipdsn 2>/dev/null || true)}" npm run build
+RUN npm run build
 
 # ── Stage 2: compile the server, and build and pack the CLI ──────────────────
 # The two stages share only the engine, so BuildKit builds them at the same time, and a change of the server does not

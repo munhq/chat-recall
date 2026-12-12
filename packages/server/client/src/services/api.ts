@@ -221,6 +221,8 @@ export interface ServerCapabilities {
   edition: 'selfhost' | 'cloud';
   /** The CLI release this server serves — what a device's version is judged against. */
   cli?: { version: string; sha256: string } | null;
+  /** The Grafana Faro collector of the browser telemetry, or null when the server sends none. */
+  faroUrl?: string | null;
   features: {
     conversations: boolean;
     search: boolean;
