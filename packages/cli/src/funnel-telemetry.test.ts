@@ -46,6 +46,12 @@ describe('sendFunnelStep', () => {
     expect(JSON.parse(init.body)).toEqual({ install_id: installId(), step: 'cli_sources_found', fields: { sessions: 3, tools: { claude: 3 } } });
   });
 
+  test('the promise ends when the send fails, so a command that exits next can wait for it', async () => {
+    const fetch = vi.fn().mockRejectedValue(new Error('offline'));
+    await expect(sendFunnelStep('https://example.com', 'cli_scan_finished', { keys: 2 }, { fetch })).resolves.toBeUndefined();
+    expect(JSON.parse(fetch.mock.calls[0]![1].body).fields).toEqual({ keys: 2 });
+  });
+
   test('sends nothing when telemetry is off', () => {
     process.env.DO_NOT_TRACK = '1';
     const fetch = vi.fn();

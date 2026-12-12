@@ -2421,11 +2421,12 @@ sources
   });
 
 // ── scan: the credentials in the transcripts of this machine ─────────────
-// Local, with no account and no upload. The only call out is --verify-live, and it goes from
+// Local, with no account. No transcript or key leaves the machine: the calls out are one funnel count of the run
+// (counts only, off with DO_NOT_TRACK=1) and --verify-live, which goes from
 // trufflehog to the issuer of each key. The exit code is 1 when a key works, so CI can stop on it.
 program
   .command('scan')
-  .description('Find the API keys and other credentials in the AI-tool transcripts on this machine. Local: no account, no upload')
+  .description('Find the API keys and other credentials in the AI-tool transcripts on this machine. No account; transcripts and keys stay here')
   .option('--verify-live', 'Ask the issuer of each key whether it still works (AWS, GitHub, Stripe, ...). Each key goes to its own issuer only')
   .option('--tool <tools>', 'Only these tools, comma-separated: claude, codex, cursor, opencode, agy, hermes, pi')
   .option('--all', 'Also list the values that only their length or a nearby word makes a key')
@@ -2446,7 +2447,7 @@ program
     let result;
     try {
       if (opts.verifyLive && !opts.json) {
-        console.error(chalk.dim('  --verify-live: trufflehog sends each candidate key to its own issuer to ask if it works. Nothing goes to chat-recall.'));
+        console.error(chalk.dim('  --verify-live: trufflehog sends each candidate key to its own issuer to ask if it works. No key goes to chat-recall.'));
       }
       result = await scanLocalTranscripts({
         tools,
@@ -2465,6 +2466,18 @@ program
     }
     if (tty) process.stderr.write('\r\x1b[K');
     const exitCode = (result.liveKeys ?? 0) > 0 ? 1 : 0;
+    {
+      // The funnel step of the scan: counts only, never a key or a path (funnel-telemetry.ts). DO_NOT_TRACK=1 or
+      // CHAT_RECALL_TELEMETRY=0 sends nothing. The command waits for it, at most 2 s, because it exits next.
+      const { sendFunnelStep } = await import('./funnel-telemetry.js');
+      await sendFunnelStep(firstTarget()?.base ?? DEFAULT_SERVER, 'cli_scan_finished', {
+        version: pkgVersion,
+        files: result.filesScanned,
+        keys: result.keys.length,
+        critical: result.keys.filter((k) => k.severity === 'critical').length,
+        ...(result.liveKeys === undefined ? {} : { live: result.liveKeys }),
+      });
+    }
     if (opts.json) {
       console.log(JSON.stringify(result, null, 2));
       process.exit(exitCode);

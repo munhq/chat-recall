@@ -2,6 +2,10 @@
 
 All notable changes are tracked here, newest first. Versioning follows [SemVer](https://semver.org).
 
+## [0.7.92] — 2026-12-12
+### Changed
+- **`chat-recall scan` counts its run in the funnel.** At the end of a scan the CLI sends one step, `cli_scan_finished`, with the CLI version, the number of files, the number of keys, the number of critical keys and, after `--verify-live`, the number of live keys. It sends no key, preview or path. `DO_NOT_TRACK=1`, `CHAT_RECALL_TELEMETRY=0` or the `telemetry` setting turns it off, as for the setup steps of `init`. The scan waits for the send at most 2 s. The README and the help of the command say what leaves the machine.
+
 ## [0.7.91] — 2026-12-12
 ### Fixed
 - **`chat-recall scan` reports the keys and not their stand-ins.** On one machine 0.7.90 reported 6,039 keys in 12,992 transcripts, and most were no key: any 40-character value counted as an AWS secret, every value next to the word "token" counted, and `<password>`, `${API_KEY}`, `your-api-key-here` and `...` counted as credentials. The scan now drops a placeholder, and it lists a bare 40-character value as an AWS secret only when an AWS key ID or the AWS variable name is within 300 characters. A value that only its length or a nearby word makes a key is counted on one line, and `--all` lists it. On the same machine the scan reports 791 keys, 82 of them critical, and 4,561 unconfirmed values. `--verify-live` sends the unconfirmed values to their issuers too, and a value that its issuer accepts is reported. The redactor hides the same matches as before.

@@ -3,7 +3,7 @@
  *
  * It reads the transcript files of every tool that `discoverHomes` finds, runs the builtin rules
  * of `scanTextForFindings` over their bytes, and groups the findings by key. It needs no account,
- * and nothing leaves the machine. With `verifyLive`, the managed trufflehog asks the issuer of each
+ * and no transcript or key leaves the machine. With `verifyLive`, the managed trufflehog asks the issuer of each
  * candidate key whether the key still works; that call goes to the issuer only.
  *
  * A result holds the masked preview of each key (its last 4 characters), never the key.

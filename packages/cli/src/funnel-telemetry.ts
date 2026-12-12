@@ -25,6 +25,8 @@
  * ── Never in the way ────────────────────────────────────────────────────────
  *
  * Each send returns at once, has a 2 s timeout and ignores every failure. The
+ * promise it returns ends when the send ends, so a command that exits next can
+ * wait for it. The
  * server answers 404 when it runs without the metrics kit, which is the normal
  * case for a self-hosted server.
  */
@@ -39,7 +41,7 @@ export const INSTALL_ID_HEADER = 'x-install-id';
 
 const INSTALL_ID = /^[A-Za-z0-9_-]{16,64}$/;
 
-export type FunnelStep = 'cli_init_started' | 'cli_sources_found' | 'cli_init_finished' | 'cli_init_failed';
+export type FunnelStep = 'cli_init_started' | 'cli_sources_found' | 'cli_init_finished' | 'cli_init_failed' | 'cli_scan_finished';
 
 
 export function funnelEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
@@ -66,24 +68,24 @@ export function installId(env: NodeJS.ProcessEnv = process.env): string | null {
   }
 }
 
-/** Send one setup step. Returns at once and never throws. */
+/** Send one setup step. Returns at once and never throws; the promise ends when the send ends, within 2 s. */
 export function sendFunnelStep(
   server: string, step: FunnelStep, fields: Record<string, unknown> = {},
   o: { env?: NodeJS.ProcessEnv; fetch?: typeof fetch } = {},
-): void {
+): Promise<void> {
   try {
     const id = installId(o.env ?? process.env);
-    if (!id) return;
+    if (!id) return Promise.resolve();
     const ctl = new AbortController();
     const timer = setTimeout(() => ctl.abort(), 2000);
     timer.unref?.();
-    (o.fetch ?? fetch)(`${server.replace(/\/+$/, '')}/api/telemetry/funnel`, {
+    return (o.fetch ?? fetch)(`${server.replace(/\/+$/, '')}/api/telemetry/funnel`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ install_id: id, step, fields }),
       signal: ctl.signal,
-    }).catch(() => {}).finally(() => clearTimeout(timer));
-  } catch { /* never in the way */ }
+    }).then(() => undefined, () => undefined).finally(() => clearTimeout(timer));
+  } catch { return Promise.resolve(); /* never in the way */ }
 }
 
 /** Sessions on this machine per tool, and the oldest start date. Read from disk; nothing is sent. */

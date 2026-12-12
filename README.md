@@ -64,7 +64,9 @@ npx chat-recall scan
 
 It reads the transcripts that your AI tools wrote on this machine and lists each API key, token and
 private key in them: the severity, the type, the last 4 characters, how many transcripts hold it,
-when it was last seen, and where to rotate it. No account, no upload.
+when it was last seen, and where to rotate it. No account. Your transcripts and keys stay on this
+machine: the scan sends one anonymous count (the CLI version, the number of files and the number of
+keys it found, never a key or a path), and `DO_NOT_TRACK=1` turns that off.
 
 A placeholder such as `<password>` or `${API_KEY}` is not listed. A value that only its length or a
 nearby word makes a key (for example a bare 40-character string with no AWS key ID near it) is
