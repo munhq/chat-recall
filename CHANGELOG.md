@@ -2,6 +2,12 @@
 
 All notable changes are tracked here, newest first. Versioning follows [SemVer](https://semver.org).
 
+## [0.7.90] — 2026-12-12
+### Added
+- **`chat-recall scan` finds the credentials in the transcripts of this machine.** It reads the transcripts of every AI tool that `chat-recall sources` finds (Claude Code, Codex, Cursor, OpenCode, Antigravity, Hermes, Pi), runs the builtin secret rules over them, and prints each key once: its severity, its type, the last 4 characters, the number of transcripts that hold it, the day it was last seen and where to rotate it. It needs no account, and nothing leaves the machine. `--verify-live` asks the issuer of each key whether it still works, through the managed trufflehog (`chat-recall detectors install trufflehog`); each key goes to its own issuer only. The exit code is 1 when a key still works, 2 when the scan failed, and 0 otherwise. `--json` prints the result with masked previews only, and `--tool` limits the scan to some tools.
+### Changed
+- **Server: errors go through `@munhq/otel-kit` and the browser sends its telemetry to Grafana Faro.** A request error is an exception on the active span and an error log line with its trace id. The web app reads the collector from `faroUrl` of `/api/capabilities`, and the CSP allows that origin. GlitchTip and the `@sentry/*` packages are gone.
+
 ## [0.7.89] — 2026-12-08
 ### Fixed
 - **OpenCode sessions show their replies again.** A later OpenCode 2.x writes each reply with `content: []` and its text, reasoning and tool calls to the table `session_part`. chat-recall read only `content`, so such a session showed the prompts and no reply, no tool call and no edit. On one machine 6,988 replies were empty. The `part` view now reads the blocks of a reply from `session_part` when it holds any, and from `content` otherwise.

@@ -56,6 +56,25 @@ A dead key is hygiene. A live one is an incident, and only live ones raise an al
 
 ![The security view: leaked secrets grouped by rule, each with a masked preview, a live-or-dead verdict and the sessions it appeared in](docs/media/security-scans.png)
 
+## Scan your transcripts for keys
+
+```bash
+npx chat-recall scan
+```
+
+It reads the transcripts that your AI tools wrote on this machine and lists each API key, token and
+private key in them: the severity, the type, the last 4 characters, how many transcripts hold it,
+when it was last seen, and where to rotate it. No account, no upload.
+
+```bash
+npx chat-recall detectors install trufflehog
+npx chat-recall scan --verify-live
+```
+
+`--verify-live` asks the issuer of each key (AWS, GitHub, Stripe and the others that trufflehog
+knows) whether the key still works. Each key goes to its own issuer, and nothing goes to us. The
+command exits with 1 when a key still works, so a CI job can stop on it.
+
 ## Install
 
 ```bash

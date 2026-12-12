@@ -189,6 +189,45 @@ function countSessions(dir: string, tool: HomeTool): number {
 }
 
 /**
+ * The transcript files of ONE home, for a reader that scans the bytes on this machine
+ * (`chat-recall scan`). The layouts are those of `countSessions`. Cursor, OpenCode and Hermes
+ * keep their sessions in SQLite, so their answer is the database files, the WAL included.
+ */
+export function transcriptFilesInHome(dir: string, tool: HomeTool): string[] {
+  const out: string[] = [];
+  const db = (...names: string[]) => {
+    for (const n of names) for (const f of [n, `${n}-wal`]) if (existsSync(join(dir, f))) out.push(join(dir, f));
+  };
+  if (tool === 'opencode') { db('opencode.db'); return out; }
+  if (tool === 'hermes') { db('state.db'); return out; }
+  const walk = (d: string, depth: number, match: (f: string) => boolean) => {
+    if (depth < 0) return;
+    let entries;
+    try { entries = readdirSync(d, { withFileTypes: true }); } catch { return; }
+    for (const e of entries) {
+      if (SKIP.has(e.name)) continue;
+      const full = join(d, e.name);
+      if (e.isDirectory()) walk(full, depth - 1, match);
+      else if (match(e.name)) out.push(full);
+    }
+  };
+  if (tool === 'pi') {
+    const root = piRootOf(dir);
+    walk(root, root === dir ? 1 : 2, isPiTranscriptName);
+    return out;
+  }
+  const spec: Record<'claude' | 'codex' | 'agy' | 'cursor', { sub: string; depth: number; match: (f: string) => boolean }> = {
+    claude: { sub: 'projects', depth: 2, match: (f) => f.endsWith('.jsonl') },
+    codex: { sub: 'sessions', depth: 4, match: (f) => f.startsWith('rollout-') && f.endsWith('.jsonl') },
+    agy: { sub: 'brain', depth: 4, match: (f) => f.endsWith('.jsonl') },
+    cursor: { sub: 'chats', depth: 3, match: (f) => f === 'store.db' || f === 'store.db-wal' },
+  };
+  const s = spec[tool];
+  walk(join(dir, s.sub), s.depth, s.match);
+  return out;
+}
+
+/**
  * The session ids stored in ONE home.
  *
  * Needed because the server does not record which folder a session came from —

@@ -48,6 +48,7 @@
  */
 
 import { spawnSync } from 'child_process';
+import { createHash } from 'crypto';
 import { existsSync, writeFileSync, unlinkSync, readFileSync, mkdtempSync, rmSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
@@ -232,6 +233,41 @@ function runTrufflehog(binary: string, filePath: string, opts: RunOpts = {}): Ar
         verified: opts.verifyOnly ? true : (j.Verified === true ? true : undefined),
       });
     } catch { /* skip malformed line */ }
+  }
+  return out;
+}
+
+/** One key that its issuer accepted, found by `verifyLiveInFiles`. `keyHash` tells two keys apart
+ *  without keeping the key: a sha256 of the raw value, held only in this process. */
+export interface LiveKey { rule: string; preview: string; file: string; keyHash: string }
+
+/**
+ * Ask each issuer whether the keys in these files still work: trufflehog with `--only-verified`
+ * calls the API of the issuer of each candidate (AWS, GitHub, Stripe and the others it knows) and
+ * reports the keys that the issuer accepted. The key goes to its issuer only. `binary` is the
+ * managed trufflehog of `resolveDetector`. The files go in batches, so one argument list stays short.
+ */
+export function verifyLiveInFiles(binary: string, files: string[], batch = 200): LiveKey[] {
+  const out: LiveKey[] = [];
+  for (let i = 0; i < files.length; i += batch) {
+    const r = spawnScoped(binary,
+      ['filesystem', ...files.slice(i, i + batch), '--only-verified', '--json', '--no-update'],
+      { encoding: 'utf-8', timeout: 600_000, maxBuffer: 256 * 1024 * 1024 },
+    );
+    if (r.error) throw new Error(`trufflehog did not run: ${r.error.message}`);
+    for (const line of String(r.stdout || '').split('\n')) {
+      if (!line.trim()) continue;
+      let j;
+      try { j = JSON.parse(line); } catch { continue; }
+      const raw = String(j.Raw || '');
+      if (!raw || looksLikeUuid(raw)) continue;
+      out.push({
+        rule: j.DetectorName || 'unknown',
+        preview: mask(raw),
+        file: j.SourceMetadata?.Data?.Filesystem?.file || '',
+        keyHash: createHash('sha256').update(raw).digest('hex'),
+      });
+    }
   }
   return out;
 }

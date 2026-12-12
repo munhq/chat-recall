@@ -2420,6 +2420,78 @@ sources
     console.log(chalk.green(`✓ ${abs} is undecided again (not syncing until approved)`));
   });
 
+// ── scan: the credentials in the transcripts of this machine ─────────────
+// Local, with no account and no upload. The only call out is --verify-live, and it goes from
+// trufflehog to the issuer of each key. The exit code is 1 when a key works, so CI can stop on it.
+program
+  .command('scan')
+  .description('Find the API keys and other credentials in the AI-tool transcripts on this machine. Local: no account, no upload')
+  .option('--verify-live', 'Ask the issuer of each key whether it still works (AWS, GitHub, Stripe, ...). Each key goes to its own issuer only')
+  .option('--tool <tools>', 'Only these tools, comma-separated: claude, codex, cursor, opencode, agy, hermes, pi')
+  .option('--json', 'Print the result as JSON (masked previews only)')
+  .action(async (opts: { verifyLive?: boolean; tool?: string; json?: boolean }) => {
+    const { scanLocalTranscripts } = await import('@chat-recall/engine/core/local-scan.js');
+    type Tool = NonNullable<NonNullable<Parameters<typeof scanLocalTranscripts>[0]>['tools']>[number];
+    const KNOWN: Tool[] = ['claude', 'codex', 'cursor', 'opencode', 'agy', 'hermes', 'pi'];
+    const asked = opts.tool ? opts.tool.split(',').map((t) => t.trim()).filter(Boolean) : [];
+    const unknown = asked.filter((t) => !(KNOWN as string[]).includes(t));
+    if (unknown.length) {
+      console.error(chalk.red(`chat-recall scan: no tool ${unknown.join(', ')}. Name one of: ${KNOWN.join(', ')}.`));
+      process.exit(2);
+    }
+    const tools = asked.length ? (asked as Tool[]) : undefined;
+    const tty = process.stderr.isTTY && !opts.json;
+    let last = 0;
+    let result;
+    try {
+      if (opts.verifyLive && !opts.json) {
+        console.error(chalk.dim('  --verify-live: trufflehog sends each candidate key to its own issuer to ask if it works. Nothing goes to chat-recall.'));
+      }
+      result = await scanLocalTranscripts({
+        tools,
+        verifyLive: opts.verifyLive,
+        onFile: (done, total) => {
+          if (!tty || Date.now() - last < 200) return;
+          last = Date.now();
+          process.stderr.write(`\r  scanning ${done}/${total} transcripts`);
+        },
+      });
+    } catch (e) {
+      if (tty) process.stderr.write('\r\x1b[K');
+      console.error(chalk.red(`chat-recall scan: ${(e as Error).message}`));
+      process.exit(2);
+    }
+    if (tty) process.stderr.write('\r\x1b[K');
+    const exitCode = (result.liveKeys ?? 0) > 0 ? 1 : 0;
+    if (opts.json) {
+      console.log(JSON.stringify(result, null, 2));
+      process.exit(exitCode);
+    }
+    const mb = (result.bytesScanned / 1024 / 1024).toFixed(0);
+    const tools_ = result.homes.map((h) => `${h.tool} ${h.files}`).join(', ');
+    console.log(chalk.bold(`Scanned ${result.filesScanned} transcripts (${mb} MB) on this machine`) + chalk.dim(tools_ ? `  ${tools_}` : ''));
+    if (result.keys.length === 0) {
+      console.log(chalk.green('  No credentials found.'));
+      process.exit(0);
+    }
+    const day = (ms: number) => (ms ? new Date(ms).toISOString().slice(0, 10) : '');
+    const sev = (s: string) => (s === 'critical' ? chalk.red(s.padEnd(8)) : s === 'high' ? chalk.yellow(s.padEnd(8)) : chalk.dim(s.padEnd(8)));
+    const state = (l: boolean | undefined) => (l === true ? chalk.red.bold('LIVE    ') : l === false ? chalk.dim('not live') : chalk.dim('?       '));
+    console.log();
+    console.log(chalk.dim(`  ${'SEVERITY'.padEnd(8)}  ${'STATE'.padEnd(8)}  ${'TYPE'.padEnd(28)}  ${'KEY'.padEnd(20)}  ${'FOUND IN'.padStart(8)}  LAST SEEN   ROTATE AT`));
+    for (const k of result.keys) {
+      const shown = k.preview.length > 20 ? `…${k.preview.slice(-19)}` : k.preview;
+      console.log(`  ${sev(k.severity)}  ${state(k.live)}  ${k.label.slice(0, 28).padEnd(28)}  ${shown.padEnd(20)}  ${String(k.files.length).padStart(8)}  ${day(k.lastSeenMs).padEnd(10)}  ${chalk.dim(k.rotateUrl ?? '')}`);
+    }
+    const bySev = (s: string) => result.keys.filter((k) => k.severity === s).length;
+    console.log();
+    console.log(`  ${result.keys.length} keys: ${bySev('critical')} critical, ${bySev('high')} high, ${bySev('medium')} medium.`
+      + (result.liveKeys === undefined
+        ? chalk.dim('  Run with --verify-live to ask each issuer which keys still work.')
+        : (result.liveKeys > 0 ? chalk.red.bold(`  ${result.liveKeys} still work: rotate them.`) : chalk.green('  None still works.'))));
+    process.exit(exitCode);
+  });
+
 // ── detectors: the OPTIONAL external secret scanners ─────────────────────
 // These are a developer/CI/self-host tool, not part of the SaaS path — the
 // detection every user relies on is in-process (see docs/SECRET-DETECTION.md).
@@ -4657,11 +4729,12 @@ program
 // handles this silently in the happy path; this is the channel for when it
 // can't (client too old to self-update, or `npm i -g` failing every retry) —
 // otherwise a stale machine is invisible until someone audits it by hand.
-program.hook('preAction', () => { printUpdateNotice(); });
+// `scan` promises no network call, so it prints no notice and starts no update check.
+program.hook('preAction', (_program, action) => { if (action.name() !== 'scan') printUpdateNotice(); });
 
 // A login that the kit keeps in sealkeep is readable only in a process that `sealkeep run` starts. A command that
 // reads no token does not start again.
-const NEEDS_NO_TOKEN = new Set(['--version', '-V', '--help', '-h', 'help', 'logout', 'completion']);
+const NEEDS_NO_TOKEN = new Set(['--version', '-V', '--help', '-h', 'help', 'logout', 'completion', 'scan']);
 if (!NEEDS_NO_TOKEN.has(process.argv[2] ?? '')) {
   await (await import('@chat-recall/engine/core/stored-token.js')).adoptSealkeepSecrets();
 }
