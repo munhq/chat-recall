@@ -63,6 +63,32 @@ describe('chat-recall scan', () => {
     expect(scanFileForKeys(p).map((f) => f.rule)).toContain('aws-access-token');
   });
 
+  test('an unconfirmed value is counted, listed only with all, and a placeholder is no key', async () => {
+    const bare = 'Q7xr2LmN9pVt4KsW8bYc3HdF6gJz1RqT5uAe0iOn';
+    put('.claude/projects/-proj/aaaaaaaa-1111-2222-3333-444444444444.jsonl', line(`value ${bare} and API_KEY=your-api-key-here`));
+
+    const r = await scanLocalTranscripts({ discover: discover() });
+    expect(r.keys).toHaveLength(0);
+    expect(r.unconfirmed).toBe(1);
+
+    const all = await scanLocalTranscripts({ discover: discover(), all: true });
+    expect(all.keys.map((k) => [k.rule, k.severity, k.unconfirmed])).toEqual([['aws-secret-key', 'medium', true]]);
+  });
+
+  test('a value confirmed in one transcript is confirmed in all', async () => {
+    const bare = 'Q7xr2LmN9pVt4KsW8bYc3HdF6gJz1RqT5uAe0iOn';
+    put('.claude/projects/-proj/aaaaaaaa-1111-2222-3333-444444444444.jsonl', line(`value ${bare}`));
+    put('.claude/projects/-proj/bbbbbbbb-1111-2222-3333-444444444444.jsonl', line(`id AKIAQ7XR2LMN9PVT4KSW secret ${bare}`));
+    const r = await scanLocalTranscripts({ discover: discover() });
+    const aws = r.keys.filter((k) => k.rule === 'aws-secret-key');
+    expect(aws).toHaveLength(1);
+    expect(aws[0]!.files).toHaveLength(2);
+    expect(aws[0]!.unconfirmed).toBeUndefined();
+    // The secret-context row of the same value adds no row and no count.
+    expect(r.keys.filter((k) => k.rule === 'secret-context')).toHaveLength(0);
+    expect(r.unconfirmed).toBe(0);
+  });
+
   test('--verify-live without trufflehog stops with the command that installs it', async () => {
     put('.claude/projects/-proj/aaaaaaaa-1111-2222-3333-444444444444.jsonl', line(KEY));
     const saved = process.env.CHAT_RECALL_DETECTOR_DIR;

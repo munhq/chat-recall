@@ -539,7 +539,19 @@ function escapeHead(text: string, start: number, length: number): number {
 }
 
 /** Masked finding from the in-process pattern engine. */
-export interface RedactorFinding { rule: string; line: number; preview: string; }
+export interface RedactorFinding {
+  rule: string;
+  line: number;
+  preview: string;
+  /** Set when the `judge` of the caller said that only the shape or a nearby word makes it a key. */
+  unconfirmed?: true;
+}
+
+/**
+ * A verdict of the caller on one match, from its raw value and its place in the text. The value is
+ * given to the judge only, and the finding holds the masked preview as before.
+ */
+export type FindingJudge = (f: { rule: string; secret: string; text: string; at: number }) => 'keep' | 'unconfirmed' | 'drop';
 
 /** Last-4-only mask — the raw secret is never returned. */
 function maskSecret(s: string): string {
@@ -602,7 +614,7 @@ function makeLineResolver(text: string): (index: number) => number {
   };
 }
 
-export function scanTextForFindings(text: string, opts: { rules?: RedactionRule[] } = {}): RedactorFinding[] {
+export function scanTextForFindings(text: string, opts: { rules?: RedactionRule[]; judge?: FindingJudge } = {}): RedactorFinding[] {
   if (!text) return [];
   // activeRules(), not settingsView().rules: a rule served by the server must
   // both REDACT and be REPORTED. Using the narrower set here meant a pack rule
@@ -642,15 +654,20 @@ export function scanTextForFindings(text: string, opts: { rules?: RedactionRule[
       const span = `${at}:${secret.length}`;
       if (!seenSpans.has(span)) {
         seenSpans.add(span);
-        findings.push({ rule: r.label, line: lineAt(at), preview: maskSecret(secret) });
+        const verdict = opts.judge ? opts.judge({ rule: r.label, secret, text, at }) : 'keep';
+        if (verdict !== 'drop') {
+          findings.push({ rule: r.label, line: lineAt(at), preview: maskSecret(secret), ...(verdict === 'unconfirmed' ? { unconfirmed: true as const } : {}) });
+        }
       }
       if (re.lastIndex === m.index) re.lastIndex++; // guard zero-width (lookbehind matches)
     }
   }
   // Contextual bare-secret findings (same detector the redactor uses).
   for (const { start, end } of findContextualSecrets(text)) {
-    const line = lineAt(start);
-    findings.push({ rule: 'secret-context', line, preview: maskSecret(text.slice(start, end)) });
+    const secret = text.slice(start, end);
+    const verdict = opts.judge ? opts.judge({ rule: 'secret-context', secret, text, at: start }) : 'keep';
+    if (verdict === 'drop') continue;
+    findings.push({ rule: 'secret-context', line: lineAt(start), preview: maskSecret(secret), ...(verdict === 'unconfirmed' ? { unconfirmed: true as const } : {}) });
   }
   return findings;
 }

@@ -2428,8 +2428,9 @@ program
   .description('Find the API keys and other credentials in the AI-tool transcripts on this machine. Local: no account, no upload')
   .option('--verify-live', 'Ask the issuer of each key whether it still works (AWS, GitHub, Stripe, ...). Each key goes to its own issuer only')
   .option('--tool <tools>', 'Only these tools, comma-separated: claude, codex, cursor, opencode, agy, hermes, pi')
+  .option('--all', 'Also list the values that only their length or a nearby word makes a key')
   .option('--json', 'Print the result as JSON (masked previews only)')
-  .action(async (opts: { verifyLive?: boolean; tool?: string; json?: boolean }) => {
+  .action(async (opts: { verifyLive?: boolean; tool?: string; all?: boolean; json?: boolean }) => {
     const { scanLocalTranscripts } = await import('@chat-recall/engine/core/local-scan.js');
     type Tool = NonNullable<NonNullable<Parameters<typeof scanLocalTranscripts>[0]>['tools']>[number];
     const KNOWN: Tool[] = ['claude', 'codex', 'cursor', 'opencode', 'agy', 'hermes', 'pi'];
@@ -2450,6 +2451,7 @@ program
       result = await scanLocalTranscripts({
         tools,
         verifyLive: opts.verifyLive,
+        all: opts.all,
         onFile: (done, total) => {
           if (!tty || Date.now() - last < 200) return;
           last = Date.now();
@@ -2470,8 +2472,13 @@ program
     const mb = (result.bytesScanned / 1024 / 1024).toFixed(0);
     const tools_ = result.homes.map((h) => `${h.tool} ${h.files}`).join(', ');
     console.log(chalk.bold(`Scanned ${result.filesScanned} transcripts (${mb} MB) on this machine`) + chalk.dim(tools_ ? `  ${tools_}` : ''));
+    const unconfirmedLine = () => {
+      if (opts.all || result.unconfirmed === 0) return;
+      console.log(chalk.dim(`  ${result.unconfirmed} more values look like keys only by their length or a nearby word. Run with --all to list them.`));
+    };
     if (result.keys.length === 0) {
       console.log(chalk.green('  No credentials found.'));
+      unconfirmedLine();
       process.exit(0);
     }
     const day = (ms: number) => (ms ? new Date(ms).toISOString().slice(0, 10) : '');
@@ -2489,6 +2496,7 @@ program
       + (result.liveKeys === undefined
         ? chalk.dim('  Run with --verify-live to ask each issuer which keys still work.')
         : (result.liveKeys > 0 ? chalk.red.bold(`  ${result.liveKeys} still work: rotate them.`) : chalk.green('  None still works.'))));
+    unconfirmedLine();
     process.exit(exitCode);
   });
 

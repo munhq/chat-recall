@@ -66,6 +66,10 @@ It reads the transcripts that your AI tools wrote on this machine and lists each
 private key in them: the severity, the type, the last 4 characters, how many transcripts hold it,
 when it was last seen, and where to rotate it. No account, no upload.
 
+A placeholder such as `<password>` or `${API_KEY}` is not listed. A value that only its length or a
+nearby word makes a key (for example a bare 40-character string with no AWS key ID near it) is
+counted on one line, and `--all` lists it.
+
 ```bash
 npx chat-recall detectors install trufflehog
 npx chat-recall scan --verify-live

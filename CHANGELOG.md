@@ -2,6 +2,10 @@
 
 All notable changes are tracked here, newest first. Versioning follows [SemVer](https://semver.org).
 
+## [0.7.91] — 2026-12-12
+### Fixed
+- **`chat-recall scan` reports the keys and not their stand-ins.** On one machine 0.7.90 reported 6,039 keys in 12,992 transcripts, and most were no key: any 40-character value counted as an AWS secret, every value next to the word "token" counted, and `<password>`, `${API_KEY}`, `your-api-key-here` and `...` counted as credentials. The scan now drops a placeholder, and it lists a bare 40-character value as an AWS secret only when an AWS key ID or the AWS variable name is within 300 characters. A value that only its length or a nearby word makes a key is counted on one line, and `--all` lists it. On the same machine the scan reports 791 keys, 82 of them critical, and 4,561 unconfirmed values. `--verify-live` sends the unconfirmed values to their issuers too, and a value that its issuer accepts is reported. The redactor hides the same matches as before.
+
 ## [0.7.90] — 2026-12-12
 ### Added
 - **`chat-recall scan` finds the credentials in the transcripts of this machine.** It reads the transcripts of every AI tool that `chat-recall sources` finds (Claude Code, Codex, Cursor, OpenCode, Antigravity, Hermes, Pi), runs the builtin secret rules over them, and prints each key once: its severity, its type, the last 4 characters, the number of transcripts that hold it, the day it was last seen and where to rotate it. It needs no account, and nothing leaves the machine. `--verify-live` asks the issuer of each key whether it still works, through the managed trufflehog (`chat-recall detectors install trufflehog`); each key goes to its own issuer only. The exit code is 1 when a key still works, 2 when the scan failed, and 0 otherwise. `--json` prints the result with masked previews only, and `--tool` limits the scan to some tools.
