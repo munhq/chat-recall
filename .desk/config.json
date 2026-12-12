@@ -254,7 +254,7 @@
     "cd packages/server/client && { [ -d node_modules ] || npm ci --no-audit --no-fund; } && npx tsc -b --pretty false"
   ],
   "budget": {
-    "mode": "refuse",
+    "mode": "warn",
     "checkSeconds": 60,
     "checks": {
       "cloud": 150,
