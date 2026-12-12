@@ -81,8 +81,7 @@
       "changeArg": "GIT_SHA",
       "secrets": [
         "npmtoken",
-        "privatenames",
-        "glitchtipdsn"
+        "privatenames"
       ],
       "tags": [
         "main"
@@ -212,11 +211,10 @@
     },
     {
       "name": "cloud",
-      "command": "sh .desk/workflows/buck-base/scripts/buck-run.sh build $(sh scripts/mounts-hash.sh) //:cloud-image",
+      "command": "sh .desk/workflows/buck-base/scripts/buck-run.sh build $(sh scripts/mounts-hash.sh) //:site_overlay //:client_dist_cloud",
       "secrets": {
         "NODE_AUTH_TOKEN": "npmtoken",
-        "CHAT_RECALL_PRIVATE_NAMES": "privatenames",
-        "VITE_GLITCHTIP_DSN": "glitchtipdsn"
+        "CHAT_RECALL_PRIVATE_NAMES": "privatenames"
       },
       "timeoutMinutes": 40,
       "paths": [

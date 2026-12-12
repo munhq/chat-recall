@@ -120,11 +120,23 @@ node_action(
     priority = 4,
 )
 
+# The two engine modules that the web client imports (the secret classifier and the resume command), compiled alone. They
+# import nothing, so a change elsewhere in the engine leaves this output, both clients and the design audit in the cache.
+CLIENT_ENGINE = ["packages/engine/src/core/secret-classify.ts", "packages/engine/src/core/resume-command.ts"]
+node_action(
+    name = "client_engine",
+    srcs = CLIENT_ENGINE + ["tsconfig.base.json", "package.json"],
+    cmd = "npx tsc --target ES2022 --module NodeNext --moduleResolution NodeNext --strict --skipLibCheck --declaration --rootDir packages/engine/src --outDir client-engine " + " ".join(CLIENT_ENGINE),
+    directory = True,
+    result = "mkdir -p $O && cp -R client-engine/. $O/",
+    priority = 4,
+)
+
 # The web client: Vite with the engine in its node_modules, as the stage `client` did. VITE_CLOUD is empty for the self-host image.
 node_action(
     name = "client_dist",
     srcs = CLIENT + ["packages/engine/package.json"],
-    deps = {"engine": ":engine_dist"},
+    deps = {"engine": ":client_engine"},
     node_modules_target = ":client_modules",
     root = "packages/server/client",
     copy_modules = True,
@@ -171,7 +183,7 @@ action(
 # files: the site action reads the two folders from the project tree, and scripts/mounts-hash.sh gives their content hash as
 # `-c desk.site_hash` and `-c desk.ws_hash`, which are in the key of the action. The site actions run on the machine of the build, which has the secrets of the run in its environment: the list
 # of the private names (CHAT_RECALL_PRIVATE_NAMES, which only makes the generator refuse a page, so the output does not depend on its
-# value) and the key of the client (VITE_GLITCHTIP_DSN). They are no part of an action or of its key. Chromium is in the base of the runner.
+# value). It is no part of an action or of its key. Chromium is in the base of the runner.
 TOOLCHAIN = {"DESK_TOOLCHAIN": read_root_config("desk", "toolchain", "")}
 
 # The MCP tool and CLI references of the docs come from the built engine and CLI.
@@ -184,16 +196,16 @@ node_action(
     priority = 4,
 )
 
-# The web client built for the cloud: VITE_CLOUD is on, and the key of the client comes from the environment of the machine.
+# The web client built for the cloud: VITE_CLOUD is on. It reads nothing of the machine, so the build workers run it and
+# the cache keeps it.
 node_action(
     name = "client_dist_cloud",
     srcs = CLIENT + ["packages/engine/package.json"],
-    deps = {"engine": ":engine_dist"},
+    deps = {"engine": ":client_engine"},
     node_modules_target = ":client_modules",
     root = "packages/server/client",
     copy_modules = True,
     directory = True,
-    local_only = True,
     env = {"VITE_CLOUD": "1"},
     cmd = "mkdir -p node_modules/@chat-recall/engine && cp $B/packages/engine/package.json node_modules/@chat-recall/engine/package.json && cp -R $D_engine node_modules/@chat-recall/engine/dist && npm run build",
     result = "mkdir -p $O && cp -R dist/. $O/",
