@@ -1,180 +1,114 @@
-# Publish the CLI to npm with Trusted Publishing (OIDC) — no token, no OTP.
+# Publish the CLI (packages/cli, npm name chat-recall) on a version tag, with
+# npm trusted publishing (OIDC) and provenance, through the shared workflow of
+# munhq/.github. No npm token exists.
 #
-# npm is restricting 2FA-bypass tokens for direct publishing, so a stored
-# _authToken is a dead end for automation. This workflow proves its identity to
-# npm with a short-lived OIDC token minted by GitHub for this repo and this
-# workflow file, which is why `id-token: write` below is load-bearing.
+# npmjs.com -> chat-recall -> Settings -> Trusted Publisher: GitHub Actions,
+# owner munhq, repository chat-recall, workflow release-npm.yml. npm checks THIS
+# file's name, so it stays release-npm.yml. munhq/.github README.md has the rest.
 #
-# BEFORE THE FIRST RUN, configure the trusted publisher once, by hand:
-#   npmjs.com → Packages → chat-recall → Settings → Trusted publishing
-#   Publisher: GitHub Actions | Owner: munhq | Repo: chat-recall
-#   Workflow: release-npm.yml
-# That page only exists after the package has been published once, so the very
-# first publish has to happen from a laptop with an --otp code. Every release
-# after this is tokenless.
-#
-# Node 22 / npm 11.5.1 are MINIMUMS for OIDC — the rest of CI runs Node 20 and
-# would fail here with a confusing auth error rather than a version error.
+# The checks job holds what only this repository knows: the tests of the public
+# workspaces, and that server.json, the plugin manifests and the licence agree
+# with the tag. The publish waits for it, and the GitHub Release waits for the
+# publish.
 name: release-npm
 
 on:
   push:
-    tags: ['v*']
+    tags: ["v*"]
   workflow_dispatch:
     inputs:
-      dry_run:
-        description: 'Pack and validate, but do not publish'
+      dry-run:
+        description: Pack and check, but do not publish
         type: boolean
         default: true
 
-permissions:
-  contents: write        # create the GitHub Release object (see the last step).
-                         # `read` was enough while this workflow only pushed to
-                         # npm, and the tag then produced no Release at all.
-  id-token: write        # mint the OIDC token npm verifies. Without this the
-                         # publish fails as if the credentials were wrong.
+permissions: {}
 
 jobs:
-  publish:
+  checks:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
     steps:
-      - uses: actions/checkout@v4
-
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          # Node 24 BUNDLES npm 11.x, which is all trusted publishing needs
-          # (>= 11.5.1). Chosen so the workflow never upgrades npm in place.
-          #
-          # Two failed release runs came from trying: pinning node 22.14 with
-          # `npm i -g npm@latest` hit EBADENGINE when latest moved to 12.x, and
-          # pinning 22.22.2 then failed MODULE_NOT_FOUND because npm cannot
-          # reliably overwrite the npm that is currently executing it. Taking
-          # the bundled npm removes the whole class of problem.
-          node-version: '24'
-          registry-url: 'https://registry.npmjs.org'   # required: it writes the
-                                                       # .npmrc that the OIDC
-                                                       # exchange reads.
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24"
+          package-manager-cache: false
 
-      # Assert rather than install. If a future runner image ships an npm too
-      # old for OIDC, fail here with the reason instead of at the publish step
-      # with an authentication error that looks like a credentials problem.
-      - name: npm must support OIDC
-        run: |
-          V=$(npm --version); echo "npm $V, node $(node --version)"
-          node -e 'const [a,b,c]=process.argv[1].split(".").map(Number);
-            if (a>11 || (a===11 && (b>5 || (b===5 && c>=1)))) process.exit(0);
-            console.error(`::error::npm ${process.argv[1]} is too old for trusted publishing (need >= 11.5.1)`);
-            process.exit(1);' "$V"
-
-      # The package is built from the CLI and engine workspaces only. They hold no
-      # private kit, so installing them needs no token, and `assertNoKitCode` in
-      # the build fails when kit code reaches a bundle. The server and its tests
-      # run on desk, which holds the token for the private packages.
+      # The package is built from the CLI and engine workspaces only. They hold
+      # no private kit, so installing them needs no token, and `assertNoKitCode`
+      # in the build fails when kit code reaches a bundle. The server and its
+      # tests run on desk, which holds the token for the private packages.
       - run: npm ci -w packages/cli -w packages/engine --include-workspace-root
       - run: npm run build:public
       - run: npx vitest run packages/cli packages/engine
 
-      # The tag must match the version being published, or a mistyped tag ships
-      # the wrong version under the right name — unfixable, since npm forbids
-      # reusing a version number.
-      - name: Tag must match packages/cli/package.json
-        if: startsWith(github.ref, 'refs/tags/v')
-        run: |
-          PKG=$(node -p "require('./packages/cli/package.json').version")
-          TAG="${GITHUB_REF_NAME#v}"
-          echo "package=$PKG tag=$TAG"
-          [ "$PKG" = "$TAG" ] || { echo "::error::tag v$TAG != package $PKG"; exit 1; }
-
       # server.json is what the MCP registry publishes, and the registry workflow
-      # reads the version out of it independently of this one. Nothing bumped it
-      # for five releases: the registry advertised 0.5.6 while npm served 0.5.11,
-      # and because a duplicate version counts as success there, every run was
-      # green. Fail the release instead of shipping a listing that points at the
-      # wrong tarball.
-      - name: server.json must match the tag
-        if: startsWith(github.ref, 'refs/tags/v')
-        run: |
-          TAG="${GITHUB_REF_NAME#v}"
-          TOP=$(node -p "require('./server.json').version")
-          echo "server.json=$TOP tag=$TAG"
-          [ "$TOP" = "$TAG" ] || { echo "::error::server.json says $TOP, tag is v$TAG — bump server.json"; exit 1; }
-          node -e '
-            const m = require("./server.json");
-            const tag = process.argv[1];
-            for (const p of m.packages || []) {
-              if (p.version !== tag) {
-                console.error(`::error::server.json packages[${p.identifier || "?"}] is ${p.version}, tag is ${tag}`);
-                process.exit(1);
-              }
-            }
-          ' "$TAG"
-
+      # reads its version on its own. Nothing bumped it for five releases while
+      # every run was green, so a mismatch fails the release.
       # The plugin manifests drift the same way and are read by two directories:
       # plugin.json by the Anthropic plugin directory, the Cursor marketplace
-      # manifest by Cursor. Both sat behind the CLI for releases without anything
-      # going red. `npm run version:sync` writes all of them from one number.
-      - name: plugin manifests must match the tag
-        if: startsWith(github.ref, 'refs/tags/v')
+      # manifest by Cursor. `npm run version:sync` writes all of them.
+      - name: server.json and the plugin manifests match the tag
+        if: github.ref_type == 'tag'
         run: |
-          TAG="${GITHUB_REF_NAME#v}"
           node -e '
-            const tag = process.argv[1];
+            const tag = process.env.GITHUB_REF_NAME.replace(/^v/, "");
+            const s = require("./server.json");
             const checks = [
+              ["server.json", s.version],
+              ...(s.packages || []).map((p, i) => [`server.json packages[${p.identifier || i}]`, p.version]),
               ["plugin/.claude-plugin/plugin.json", require("./plugin/.claude-plugin/plugin.json").version],
               [".cursor-plugin/marketplace.json", require("./.cursor-plugin/marketplace.json").metadata.version],
             ];
             let bad = 0;
             for (const [file, v] of checks) {
-              if (v !== tag) { console.error(`::error::${file} says ${v}, tag is v${tag} — run npm run version:sync`); bad = 1; }
+              if (v !== tag) { console.error(`::error::${file} says ${v}, tag is v${tag}, run npm run version:sync`); bad = 1; }
             }
             process.exit(bad);
-          ' "$TAG"
+          '
 
-      # Refuse to ship a licence we did not choose. The manifest shipped "MIT"
-      # for months; publishing that once makes that version MIT forever and
-      # hands anyone the right to resell it.
-      - name: Licence must not be MIT
+      # Refuse to ship a licence we did not choose. Publishing "MIT" once makes
+      # that version MIT forever.
+      - name: The licence is not MIT
         run: |
           LIC=$(node -p "require('./packages/cli/package.json').license")
           echo "license=$LIC"
-          [ "$LIC" != "MIT" ] || { echo "::error::licence is still MIT — set it before releasing"; exit 1; }
+          [ "$LIC" != "MIT" ] || { echo "::error::licence is still MIT, set it before releasing"; exit 1; }
 
-      - name: Pack (dry run)
-        if: inputs.dry_run
-        run: npm publish -w chat-recall --dry-run --access public
+  publish:
+    needs: checks
+    permissions:
+      contents: read
+      id-token: write
+    uses: munhq/.github/.github/workflows/npm-publish.yml@c55e73cf8e19c318638976e5c0b1c70f441d3d52 # 2026-12-18
+    with:
+      package-dir: packages/cli
+      install-command: npm ci -w packages/cli -w packages/engine --include-workspace-root
+      build-command: npm run build:public
+      dry-run: ${{ inputs.dry-run || false }}
 
-      # --provenance attests that the tarball came from this commit and this
-      # workflow, which is the main reason to publish from CI at all. It requires
-      # a PUBLIC repo: npm cannot verify an attestation whose source nobody can
-      # read, so passing it from a private repo fails the publish outright.
-      #
-      # Decided at run time from the repository's own visibility rather than a
-      # hand-maintained flag, so making the repo public starts producing
-      # provenance with no edit here, and nobody has to remember this exists.
-      - name: Publish
-        if: '!inputs.dry_run'
-        run: |
-          if [ "${{ github.event.repository.private }}" = "false" ]; then
-            echo "public repo — publishing with provenance"
-            npm publish -w chat-recall --access public --provenance
-          else
-            echo "::warning::repo is private, publishing WITHOUT provenance — make it public to get attestations"
-            npm publish -w chat-recall --access public
-          fi
-
-      # A tag is not a release. Publishing to npm left the repo's Releases page
-      # showing the PREVIOUS version, and everything that reads releases rather
-      # than tags — Glama's maintenance grade says "no stable releases found",
-      # dependency tooling, anyone browsing the repo — saw nothing ship.
-      #
-      # The body is this version's CHANGELOG section, extracted rather than
-      # retyped: release notes that restate the changelog by hand disagree with
-      # it within two releases. A missing section is not fatal — the release
-      # still gets cut, with a pointer — because blocking a published npm
-      # version on prose would leave npm and GitHub disagreeing about what
-      # exists, which is worse.
+  # A tag is not a release. Everything that reads releases rather than tags
+  # (Glama's maintenance grade, dependency tooling, the Releases page) sees
+  # nothing ship without this. The body is this version's CHANGELOG section,
+  # extracted rather than retyped. A missing section still cuts the release,
+  # with a pointer, so npm and GitHub never disagree about what exists.
+  github-release:
+    needs: publish
+    if: github.ref_type == 'tag' && !inputs.dry-run
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Cut the GitHub Release
-        if: startsWith(github.ref, 'refs/tags/v') && !inputs.dry_run
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -183,14 +117,13 @@ jobs:
             const fs = require("fs");
             const ver = process.argv[1];
             const md = fs.readFileSync("CHANGELOG.md", "utf8");
-            // From this version heading to the next version heading.
             const re = new RegExp(`^## \\[${ver.replace(/\./g, "\\.")}\\][^\\n]*\\n([\\s\\S]*?)(?=^## \\[|\\Z)`, "m");
             const m = re.exec(md);
-            fs.writeFileSync("RELEASE_NOTES.md", m
-              ? m[1].trim() + "\n"
-              : `See CHANGELOG.md for ${ver}.\n`);
+            fs.writeFileSync("RELEASE_NOTES.md", m ? m[1].trim() + "\n" : `See CHANGELOG.md for ${ver}.\n`);
           ' "$VER"
-          gh release create "$GITHUB_REF_NAME" \
-            --title "$GITHUB_REF_NAME" \
-            --notes-file RELEASE_NOTES.md \
-            --verify-tag
+          if gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "::notice::release $GITHUB_REF_NAME exists already"
+          else
+            gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \
+              --title "$GITHUB_REF_NAME" --notes-file RELEASE_NOTES.md --verify-tag
+          fi
