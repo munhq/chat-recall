@@ -18,7 +18,7 @@
  * CHAT_RECALL_MESSAGE_HOOK_DEBUG=1 writes the reason for each silent exit to
  * stderr, which Claude Code shows only in its debug output.
  */
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { mkdirSync, readFileSync, readdirSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { recallTarget } from '@chat-recall/engine/core/remote-target.js';
@@ -43,6 +43,16 @@ const BACKOFF_UNIT_MS = (() => {
   const v = Number(process.env.CHAT_RECALL_WAIT_BACKOFF_UNIT_MS);
   return Number.isFinite(v) && v > 0 ? v : 1000;
 })();
+const WAKE_GRACE_MS = (() => {
+  const v = Number(process.env.CHAT_RECALL_AGY_WAKE_GRACE_MS);
+  return Number.isFinite(v) && v > 0 ? v : 3000;
+})();
+const BUSY_WAIT_MS = (() => {
+  const v = Number(process.env.CHAT_RECALL_AGY_BUSY_WAIT_MS);
+  return Number.isFinite(v) && v > 0 ? v : 45_000;
+})();
+/** Sanity cap on `state.busy` so a SIGKILLed turn cannot pin the waiter forever. */
+const BUSY_TTL_MS = 30 * 60_000;
 
 type Target = { base: string; token: string };
 
@@ -175,6 +185,9 @@ async function turn(payload: HookPayload, target: Target, tool: HookTool): Promi
   if (!result.stdout) {
     const empty = emptyOutput(tool, plan.event);
     if (empty) await writeOut(process.stdout, empty);
+    if (tool === 'agy' && (plan.event === 'SessionStart' || plan.event === 'UserPromptSubmit' || plan.event === 'Stop')) {
+      ensureAgyWaiter(plan.sessionId, plan.cwd, processPid(payload));
+    }
     return;
   }
   // Acknowledge only after the messages are written out. If this process is
@@ -182,6 +195,9 @@ async function turn(payload: HookPayload, target: Target, tool: HookTool): Promi
   // lease ends: a message can arrive twice, and it is never lost.
   await writeOut(process.stdout, result.stdout);
   if (messages.length) await ack(target, plan.sessionId, messages);
+  if (tool === 'agy' && (plan.event === 'SessionStart' || plan.event === 'UserPromptSubmit' || plan.event === 'Stop')) {
+    ensureAgyWaiter(plan.sessionId, plan.cwd, processPid(payload));
+  }
 }
 
 // ── The waiter ──────────────────────────────────────────────────────────────
@@ -191,23 +207,28 @@ function alive(pid: number): boolean {
 }
 
 /**
- * The processes above this one that must stay alive: the parent and, when it
- * can be read, the grandparent. Claude Code may run the hook through a shell,
- * and a shell can outlive the Claude process that started it.
+ * The processes above this one that must stay alive: walk up to 6 ancestors
+ * on Linux so a hook started through a shell still reaches the AI tool process.
  */
 function ancestors(): number[] {
-  const out = [process.ppid];
-  try {
-    const stat = readFileSync(`/proc/${process.ppid}/stat`, 'utf-8');
-    const ppid = Number(stat.slice(stat.lastIndexOf(')') + 2).split(' ')[1]);
-    if (ppid > 1) out.push(ppid);
-  } catch {
-    // Windows has no ps that takes -o: the ps of Git Bash printed its usage to the hook's stderr.
-    if (process.platform === 'win32') return out;
+  const out: number[] = [];
+  let cur = process.ppid;
+  for (let i = 0; i < 6 && cur > 1; i += 1) {
+    out.push(cur);
     try {
-      const ppid = Number(execFileSync('ps', ['-o', 'ppid=', '-p', String(process.ppid)], { encoding: 'utf8', timeout: 2000, stdio: ['ignore', 'pipe', 'ignore'] }).trim());
-      if (ppid > 1) out.push(ppid);
-    } catch { /* the parent alone */ }
+      const stat = readFileSync(`/proc/${cur}/stat`, 'utf-8');
+      const next = Number(stat.slice(stat.lastIndexOf(')') + 2).split(' ')[1]);
+      if (!Number.isInteger(next) || next <= 1 || next === cur) break;
+      cur = next;
+    } catch {
+      if (i === 0 && process.platform !== 'win32') {
+        try {
+          const next = Number(execFileSync('ps', ['-o', 'ppid=', '-p', String(cur)], { encoding: 'utf8', timeout: 2000, stdio: ['ignore', 'pipe', 'ignore'] }).trim());
+          if (Number.isInteger(next) && next > 1) out.push(next);
+        } catch { /* the parent alone */ }
+      }
+      break;
+    }
   }
   return out;
 }
@@ -223,10 +244,94 @@ function processPid(payload: HookPayload): number | undefined {
   for (const pid of ancestors()) {
     try {
       const comm = readFileSync(`/proc/${pid}/comm`, 'utf-8').trim();
-      if (comm === 'opencode' || comm === 'claude' || comm === 'pi') return pid;
+      if (comm === 'opencode' || comm === 'claude' || comm === 'pi' || comm === 'agy' || comm.startsWith('antigravity')) return pid;
     } catch { /* gone, or no /proc */ }
   }
   return process.ppid > 1 ? process.ppid : undefined;
+}
+
+function hasLiveWaiter(sessionId: string): boolean {
+  try {
+    const pid = Number(readFileSync(join(stateDir(), `${sessionId}.waiter`), 'utf-8'));
+    return pid > 0 && pid !== process.pid && alive(pid);
+  } catch { return false; }
+}
+
+/**
+ * Start a detached waiter for an Antigravity session when none is running.
+ * The waiter long-polls the server and wakes the idle conversation through
+ * `agy --conversation <id> -p`.
+ */
+function ensureAgyWaiter(sessionId: string, cwd: string | undefined, watchPid: number | undefined): void {
+  if (process.env.CHAT_RECALL_AGY_WAKE === '1' || process.env.CHAT_RECALL_AGY_WAITER === '0') return;
+  if (hasLiveWaiter(sessionId)) return;
+  const entry = process.argv[1];
+  if (!entry) return;
+  const rawId = sessionId.startsWith('agy_') ? sessionId.slice(4) : sessionId;
+  const args = [entry, '--tool', 'agy', '--event', 'SessionStart', '--wait'];
+  if (watchPid && watchPid > 1) args.push('--watch-pid', String(watchPid));
+  try {
+    const child = spawn(process.execPath, args, {
+      detached: true,
+      stdio: ['pipe', 'ignore', 'ignore'],
+      env: process.env,
+    });
+    child.on('error', () => { /* hook stays silent */ });
+    child.stdin.end(JSON.stringify({ conversationId: rawId, cwd, workspacePaths: cwd ? [cwd] : [] }));
+    child.unref();
+  } catch { /* hook stays silent */ }
+}
+
+function isAgyBusy(sessionId: string, waking: boolean): boolean {
+  if (waking) return true;
+  const state = readState(sessionId);
+  return state.busy === true && (typeof state.busyAt !== 'number' || Date.now() - state.busyAt < BUSY_TTL_MS);
+}
+
+/** Run `agy --conversation <id> -p` to deliver a message to an idle Antigravity session. */
+function wakeAgySession(
+  sessionId: string,
+  cwd: string | undefined,
+  text: string,
+): { started: Promise<boolean>; done: Promise<boolean> } {
+  const bin = process.env.CHAT_RECALL_AGY_BIN || 'agy';
+  const rawId = sessionId.startsWith('agy_') ? sessionId.slice(4) : sessionId;
+  const mode = (process.env.CHAT_RECALL_AGY_WAKE_MODE || '').trim();
+  const args = ['--conversation', rawId, '--output-format', 'json', ...(mode ? ['--mode', mode] : []), '-p', text];
+  let resolveStarted!: (ok: boolean) => void;
+  let resolveDone!: (ok: boolean) => void;
+  const started = new Promise<boolean>((r) => { resolveStarted = r; });
+  const done = new Promise<boolean>((r) => { resolveDone = r; });
+  let startedSettled = false;
+  let doneSettled = false;
+  const settleStarted = (ok: boolean) => { if (!startedSettled) { startedSettled = true; resolveStarted(ok); } };
+  const settleDone = (ok: boolean) => { if (!doneSettled) { doneSettled = true; resolveDone(ok); } };
+  try {
+    const child = spawn(bin, args, {
+      cwd: cwd || process.cwd(),
+      stdio: ['ignore', 'ignore', 'ignore'],
+      env: { ...process.env, CHAT_RECALL_AGY_WAKE: '1' },
+    });
+    const grace = setTimeout(() => settleStarted(true), WAKE_GRACE_MS);
+    grace.unref?.();
+    child.on('error', (e) => {
+      clearTimeout(grace);
+      debug(`agy wake error: ${e.message}`);
+      settleStarted(false);
+      settleDone(false);
+    });
+    child.on('close', (code) => {
+      clearTimeout(grace);
+      const ok = code === 0;
+      settleStarted(ok);
+      settleDone(ok);
+    });
+  } catch (e) {
+    debug(`agy wake spawn failed: ${e instanceof Error ? e.message : String(e)}`);
+    settleStarted(false);
+    settleDone(false);
+  }
+  return { started, done };
 }
 
 /** Take the session's waiter slot; false when a live waiter already holds it. */
@@ -262,12 +367,21 @@ async function wait(payload: HookPayload, target: Target, tool: HookTool = 'clau
   // polls, so a channel that died hands delivery back here.
   if (channelOwnsSession(sessionId)) { debug('waiter: the channel is delivering for this session'); return 0; }
   if (!claimWaiter(sessionId)) { debug('waiter: another waiter runs for this session'); return supervised ? 76 : 0; }
-  const watch = ancestors();
+  const watchPidArg = Number(argValue('--watch-pid'));
+  const watch = Number.isInteger(watchPidArg) && watchPidArg > 1 ? [watchPidArg] : ancestors();
   let failures = 0;
   let notFound = 0;
+  let waking = false;
   try {
     for (;;) {
-      if (!watch.every(alive)) { debug('waiter: the session process is gone'); return 0; }
+      if (!watch.every(alive)) {
+        debug('waiter: the session process is gone');
+        if (tool === 'agy') {
+          await post(target, '/api/live-sessions/event', { sessionId, event: 'SessionEnd' }, 3000).catch(() => null);
+          removeFile(`${sessionId}.json`);
+        }
+        return 0;
+      }
       // Both hooks of a session start at SessionStart, and this one may claim
       // the slot a moment before the channel has the session id it needs. The
       // check at the top therefore cannot be the only one: it would leave two
@@ -309,6 +423,24 @@ async function wait(payload: HookPayload, target: Target, tool: HookTool = 'clau
         await ack(target, sessionId, messages);
         // Exit code 2 is what makes Claude Code wake the session with stderr.
         return 2;
+      }
+      if (tool === 'agy') {
+        if (isAgyBusy(sessionId, waking)) {
+          const stepMs = Math.min(500, Math.max(20, Math.floor(BUSY_WAIT_MS / 10)));
+          const deadline = Date.now() + BUSY_WAIT_MS;
+          while (Date.now() < deadline && watch.every(alive) && isAgyBusy(sessionId, waking)) {
+            await new Promise((res) => setTimeout(res, stepMs));
+          }
+          if (!watch.every(alive) || isAgyBusy(sessionId, waking)) continue;
+        }
+        const cwd = typeof payload.cwd === 'string' && payload.cwd ? payload.cwd : undefined;
+        waking = true;
+        const wake = wakeAgySession(sessionId, cwd, text.trimEnd());
+        void wake.done.finally(() => { waking = false; });
+        const started = await wake.started;
+        if (started) await ack(target, sessionId, messages);
+        else await new Promise((res) => setTimeout(res, Math.min(5000, BACKOFF_UNIT_MS * 5)));
+        continue;
       }
       await writeOut(process.stdout, text);
       await ack(target, sessionId, messages);
@@ -442,7 +574,7 @@ async function main(): Promise<number> {
   const target = recallTarget();
   if (!target) { debug('no login: run `chat-recall login`'); return 0; }
   if (process.argv.includes('--wait')) {
-    return toolArg === 'claude' || PLUGIN_WAITERS.has(toolArg)
+    return toolArg === 'claude' || toolArg === 'agy' || PLUGIN_WAITERS.has(toolArg)
       ? wait(payload, target, toolArg, process.argv.includes('--supervised'))
       : 0;
   }

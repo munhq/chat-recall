@@ -279,12 +279,12 @@ receive messages. The installer writes it only for a tool that is installed:
 | Tool | Where | When a message arrives in the session |
 |---|---|---|
 | Codex | `~/.codex/hooks.json` | At the next prompt. Approve the hook once with `/hooks` in Codex. |
-| Antigravity | `~/.gemini/config/hooks.json` | At the next prompt |
+| Antigravity | `~/.gemini/config/hooks.json` | At `Stop`, and within a few seconds when idle |
 | Cursor | `~/.cursor/hooks.json` | When the agent stops, as a follow-up prompt |
 | opencode | `~/.config/opencode/plugins/chat-recall-messages.js` | Within a few seconds, also when the session is idle |
 | pi | `~/.pi/agent/extensions/chat-recall-messages.js` | Within a few seconds, also when the session is idle |
 
-Claude Code, opencode and pi wake an idle session. In Codex, Antigravity and Cursor, an
+Claude Code, Antigravity, opencode and pi wake an idle session. In Codex and Cursor, an
 idle session reads its messages when its user types next. `chat-recall doctor` shows the
 hook of each tool.
 
@@ -298,8 +298,8 @@ tell me when both are done".
   linked to its parent. `claude attach <id>` opens it.
 - `recall_message_send` sends to a session by id, name or folder, or to
   `parent`, `children` or `group`, also in another AI tool. Claude Code wakes an
-  idle recipient within about a second, and OpenCode and pi within a few
-  seconds. Codex and Antigravity read the message at the next prompt, and Cursor
+  idle recipient within about a second, and Antigravity, OpenCode and pi within a few
+  seconds. Codex reads the message at the next prompt, and Cursor
   when the agent stops.
 - `recall_session_status` lists the sessions: what each works on, its board
   cards, and whether it is working, idle, waiting for a permission prompt, or

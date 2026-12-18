@@ -1,5 +1,5 @@
 import { describe, test, expect } from 'vitest';
-import { EMPTY_STATE, planRun, processKindOf, renderRun, renderWake, type HookState } from './message-hook-core.js';
+import { EMPTY_STATE, normalizePayload, planRun, processKindOf, renderRun, renderWake, type HookState } from './message-hook-core.js';
 import type { WireMessage } from '@chat-recall/engine/core/session-messages.js';
 
 const SID = '11111111-0000-4000-8000-000000000001';
@@ -105,5 +105,46 @@ describe('renderWake', () => {
     expect(text).toContain('<!-- chat-recall-messages -->');
     expect(text).toContain('From lead (11111111)');
     expect(text).toContain('> Run the tests.');
+  });
+});
+
+describe('agy Stop continuation', () => {
+  test('normalizePayload reads continuationActive and cwd for agy', () => {
+    const p1 = normalizePayload('agy', { conversationId: SID, cwd: '/tmp/work', continuationActive: false }, 'Stop');
+    expect(p1).toEqual({ session_id: `agy_${SID}`, hook_event_name: 'Stop', cwd: '/tmp/work', stop_hook_active: false });
+    const p2 = normalizePayload('agy', { conversationId: SID, workspacePaths: ['/tmp/ws'], continuationActive: true }, 'Stop');
+    expect(p2).toEqual({ session_id: `agy_${SID}`, hook_event_name: 'Stop', cwd: '/tmp/ws', stop_hook_active: true });
+  });
+
+  test('agy Stop delivers waiting messages with decision continue once per turn', () => {
+    const p = normalizePayload('agy', { conversationId: SID, cwd: '/tmp/work', continuationActive: false }, 'Stop')!;
+    const plan = planRun(p, introduced, 'agy')!;
+    expect(plan.take).toBe(true);
+    const r = renderRun(plan, [msg()], introduced, NOW, new Map([[PARENT, 'lead']]), 'agy');
+    const out = JSON.parse(r.stdout);
+    expect(out.decision).toBe('continue');
+    expect(out.reason).toContain('Run the tests.');
+    expect(r.state.stopBlocked).toBe(true);
+
+    const pActive = normalizePayload('agy', { conversationId: SID, cwd: '/tmp/work', continuationActive: true }, 'Stop')!;
+    expect(planRun(pActive, introduced, 'agy')?.take).toBe(false);
+  });
+
+  test('renderRun tracks busy and busyAt across SessionStart, UserPromptSubmit, and Stop', () => {
+    const start = renderRun({ sessionId: SID, event: 'SessionStart', take: true }, [], EMPTY_STATE, NOW);
+    expect(start.state.busy).toBe(false);
+    expect(start.state.busyAt).toBeUndefined();
+
+    const prompt = renderRun({ sessionId: SID, event: 'UserPromptSubmit', take: true }, [], start.state, NOW + 100);
+    expect(prompt.state.busy).toBe(true);
+    expect(prompt.state.busyAt).toBe(NOW + 100);
+
+    const stopContinue = renderRun({ sessionId: SID, event: 'Stop', take: true }, [msg()], prompt.state, NOW + 200, new Map(), 'agy');
+    expect(stopContinue.state.busy).toBe(true);
+    expect(stopContinue.state.busyAt).toBe(NOW + 200);
+
+    const stopIdle = renderRun({ sessionId: SID, event: 'Stop', take: false }, [], stopContinue.state, NOW + 300, new Map(), 'agy');
+    expect(stopIdle.state.busy).toBe(false);
+    expect(stopIdle.state.busyAt).toBeUndefined();
   });
 });

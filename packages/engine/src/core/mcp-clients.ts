@@ -69,9 +69,9 @@ function launchCommand(spec: McpLaunchSpec): string {
  * The URL entry each client reads, in the shape it expects under `mcpServers`.
  *
  * Claude Code names the transport `http` and takes a command that prints the
- * header (`headersHelper`). Gemini's shape, which Antigravity shares, calls the
- * URL `httpUrl`. Cursor takes a static `Authorization` header. Pi runs its own
- * OAuth flow, so it reads the bare URL and nothing else.
+ * header (`headersHelper`). Antigravity and Cursor read `url` and a static
+ * `Authorization` header. Pi runs its own OAuth flow, so it reads the bare URL
+ * and nothing else.
  */
 function remoteMcpServersEntry(id: McpClientId, spec: McpLaunchSpec): Record<string, unknown> {
   const headers = spec.authorization ? { headers: { Authorization: spec.authorization } } : {};
@@ -79,7 +79,7 @@ function remoteMcpServersEntry(id: McpClientId, spec: McpLaunchSpec): Record<str
     // Claude Code is the one that runs a command for the header at every start,
     // so the token stays out of the config file it writes.
     case 'claude': return { type: 'http', url: spec.url, ...(spec.headersHelper ? { headersHelper: spec.headersHelper } : headers) };
-    case 'agy': return { httpUrl: spec.url, ...headers };
+    case 'agy': return { url: spec.url, ...headers };
     case 'cursor': return { url: spec.url, ...headers };
     default: return { url: spec.url };
   }

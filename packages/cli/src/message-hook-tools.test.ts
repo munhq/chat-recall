@@ -34,7 +34,7 @@ describe('Antigravity', () => {
 
   test('the event comes from the registration, and the session id gets the prefix', () => {
     expect(normalizePayload('agy', base, 'SessionStart'))
-      .toEqual({ session_id: `agy_${UUID}`, hook_event_name: 'SessionStart', cwd: '/home/user/code/example' });
+      .toEqual({ session_id: `agy_${UUID}`, hook_event_name: 'SessionStart', cwd: '/home/user/code/example', stop_hook_active: false });
     expect(normalizePayload('agy', { ...base, invocationNum: 0 }, 'PreInvocation')?.hook_event_name).toBe('UserPromptSubmit');
     expect(normalizePayload('agy', base, 'Stop')?.hook_event_name).toBe('Stop');
   });
@@ -44,12 +44,17 @@ describe('Antigravity', () => {
     expect(normalizePayload('agy', base, undefined)).toBeNull();
   });
 
-  test('messages go out as an injected step, and a Stop takes none', () => {
+  test('messages go out as an injected step, and Stop continues once per turn', () => {
     const plan = planRun(normalizePayload('agy', { ...base, invocationNum: 0 }, 'PreInvocation')!, introduced, 'agy')!;
     expect(plan.take).toBe(true);
     const out = JSON.parse(renderRun(plan, [msg], introduced, NOW, new Map(), 'agy').stdout);
     expect(out.injectSteps[0].userMessage).toContain('Run the tests.');
-    expect(planRun(normalizePayload('agy', base, 'Stop')!, introduced, 'agy')!.take).toBe(false);
+    const stopPlan = planRun(normalizePayload('agy', base, 'Stop')!, introduced, 'agy')!;
+    expect(stopPlan.take).toBe(true);
+    const stopOut = JSON.parse(renderRun(stopPlan, [msg], introduced, NOW, new Map(), 'agy').stdout);
+    expect(stopOut.decision).toBe('continue');
+    expect(stopOut.reason).toContain('Run the tests.');
+    expect(planRun(normalizePayload('agy', { ...base, continuationActive: true }, 'Stop')!, introduced, 'agy')!.take).toBe(false);
   });
 });
 

@@ -360,7 +360,7 @@ describe('registerMcpEverywhere with a hosted server', () => {
     expect(readJson(join(home, '.cursor', 'mcp.json')).mcpServers['chat-recall'])
       .toEqual({ url: HOSTED.url, headers: { Authorization: HOSTED.authorization } });
     expect(readJson(join(home, '.gemini', 'config', 'mcp_config.json')).mcpServers['chat-recall'])
-      .toEqual({ httpUrl: HOSTED.url, headers: { Authorization: HOSTED.authorization } });
+      .toEqual({ url: HOSTED.url, headers: { Authorization: HOSTED.authorization } });
     expect(readJson(join(home, '.pi', 'agent', 'mcp.json')).mcpServers['chat-recall'])
       .toEqual({ url: HOSTED.url });
     expect(readJson(join(home, '.config', 'opencode', 'opencode.json')).mcp['chat-recall'])

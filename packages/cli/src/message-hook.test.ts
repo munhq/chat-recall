@@ -6,7 +6,7 @@
 import { describe, test, expect, beforeEach, afterEach } from 'vitest';
 import { spawn } from 'node:child_process';
 import { createServer, type Server } from 'node:http';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -45,11 +45,22 @@ afterEach(async () => {
   rmSync(root, { recursive: true, force: true });
 });
 
-function runHook(args: string[], payload: unknown): Promise<{ code: number | null; stdout: string; stderr: string; ms: number }> {
+function runHook(
+  args: string[],
+  payload: unknown,
+  extraEnv: Record<string, string> = {},
+): Promise<{ code: number | null; stdout: string; stderr: string; ms: number }> {
   return new Promise((resolve) => {
     const started = Date.now();
     const child = spawn(process.execPath, [HOOK, ...args], {
-      env: { ...process.env, CHAT_RECALL_DATA_DIR: join(root, 'data'), CHAT_RECALL_TOKEN: '', CHAT_RECALL_SERVER: '', CHAT_RECALL_WAIT_BACKOFF_UNIT_MS: '10' },
+      env: {
+        ...process.env,
+        CHAT_RECALL_DATA_DIR: join(root, 'data'),
+        CHAT_RECALL_TOKEN: '',
+        CHAT_RECALL_SERVER: '',
+        CHAT_RECALL_WAIT_BACKOFF_UNIT_MS: '10',
+        ...extraEnv,
+      },
     });
     let stdout = ''; let stderr = '';
     child.stdout.on('data', (c) => { stdout += c; });
@@ -191,5 +202,127 @@ describe.skipIf(!existsSync(HOOK))('message hook, the TUI modes', () => {
     const acked = await runHook(['--tool', 'opencode', '--ack'], { session_id: TUI, ids: ['m_1', 'm_2'] });
     expect(acked.code).toBe(0);
     expect(calls).toEqual([{ path: '/api/live-sessions/ack', body: { sessionId: TUI, ids: ['m_1', 'm_2'] } }]);
+  }, 20_000);
+});
+
+describe.skipIf(!existsSync(HOOK))('message hook, agy waiter', () => {
+  const AGY_SID = `agy_${SID}`;
+
+  function writeMockAgy(scriptBody: string, shebang = '#!/bin/sh'): string {
+    const bin = join(root, 'mock-agy');
+    writeFileSync(bin, `${shebang}\n${scriptBody}\n`);
+    chmodSync(bin, 0o755);
+    return bin;
+  }
+
+  test('wakes idle agy session and acks after grace period before long-running turn finishes', async () => {
+    const record = join(root, 'agy-called.json');
+    const bin = writeMockAgy(
+      `const fs = require('node:fs');\nfs.writeFileSync(${JSON.stringify(record)}, JSON.stringify({ argv: process.argv.slice(2), wake: process.env.CHAT_RECALL_AGY_WAKE, cwd: process.cwd() }));\nsetTimeout(() => {}, 1500);`,
+      `#!${process.execPath}`,
+    );
+    let waitCalls = 0;
+    let ackedAt = 0;
+    handler = (path) => {
+      if (path === '/api/live-sessions/wait') {
+        waitCalls += 1;
+        return waitCalls === 1
+          ? { status: 200, json: { ended: false, messages: [message], labels: { [PARENT]: 'lead' } } }
+          : { status: 200, json: { ended: true, messages: [] } };
+      }
+      if (path === '/api/live-sessions/ack') ackedAt = Date.now();
+      return { status: 200, json: { acked: 1 } };
+    };
+    const startedAt = Date.now();
+    const r = await runHook(
+      ['--tool', 'agy', '--event', 'SessionStart', '--wait'],
+      { conversationId: SID, workspacePaths: [root] },
+      { CHAT_RECALL_AGY_BIN: bin, CHAT_RECALL_AGY_WAKE_GRACE_MS: '250' },
+    );
+    expect(r.code).toBe(0);
+    expect(ackedAt).toBeGreaterThan(0);
+    expect(ackedAt - startedAt).toBeLessThan(1200);
+    const called = JSON.parse(readFileSync(record, 'utf-8'));
+    expect(called.wake).toBe('1');
+    expect(called.cwd).toBe(root);
+    expect(called.argv.slice(0, 5)).toEqual(['--conversation', SID, '--output-format', 'json', '-p']);
+    expect(called.argv[5]).toContain('> Run the tests.');
+    expect(calls.filter((c) => c.path === '/api/live-sessions/ack')).toHaveLength(1);
+  }, 20_000);
+
+  test('does not ack when agy exits non-zero before grace period', async () => {
+    const bin = writeMockAgy('exit 1');
+    let waitCalls = 0;
+    handler = (path) => {
+      if (path === '/api/live-sessions/wait') {
+        waitCalls += 1;
+        return waitCalls === 1
+          ? { status: 200, json: { ended: false, messages: [message], labels: {} } }
+          : { status: 200, json: { ended: true, messages: [] } };
+      }
+      return { status: 200, json: { acked: 1 } };
+    };
+    const r = await runHook(
+      ['--tool', 'agy', '--event', 'SessionStart', '--wait'],
+      { conversationId: SID, workspacePaths: [root] },
+      { CHAT_RECALL_AGY_BIN: bin, CHAT_RECALL_AGY_WAKE_GRACE_MS: '200', CHAT_RECALL_WAIT_BACKOFF_UNIT_MS: '10' },
+    );
+    expect(r.code).toBe(0);
+    expect(calls.filter((c) => c.path === '/api/live-sessions/ack')).toHaveLength(0);
+  }, 20_000);
+
+  test('waits while state.busy is true and wakes once busy clears', async () => {
+    const record = join(root, 'agy-busy.json');
+    const bin = writeMockAgy(
+      `require('node:fs').writeFileSync(${JSON.stringify(record)}, String(Date.now()));`,
+      `#!${process.execPath}`,
+    );
+    const stateDir = join(root, 'data', 'hook-state', 'messages');
+    mkdirSync(stateDir, { recursive: true });
+    const stateFile = join(stateDir, `${AGY_SID}.json`);
+    writeFileSync(stateFile, JSON.stringify({ introduced: true, stopBlocked: false, busy: true, busyAt: Date.now() }));
+    const flipAt = Date.now() + 150;
+    setTimeout(() => {
+      writeFileSync(stateFile, JSON.stringify({ introduced: true, stopBlocked: false, busy: false }));
+    }, 150);
+
+    let waitCalls = 0;
+    handler = (path) => {
+      if (path === '/api/live-sessions/wait') {
+        waitCalls += 1;
+        return waitCalls === 1
+          ? { status: 200, json: { ended: false, messages: [message], labels: {} } }
+          : { status: 200, json: { ended: true, messages: [] } };
+      }
+      return { status: 200, json: { acked: 1 } };
+    };
+    const r = await runHook(
+      ['--tool', 'agy', '--event', 'SessionStart', '--wait'],
+      { conversationId: SID, workspacePaths: [root] },
+      { CHAT_RECALL_AGY_BIN: bin, CHAT_RECALL_AGY_WAKE_GRACE_MS: '50', CHAT_RECALL_AGY_BUSY_WAIT_MS: '2000' },
+    );
+    expect(r.code).toBe(0);
+    const wokeAt = Number(readFileSync(record, 'utf-8'));
+    expect(wokeAt).toBeGreaterThanOrEqual(flipAt - 20);
+    expect(calls.filter((c) => c.path === '/api/live-sessions/ack')).toHaveLength(1);
+  }, 20_000);
+
+  test('posts SessionEnd and removes state file when watched agy PID exits', async () => {
+    const stateDir = join(root, 'data', 'hook-state', 'messages');
+    mkdirSync(stateDir, { recursive: true });
+    const stateFile = join(stateDir, `${AGY_SID}.json`);
+    writeFileSync(stateFile, JSON.stringify({ introduced: true, stopBlocked: false }));
+    const deadPid = await new Promise<number>((resolve) => {
+      const child = spawn(process.execPath, ['-e', '']);
+      child.on('close', () => resolve(child.pid!));
+    });
+    handler = () => ({ status: 200, json: { ok: true } });
+    const r = await runHook(
+      ['--tool', 'agy', '--event', 'SessionStart', '--wait', '--watch-pid', String(deadPid)],
+      { conversationId: SID, workspacePaths: [root] },
+    );
+    expect(r.code).toBe(0);
+    expect(calls).toEqual([{ path: '/api/live-sessions/event', body: { sessionId: AGY_SID, event: 'SessionEnd' } }]);
+    expect(existsSync(stateFile)).toBe(false);
   }, 20_000);
 });

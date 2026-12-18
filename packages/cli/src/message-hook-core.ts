@@ -39,15 +39,16 @@ export const SESSION_PREFIX: Record<HookTool, string> = {
  * The events at which each tool adds the hook's text to the session. A Stop in
  * the set continues the agent with the messages.
  *
- * Antigravity injects steps at SessionStart and before a model call, and its
- * Stop has no continuation. Cursor adds context at sessionStart and submits a
- * follow-up at stop; beforeSubmitPrompt can only allow or refuse the prompt.
- * The opencode plugin and the pi extension add text to the prompt.
+ * Antigravity injects steps at SessionStart and before a model call, and
+ * continues at Stop with `decision: "continue"`. Cursor adds context at
+ * sessionStart and submits a follow-up at stop; beforeSubmitPrompt can only
+ * allow or refuse the prompt. The opencode plugin and the pi extension add
+ * text to the prompt.
  */
 const DELIVERS: Record<HookTool, ReadonlySet<string>> = {
   claude: new Set(['SessionStart', 'UserPromptSubmit', 'Stop']),
   codex: new Set(['SessionStart', 'UserPromptSubmit', 'Stop']),
-  agy: new Set(['SessionStart', 'UserPromptSubmit']),
+  agy: new Set(['SessionStart', 'UserPromptSubmit', 'Stop']),
   cursor: new Set(['SessionStart', 'Stop']),
   opencode: new Set(['SessionStart', 'UserPromptSubmit']),
   pi: new Set(['SessionStart', 'UserPromptSubmit']),
@@ -89,7 +90,12 @@ export function normalizePayload(tool: HookTool, raw: Record<string, unknown>, e
       const ev = AGY_EVENTS[event ?? ''];
       if (!ev) return null;
       if (ev === 'UserPromptSubmit' && raw.invocationNum !== 0) return null;
-      return { session_id: prefixed(tool, raw.conversationId), hook_event_name: ev, cwd: first(raw.workspacePaths) };
+      return {
+        session_id: prefixed(tool, raw.conversationId),
+        hook_event_name: ev,
+        cwd: str(raw.cwd) ?? first(raw.workspacePaths),
+        stop_hook_active: raw.continuationActive === true,
+      };
     }
     case 'cursor': {
       const ev = CURSOR_EVENTS[String(raw.hook_event_name ?? '')];
@@ -112,6 +118,10 @@ export interface HookState {
   introduced: boolean;
   /** A Stop in this turn already continued the agent once. */
   stopBlocked: boolean;
+  /** A turn is currently running (set on prompt or continuing Stop, cleared on SessionStart or idle Stop). */
+  busy?: boolean;
+  /** Epoch ms when `busy` was last set, so a killed turn cannot pin the waiter forever. */
+  busyAt?: number;
   /** The session's working directory, for a child that this session starts. */
   cwd?: string;
   /** CLAUDE_CONFIG_DIR of the session, so a child starts in the same profile. */
@@ -192,7 +202,11 @@ export interface HookResult {
 
 /** The text in the form each tool reads from a hook's stdout. */
 function wrapFor(tool: HookTool, event: string, text: string): string {
-  if (tool === 'agy') return JSON.stringify({ injectSteps: [{ userMessage: text }] });
+  if (tool === 'agy') {
+    return event === 'Stop'
+      ? JSON.stringify({ decision: 'continue', reason: text })
+      : JSON.stringify({ injectSteps: [{ userMessage: text }] });
+  }
   if (tool === 'cursor') return JSON.stringify(event === 'Stop' ? { followup_message: text } : { additional_context: text });
   if (event === 'Stop') return JSON.stringify({ decision: 'block', reason: text });
   return text + '\n';
@@ -218,6 +232,13 @@ export function renderRun(
 ): HookResult {
   const next: HookState = { ...state, ...(plan.cwd ? { cwd: plan.cwd } : {}) };
   if (plan.event === 'UserPromptSubmit' || plan.event === 'SessionStart') next.stopBlocked = false;
+  if (plan.event === 'SessionStart') {
+    next.busy = false;
+    delete next.busyAt;
+  } else if (plan.event === 'UserPromptSubmit') {
+    next.busy = true;
+    next.busyAt = now;
+  }
 
   const parts: string[] = [];
   // The id goes out at SessionStart, and at the first prompt of a session that
@@ -233,10 +254,18 @@ export function renderRun(
   }
   if (messages.length) parts.push(formatDelivery(plan.sessionId, messages, { now, labels }));
   const text = parts.join('\n\n');
-  if (!text) return { stdout: '', state: next };
+  if (!text) {
+    if (plan.event === 'Stop') {
+      next.busy = false;
+      delete next.busyAt;
+    }
+    return { stdout: '', state: next };
+  }
 
   if (plan.event === 'Stop') {
     next.stopBlocked = true;
+    next.busy = true;
+    next.busyAt = now;
   }
   return { stdout: wrapFor(tool, plan.event, text), state: next };
 }
