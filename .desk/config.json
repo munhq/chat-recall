@@ -126,6 +126,19 @@
   ],
   "validation": [
     {
+      "name": "version",
+      "command": "node scripts/sync-server-json.mjs --check",
+      "stage": "land",
+      "timeoutMinutes": 2,
+      "paths": [
+        "/packages/cli/package.json",
+        "/server.json",
+        "/plugin/.claude-plugin/plugin.json",
+        "/.cursor-plugin/marketplace.json",
+        "/scripts/sync-server-json.mjs"
+      ]
+    },
+    {
       "name": "root",
       "command": "sh .desk/workflows/buck-base/scripts/buck-run.sh build //:check",
       "secrets": {

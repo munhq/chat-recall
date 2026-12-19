@@ -17,7 +17,10 @@
  * install. A bump that covers one manifest and not the other is the same manual
  * step this script exists to delete.
  *
- * Run it as part of a version bump: `npm run version:sync`.
+ * Run it as part of a version bump: `npm run version:sync`. With --check it
+ * writes nothing and exits 1 when a manifest differs: the land check `version`
+ * of .desk/config.json runs it before a landing, so a bump without the sync is
+ * refused before it lands (it was reverted after the landing, log entry 1199).
  *
  * It only ever copies — the CLI's package.json is the single source of the
  * number, so this cannot invent a version or disagree with the tag check in
@@ -28,6 +31,8 @@ import { resolve, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+const check = process.argv.includes('--check');
+const drift = [];
 const cliVersion = JSON.parse(readFileSync(resolve(root, 'packages/cli/package.json'), 'utf8')).version;
 /**
  * Set every version field in one manifest. `stamp` returns the versions it found
@@ -48,6 +53,10 @@ function sync(relPath, stamp) {
   const out = `${JSON.stringify(manifest, null, 2)}${raw.endsWith('\n') ? '\n' : ''}`;
   if (out === raw) {
     console.log(`${relPath} already at ${cliVersion} — nothing to do`);
+    return;
+  }
+  if (check) {
+    drift.push(`${relPath} says ${before.join('/')}, packages/cli/package.json says ${cliVersion}`);
     return;
   }
   writeFileSync(path, out);
@@ -77,3 +86,9 @@ sync('.cursor-plugin/marketplace.json', (m) => {
   m.metadata = { ...(m.metadata ?? {}), version: cliVersion };
   return before;
 });
+
+if (drift.length) {
+  for (const d of drift) console.error(d);
+  console.error('Run npm run version:sync, then send the change again.');
+  process.exit(1);
+}
