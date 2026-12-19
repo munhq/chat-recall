@@ -386,19 +386,7 @@ export interface TeamSettings {
   };
 }
 
-/**
- * The messages between sessions on this machine. `sends: 'off'` makes
- * recall_message_send refuse and name the other sender, for a machine where
- * another tool delivers the messages between sessions. Receiving stays on.
- */
-export interface MessageSettings {
-  sends: 'on' | 'off';
-  /** The command that the refusal names, e.g. `desk session message`. */
-  sendWith?: string;
-}
-
 export interface AppSettings {
-  messages: MessageSettings;
   embedding: EmbeddingSettings;
   summary: SummarySettings;
   sources: SourceSettings;
@@ -519,7 +507,6 @@ function freshDefaults(): AppSettings {
     privacy: defaultPrivacy(),
     sync: defaultSync(),
     team: defaultTeam(),
-    messages: { sends: 'on' },
   };
 }
 
@@ -757,27 +744,6 @@ let _settingsCache: { mtimeMs: number; size: number; value: AppSettings } | null
 /** Test-only: drop the settings cache. */
 export function _resetSettingsCacheForTests(): void { _settingsCache = null; }
 
-/** The message block of a settings file: anything but a valid value keeps sends on. */
-function mergeMessages(raw: unknown): MessageSettings {
-  const o = (typeof raw === 'object' && raw !== null ? raw : {}) as Partial<MessageSettings>;
-  return {
-    sends: o.sends === 'off' ? 'off' : 'on',
-    ...(typeof o.sendWith === 'string' && o.sendWith.trim() ? { sendWith: o.sendWith.trim().slice(0, 200) } : {}),
-  };
-}
-
-/**
- * The refusal of a send when sends are off on this machine, or null when a send
- * may go. CHAT_RECALL_SENDS=off in the environment turns sends off as well.
- */
-export function sendsOffReason(env: NodeJS.ProcessEnv = process.env): string | null {
-  const settings = loadSettings().messages;
-  if (env.CHAT_RECALL_SENDS !== 'off' && settings.sends !== 'off') return null;
-  const other = settings.sendWith ?? 'the message command of your team';
-  return `chat-recall sends are off on this machine: send the message with ${other}. ` +
-    'chat-recall still delivers the messages that other machines send here.';
-}
-
 export function loadSettings(): AppSettings {
   const path = settingsPath();
   if (!existsSync(path)) return freshDefaults();
@@ -806,7 +772,6 @@ export function loadSettings(): AppSettings {
       privacy:   mergePrivacy(base.privacy, parsed.privacy),
       sync:      mergeSync(base.sync,       parsed.sync),
       team:      mergeTeam(base.team,       parsed.team),
-      messages:  mergeMessages(parsed.messages),
     };
     // Cache the parsed-and-merged form BEFORE the secret overlay, so secrets
     // are never held in the cache and always come from the live environment.
@@ -889,7 +854,6 @@ export function redactSettings(s: AppSettings): AppSettings {
   const mask = (v?: string) => (v ? '••••' + v.slice(-4) : undefined);
   return {
     v: s.v,
-    messages: { ...s.messages },
     embedding: {
       ...s.embedding,
       geminiApiKey:        mask(s.embedding.geminiApiKey),
@@ -944,7 +908,5 @@ export function mergeSettings(current: AppSettings, update: Partial<AppSettings>
   const sync    = mergeSync(current.sync,       update.sync);
   const team    = mergeTeam(current.team,       update.team);
 
-  const messages = mergeMessages({ ...current.messages, ...(update.messages ?? {}) });
-
-  return { v: SCHEMA_VERSION, embedding: e, summary: sm, sources, privacy, sync, team, messages };
+  return { v: SCHEMA_VERSION, embedding: e, summary: sm, sources, privacy, sync, team };
 }
