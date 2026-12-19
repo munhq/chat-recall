@@ -8,6 +8,7 @@
 import { homedir } from 'node:os';
 import { resolve } from 'node:path';
 import { resumeCommandFor } from '../core/resume-command.js';
+import { sendsOffReason } from '../core/settings.js';
 import { detectStackAt, evidenceLine, type StackEvidence } from '../core/stack-detect.js';
 import { resolveProjectId, resolveWorkspaceId } from '../core/project-resolver.js';
 import { formatDigest, crossProjectNote, type RecentRow } from './resume-digest.js';
@@ -4812,6 +4813,8 @@ async function dispatchTool(request: { params: { name: string; arguments?: unkno
       // ── Messages between sessions ──────────────────────────────
       case 'recall_message_send': {
         const params = RecallMessageSendSchema.parse(args);
+        const off = sendsOffReason();
+        if (off) throw new Error(off);
         requireRemote();
         // The body goes into another agent's context, so it is redacted here,
         // before it leaves the machine, like every synced transcript.
