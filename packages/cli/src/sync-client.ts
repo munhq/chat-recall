@@ -2271,9 +2271,11 @@ const refs = listAvailableBackends().flatMap((b) => {
 
     // Fork lineage link (collected at index time too; shipping here keeps
     // sync self-sufficient for sessions the indexer hasn't visited).
-    try {
-      const { detectForkPredecessor } = await import('@chat-recall/engine/transcript/raw.js');
-      if (ref.fullPath) {
+    // Only Claude JSONL transcripts carry parentUuid records; passing a SQLite DB
+    // (opencode.db, hermes/state.db) read the whole DB into memory.
+    if (ref.toolId === 'claude' && ref.fullPath && isJsonlTranscript(ref.fullPath)) {
+      try {
+        const { detectForkPredecessor } = await import('@chat-recall/engine/transcript/raw.js');
         const predecessor = detectForkPredecessor(ref.fullPath);
         if (predecessor) {
           await linksBatch.add({
@@ -2282,8 +2284,8 @@ const refs = listAvailableBackends().flatMap((b) => {
             link_type: 'forked_from', confidence: 1.0,
           });
         }
-      }
-    } catch { /* best-effort */ }
+      } catch { /* best-effort */ }
+    }
 
     walked++;
     releaseMemory();   // return this session's pages before the next one builds

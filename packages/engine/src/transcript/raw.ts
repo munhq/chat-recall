@@ -469,11 +469,18 @@ export async function archiveRawSession(
  * head parent is dangling and a sibling file in the same project dir
  * contains it; null otherwise (no fork, or predecessor pruned).
  */
+const FORK_DETECT_MAX_BYTES = 16 * 1024 * 1024;
+
 export function detectForkPredecessor(sessionPath: string): string | null {
+  // Only Claude JSONL transcripts carry parentUuid records and sibling .jsonl files.
+  // Calling this on a SQLite DB (e.g. opencode.db or hermes/state.db) read the entire
+  // binary DB into memory (1.5 GB -> MemoryHigh stall -> watchdog SIGABRT).
+  if (!sessionPath.endsWith('.jsonl')) return null;
   // Lazy fs/path to keep this module import-light for the server bundle.
   // eslint-disable-next-line @typescript-eslint/no-var-requires
-  const { readFileSync, readdirSync } = requireFs();
+  const { readFileSync, readdirSync, statSync } = requireFs();
   const { dirname, join, basename } = requirePath();
+  try { if (statSync(sessionPath).size > FORK_DETECT_MAX_BYTES) return null; } catch { return null; }
   let text: string;
   try { text = readFileSync(sessionPath, 'utf-8'); } catch { return null; }
   const lines = text.split('\n');
@@ -496,8 +503,10 @@ export function detectForkPredecessor(sessionPath: string): string | null {
   try { entries = readdirSync(dir); } catch { return null; }
   for (const f of entries) {
     if (!f.endsWith('.jsonl') || f === self || f === 'sessions-index.json') continue;
+    const siblingPath = join(dir, f);
     try {
-      if (readFileSync(join(dir, f), 'utf-8').includes(`"uuid":"${headParent}"`)) {
+      if (statSync(siblingPath).size > FORK_DETECT_MAX_BYTES) continue;
+      if (readFileSync(siblingPath, 'utf-8').includes(`"uuid":"${headParent}"`)) {
         return basename(f, '.jsonl');
       }
     } catch { /* unreadable sibling */ }
