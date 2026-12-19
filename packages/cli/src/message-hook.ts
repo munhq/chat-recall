@@ -372,6 +372,7 @@ async function wait(payload: HookPayload, target: Target, tool: HookTool = 'clau
   let failures = 0;
   let notFound = 0;
   let waking = false;
+  let inflight: Promise<boolean> | undefined;
   try {
     for (;;) {
       if (!watch.every(alive)) {
@@ -436,7 +437,7 @@ async function wait(payload: HookPayload, target: Target, tool: HookTool = 'clau
         const cwd = typeof payload.cwd === 'string' && payload.cwd ? payload.cwd : undefined;
         waking = true;
         const wake = wakeAgySession(sessionId, cwd, text.trimEnd());
-        void wake.done.finally(() => { waking = false; });
+        inflight = wake.done.finally(() => { waking = false; });
         const started = await wake.started;
         if (started) await ack(target, sessionId, messages);
         else await new Promise((res) => setTimeout(res, Math.min(5000, BACKOFF_UNIT_MS * 5)));
@@ -447,6 +448,9 @@ async function wait(payload: HookPayload, target: Target, tool: HookTool = 'clau
       return 0;
     }
   } finally {
+    // The agy turn that this waiter started runs on after the session ends. The waiter keeps its slot until that turn
+    // ends, so a second waiter does not wake the same session while the turn still runs.
+    if (inflight) await inflight;
     releaseWaiter(sessionId);
   }
 }

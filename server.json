@@ -6,12 +6,12 @@
     "url": "https://github.com/munhq/chat-recall",
     "source": "github"
   },
-  "version": "0.7.92",
+  "version": "0.7.93",
   "packages": [
     {
       "registryType": "npm",
       "identifier": "chat-recall",
-      "version": "0.7.92",
+      "version": "0.7.93",
       "transport": {
         "type": "stdio"
       },
