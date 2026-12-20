@@ -361,6 +361,9 @@ async function wait(payload: HookPayload, target: Target, tool: HookTool = 'clau
   const sessionId = sessionIdOf(payload);
   if (!sessionId) { debug('waiter: no session id'); return supervised ? 77 : 0; }
   if (typeof payload.agent_id === 'string' && payload.agent_id) { debug('waiter: not inside a subagent'); return supervised ? 77 : 0; }
+  // A run of CI or of a desk runner has no person who wakes it, and an asyncRewake waiter keeps `claude -p` alive after
+  // its answer: an agent run held its desk runner until the hook timeout of 24 h (munhq/desk#314, run 54308).
+  if (tool === 'claude' && (process.env.CI || process.env.DESK_ACTION_TMP)) { debug('waiter: a headless run'); return supervised ? 77 : 0; }
   // A session whose channel is delivering has no need of this process, and two
   // consumers of the same lease would each deliver: the loser is spared only
   // while the winner's lease holds. The marker is fresh only while the channel

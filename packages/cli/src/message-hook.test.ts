@@ -59,6 +59,9 @@ function runHook(
         CHAT_RECALL_TOKEN: '',
         CHAT_RECALL_SERVER: '',
         CHAT_RECALL_WAIT_BACKOFF_UNIT_MS: '10',
+        // The tests run on a desk runner, which sets both: the waiter then ends at once.
+        CI: '',
+        DESK_ACTION_TMP: '',
         ...extraEnv,
       },
     });
@@ -122,6 +125,16 @@ describe.skipIf(!existsSync(HOOK))('message hook, the waiter', () => {
     handler = () => ({ status: 200, json: { ended: false, messages: [] } });
     const r = await runHook(['--wait'], { session_id: SID, hook_event_name: 'Stop' });
     expect(r.code).toBe(0);
+    expect(calls).toHaveLength(0);
+  }, 20_000);
+
+  test('in a run of CI or of a desk runner the waiter exits 0 at once, so claude -p ends after its answer', async () => {
+    handler = () => ({ status: 200, json: { ended: false, messages: [message] } });
+    for (const extra of [{ CI: '1' }, { DESK_ACTION_TMP: '/tmp/run' }]) {
+      const r = await runHook(['--wait'], { session_id: SID, hook_event_name: 'Stop' }, extra);
+      expect(r.code).toBe(0);
+      expect(r.ms).toBeLessThan(5_000);
+    }
     expect(calls).toHaveLength(0);
   }, 20_000);
 
