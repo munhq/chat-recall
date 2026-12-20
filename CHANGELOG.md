@@ -2,6 +2,10 @@
 
 All notable changes are tracked here, newest first. Versioning follows [SemVer](https://semver.org).
 
+## [0.7.94] — 2026-12-20
+### Fixed
+- **The message waiter ends at once in a headless run.** In a run of CI or of a desk runner (`CI` or `DESK_ACTION_TMP` is set), `message-hook.js --wait` of Claude Code exits 0 at once. Before, the waiter, an `asyncRewake` hook with a timeout of 24 h, kept `claude -p` alive after its answer, and an agent run held its desk runner (munhq/desk#314, run 54308).
+
 ## [0.7.92] — 2026-12-12
 ### Changed
 - **`chat-recall scan` counts its run in the funnel.** At the end of a scan the CLI sends one step, `cli_scan_finished`, with the CLI version, the number of files, the number of keys, the number of critical keys and, after `--verify-live`, the number of live keys. It sends no key, preview or path. `DO_NOT_TRACK=1`, `CHAT_RECALL_TELEMETRY=0` or the `telemetry` setting turns it off, as for the setup steps of `init`. The scan waits for the send at most 2 s. The README and the help of the command say what leaves the machine.
