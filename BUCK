@@ -189,7 +189,7 @@ TOOLCHAIN = {"DESK_TOOLCHAIN": read_root_config("desk", "toolchain", "")}
 # The MCP tool and CLI references of the docs come from the built engine and CLI.
 node_action(
     name = "reference_json",
-    srcs = ENGINE + CLI + TSCONFIGS + ["package.json", "scripts/dump-reference.mjs"],
+    srcs = ENGINE + CLI + TSCONFIGS + ["package.json", "scripts/dump-reference.mjs"] + glob(["hooks/*.sh"]),
     cmd = "npx tsc -b packages/engine && npm run build --workspace=chat-recall && mkdir -p $B/out && node scripts/dump-reference.mjs $B/out/reference.json",
     directory = True,
     result = "mkdir -p $O && cp $B/out/reference.json $O/reference.json",
