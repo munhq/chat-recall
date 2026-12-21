@@ -2371,8 +2371,11 @@ export class PgStore implements StorageDriver {
     return this.tx(async (client: any) => {
       const now = Date.now();
       let removed = 0;
+      const hasMemoryVectors = Boolean(
+        (await client.query(`SELECT to_regclass('memory_vectors') IS NOT NULL AS present`)).rows[0]?.present,
+      );
       for (const { sourceType, ids } of entries) {
-        const want = [...new Set(ids.filter(Boolean))].sort();
+        const want = [...new Set(ids.filter(Boolean))];
         const gone = (await client.query(
           `DELETE FROM toolkit_presence
             WHERE tenant=$1 AND device=$2 AND source_type=$3 AND NOT (id = ANY($4::text[]))
@@ -2394,8 +2397,7 @@ export class PgStore implements StorageDriver {
           [this.t, sourceType, gone])).rows.map((r: any) => r.id as string);
         if (orphans.length === 0) continue;
         await client.query(`DELETE FROM memory_chunks WHERE tenant=$1 AND source_type=$2 AND item_id = ANY($3::text[])`, [this.t, sourceType, orphans]);
-        const vectors = await client.query(`SELECT to_regclass('memory_vectors') IS NOT NULL AS present`);
-        if (vectors.rows[0]?.present) {
+        if (hasMemoryVectors) {
           await client.query(`DELETE FROM memory_vectors WHERE tenant=$1 AND source_type=$2 AND item_id = ANY($3::text[])`, [this.t, sourceType, orphans]);
         }
         await client.query(

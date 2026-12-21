@@ -354,10 +354,12 @@ router.get('/', async (req, res) => {
         if (project && !c.subject.startsWith(project)) continue;
         const key = c.object.toLowerCase();
         const prev = seen.get(key);
+        const prevLast = prev?.last ?? '';
+        const candidateLast = c.valid_from ?? c.recorded_at ?? '';
         seen.set(key, {
           value: c.object,
           mentions: (prev?.mentions ?? 0) + 1,
-          last: [prev?.last ?? '', c.valid_from ?? c.recorded_at ?? ''].sort().pop() || null,
+          last: (candidateLast > prevLast ? candidateLast : prevLast) || null,
         });
       }
       candidates = [...seen.values()]
