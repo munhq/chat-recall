@@ -87,6 +87,8 @@ COPY packages/cli/ ./packages/cli/
 # publishes. `npm pack` therefore FAILS without it, and the tarball this server hands out should carry the same
 # readme the registry does, so the fix is to ship the file, not to soften the copy.
 COPY README.md ./
+# postbuild copies these into packages/cli/hooks, and the build fails without them.
+COPY hooks/ ./hooks/
 RUN npm run build --workspace=chat-recall \
     && npm pack --workspace=chat-recall --pack-destination /app \
     && mv /app/chat-recall-*.tgz /app/chat-recall.tgz \

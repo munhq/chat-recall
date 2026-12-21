@@ -159,7 +159,7 @@ node_action(
 # The CLI package that the server serves for download (install/chat-recall.tgz) and its version.
 node_action(
     name = "cli_pack",
-    srcs = ENGINE + CLI + TSCONFIGS + ["package.json", "README.md"],
+    srcs = ENGINE + CLI + TSCONFIGS + ["package.json", "README.md"] + glob(["hooks/*.sh"]),
     cmd = "npx tsc -b packages/engine && npm run build --workspace=chat-recall && mkdir -p $B/pack && npm pack --workspace=chat-recall --pack-destination $B/pack",
     directory = True,
     result = "mkdir -p $O/install $O/packages/cli && mv $B/pack/chat-recall-*.tgz $O/install/chat-recall.tgz && node -p \"require('./packages/cli/package.json').version\" > $O/install/cli-version.txt && cp -R packages/cli/dist/. $O/packages/cli/dist/ && cp packages/cli/package.json $O/packages/cli/package.json",

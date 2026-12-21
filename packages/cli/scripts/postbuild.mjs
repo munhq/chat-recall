@@ -30,15 +30,14 @@ try {
 
 // Copy the repo-root hook scripts into the package. `install-hooks` resolves
 // them at <pkg>/hooks/*.sh (see findHook in src/cli.ts) and package.json ships
-// the `hooks` dir in `files` — but the sources live at the monorepo root, so
-// without this copy the built CLI cannot locate any hook script and the
-// published tarball contains none.
+// the `hooks` dir in `files`, but the sources live at the monorepo root.
+// The build fails when they are missing: the server tarball of 0.7.94 was packed
+// in a build tree with no hooks/, shipped without the four scripts, and every
+// collector that auto-updated to it lost its wake-up and resume hooks.
 const repoHooks = fileURLToPath(new URL('../../../hooks', import.meta.url));
-if (existsSync(repoHooks)) {
-  try {
-    cpSync(repoHooks, 'hooks', { recursive: true });
-    console.log('copied repo hooks/ → packages/cli/hooks/');
-  } catch (err) {
-    console.warn(`hooks copy failed: ${err.message}`);
-  }
+if (!existsSync(repoHooks)) {
+  console.error(`postbuild: ${repoHooks} is missing; the CLI package would ship without its hook scripts`);
+  process.exit(1);
 }
+cpSync(repoHooks, 'hooks', { recursive: true });
+console.log('copied repo hooks/ → packages/cli/hooks/');
