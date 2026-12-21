@@ -81,4 +81,33 @@ describe('OpenCode streaming reads', () => {
     expect(state.output.length).toBeLessThan(20_000);
     expect(state.output.endsWith(`… [+${20_000 - SYNC_PAYLOAD_CAP} chars]`)).toBe(true);
   });
+
+  it('tails only newly appended rows via appendCursor + readFromOffset + readEventsFromText', async () => {
+    const backend = new OpencodeBackend();
+    expect(backend.isAppendOnly()).toBe(true);
+    const initialCursor = backend.appendCursor('opencode_ses_a');
+    expect(initialCursor).toBeGreaterThan(0);
+
+    // At current cursor, nothing new should be read.
+    const empty = await backend.readFromOffset('opencode_ses_a', initialCursor);
+    expect(empty).toEqual({ text: '', newOffset: initialCursor });
+
+    // Full readFromOffset from 0 parses to the exact same events as readEvents.
+    const full = await backend.readFromOffset('opencode_ses_a', 0);
+    expect(full.newOffset).toBe(initialCursor);
+    expect(backend.readEventsFromText(full.text)).toEqual(backend.readEvents('opencode_ses_a'));
+
+    // Append one new part row; only that new row is returned.
+    const db = new DatabaseSync(join(dbDir, 'opencode.db'));
+    db.prepare(`INSERT INTO part VALUES (?, ?, ?, ?, ?, ?)`).run(
+      'prt_6', 'msg_a', 'ses_a', 6, 6, JSON.stringify({ type: 'text', text: 'appended reply' }),
+    );
+    db.close();
+
+    const nextCursor = backend.appendCursor('opencode_ses_a');
+    expect(nextCursor).toBeGreaterThan(initialCursor);
+    const delta = await backend.readFromOffset('opencode_ses_a', initialCursor);
+    expect(delta.newOffset).toBe(nextCursor);
+    expect(backend.readEventsFromText(delta.text).map((e) => e.text)).toEqual(['appended reply']);
+  });
 });

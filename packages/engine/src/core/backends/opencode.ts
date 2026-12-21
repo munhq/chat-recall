@@ -362,47 +362,74 @@ export class OpencodeBackend implements ToolBackend {
         id: string; message_id: string; time_created: number; data: string; msg_data: string;
       }>;
 
-      const events: CanonicalEvent[] = [];
-      let lineNum = 0;
+      return partRowsToEvents(parts);
+    } finally { db.close(); }
+  }
 
-      for (const p of parts) {
-        lineNum++;
-        const ts = p.time_created;
-        const tsIso = ts ? new Date(ts).toISOString() : undefined;
-        let d: any; try { d = JSON.parse(p.data); } catch { continue; }
-        let role = '';
-        try { role = String(JSON.parse(p.msg_data || '{}').role || ''); } catch { /* leave blank */ }
+  readEventsFromText(text: string): CanonicalEvent[] {
+    const parts: Array<{ id: string; message_id: string; time_created: number; data: string; msg_data: string }> = [];
+    for (const raw of text.split('\n')) {
+      const line = raw.trim();
+      if (!line) continue;
+      let parsed: any; try { parsed = JSON.parse(line); } catch { continue; }
+      if (parsed?.kind !== 'part' || !parsed.row) continue;
+      const r = parsed.row;
+      parts.push({
+        id: String(r.part_id ?? r.id ?? ''),
+        message_id: String(r.message_id ?? ''),
+        time_created: Number(r.time_created ?? 0),
+        data: String(r.part_data ?? r.data ?? ''),
+        msg_data: String(r.message_data ?? r.msg_data ?? '{}'),
+      });
+    }
+    return partRowsToEvents(parts);
+  }
 
-        if (d?.type === 'text') {
-          const text = String(d.text || '').trim();
-          if (!text) continue;
-          events.push({
-            kind: role === 'user' ? 'user' : 'assistant_text',
-            ts, tsIso, line: lineNum, text,
-          });
-        } else if (d?.type === 'tool') {
-          const toolName = String(d.tool || '');
-          const callId = String(d.callID || d.id || p.id);
-          const input = d?.state?.input || {};
-          const command = toolName === 'bash' && typeof input.command === 'string'
-            ? (input.command as string) : undefined;
-          events.push({
-            kind: 'tool_use', ts, tsIso, line: lineNum,
-            toolName, toolUseId: callId, toolInput: input, command,
-          });
-          const out = d?.state?.output;
-          if (out !== undefined && out !== null) {
-            const body = typeof out === 'string' ? out : JSON.stringify(out);
-            events.push({
-              kind: 'tool_result', ts, tsIso, line: lineNum,
-              toolUseId: callId, toolName, resultBody: body,
-              resultIsError: d?.state?.status === 'error',
-              resultBytes: body.length,
-            });
-          }
-        }
+  isAppendOnly(): boolean {
+    return true;
+  }
+
+  appendCursor(prefixedId: string): number {
+    if (!this.isAvailable()) return 0;
+    const realId = this.toRawId(prefixedId);
+    const db = openReadonly(this.dbPathFor(realId));
+    if (!db) return 0;
+    try {
+      const row = db.prepare('SELECT COALESCE(MAX(rowid), 0) AS cur FROM part WHERE session_id = ?')
+        .get(realId) as { cur: number } | undefined;
+      return Number(row?.cur ?? 0);
+    } catch { return 0; } finally { db.close(); }
+  }
+
+  async readFromOffset(prefixedId: string, offset: number, maxBytes = 8 * 1024 * 1024): Promise<{ text: string; newOffset: number; skippedBytes?: number }> {
+    if (!this.isAvailable()) return { text: '', newOffset: offset };
+    const realId = this.toRawId(prefixedId);
+    const db = openReadonly(this.dbPathFor(realId));
+    if (!db) return { text: '', newOffset: offset };
+    try {
+      const rows = db.prepare(`
+        SELECT p.rowid AS cursor_id, m.id AS message_id, m.data AS message_data, p.id AS part_id, p.data AS part_data, p.time_created
+        FROM part p JOIN (SELECT id, data FROM message WHERE session_id = ?) m ON p.message_id = m.id
+        WHERE p.session_id = ? AND p.rowid > ?
+        ORDER BY p.rowid ASC
+      `);
+      const lines: string[] = [];
+      let bytes = 0;
+      let lastCursor = offset;
+      for (const raw of rows.iterate(realId, realId, offset)) {
+        const r = raw as Record<string, unknown>;
+        const cursor = Number(r.cursor_id ?? 0);
+        const line = `${JSON.stringify({ kind: 'part', row: r })}\n`;
+        if (bytes > 0 && bytes + line.length > maxBytes) break;
+        lines.push(line);
+        bytes += line.length;
+        lastCursor = cursor;
+        if (bytes >= maxBytes) break;
       }
-      return events;
+      if (lines.length === 0) return { text: '', newOffset: offset };
+      return { text: lines.join(''), newOffset: lastCursor };
+    } catch {
+      return { text: '', newOffset: offset };
     } finally { db.close(); }
   }
 
@@ -649,4 +676,49 @@ export const opencodeBackend = new OpencodeBackend();
 
 function openReadonly(path: string): DatabaseSync | null {
   return openOpencodeDb(path);
+}
+
+function partRowsToEvents(
+  parts: Array<{ id: string; message_id: string; time_created: number; data: string; msg_data: string }>,
+): CanonicalEvent[] {
+  const events: CanonicalEvent[] = [];
+  let lineNum = 0;
+  for (const p of parts) {
+    lineNum++;
+    const ts = p.time_created;
+    const tsIso = ts ? new Date(ts).toISOString() : undefined;
+    let d: any; try { d = JSON.parse(p.data); } catch { continue; }
+    let role = '';
+    try { role = String(JSON.parse(p.msg_data || '{}').role || ''); } catch { /* leave blank */ }
+
+    if (d?.type === 'text') {
+      const text = String(d.text || '').trim();
+      if (!text) continue;
+      events.push({
+        kind: role === 'user' ? 'user' : 'assistant_text',
+        ts, tsIso, line: lineNum, text,
+      });
+    } else if (d?.type === 'tool') {
+      const toolName = String(d.tool || '');
+      const callId = String(d.callID || d.id || p.id);
+      const input = d?.state?.input || {};
+      const command = toolName === 'bash' && typeof input.command === 'string'
+        ? (input.command as string) : undefined;
+      events.push({
+        kind: 'tool_use', ts, tsIso, line: lineNum,
+        toolName, toolUseId: callId, toolInput: input, command,
+      });
+      const out = d?.state?.output;
+      if (out !== undefined && out !== null) {
+        const body = typeof out === 'string' ? out : JSON.stringify(out);
+        events.push({
+          kind: 'tool_result', ts, tsIso, line: lineNum,
+          toolUseId: callId, toolName, resultBody: body,
+          resultIsError: d?.state?.status === 'error',
+          resultBytes: body.length,
+        });
+      }
+    }
+  }
+  return events;
 }

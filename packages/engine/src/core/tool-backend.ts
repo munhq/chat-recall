@@ -301,10 +301,14 @@ export interface ToolBackend {
   // See docs/SYNC-INCREMENTAL.md. Lets the sync client ship only the new tail
   // of a growing session instead of re-parsing + re-shipping the whole file.
 
-  /** True when the transcript is an append-only file (Claude/Gemini/Codex
-   *  JSONL). False for DB-backed tools (OpenCode SQLite) — those have no byte
-   *  offset and always full-sync. */
+  /** True when the transcript grows monotonically — either an append-only file
+   *  (Claude/Gemini/Codex/Agy/Pi JSONL) or a SQLite table with a monotonic row
+   *  cursor (`appendCursor`: OpenCode `part.rowid`, Hermes `messages.id`). */
   isAppendOnly?(): boolean;
+  /** Monotonic append cursor for DB-backed tools whose `fileSize` is a byte
+   *  count unrelated to the incremental read offset (e.g. `MAX(rowid)` or
+   *  `MAX(id)`). When omitted, callers fall back to `fileSize`. */
+  appendCursor?(prefixedId: string): number;
   /** True when this session's content lives in MORE THAN ONE source (e.g. two
    *  profile homes holding disjoint halves). `fileSize` is then the sum across
    *  the sources and `readFromOffset` reads them joined end to end. */

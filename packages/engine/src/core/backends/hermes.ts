@@ -331,6 +331,53 @@ export class HermesBackend implements ToolBackend {
     return getSessionCommits(this.toPrefixedId(id), files, startMs, endMs, bufferMinutes);
   }
 
+  isAppendOnly(): boolean {
+    return true;
+  }
+
+  appendCursor(prefixedId: string): number {
+    const rawId = this.toRawId(prefixedId);
+    const path = this.dbPathFor(rawId);
+    if (!path) return 0;
+    const db = openSqliteReadonly(path);
+    if (!db) return 0;
+    try {
+      const row = db.prepare('SELECT COALESCE(MAX(id), 0) AS cur FROM messages WHERE session_id = ?')
+        .get(rawId) as { cur: number } | undefined;
+      return Number(row?.cur ?? 0);
+    } catch { return 0; } finally { db.close(); }
+  }
+
+  async readFromOffset(prefixedId: string, offset: number, maxBytes = 8 * 1024 * 1024): Promise<{ text: string; newOffset: number; skippedBytes?: number }> {
+    const rawId = this.toRawId(prefixedId);
+    const path = this.dbPathFor(rawId);
+    if (!path) return { text: '', newOffset: offset };
+    const db = openSqliteReadonly(path);
+    if (!db) return { text: '', newOffset: offset };
+    try {
+      const rows = db.prepare(
+        `SELECT ${MESSAGE_COLUMNS} FROM messages WHERE session_id = ? AND id > ? ORDER BY id ASC`,
+      );
+      const lines: string[] = [];
+      let bytes = 0;
+      let lastId = offset;
+      for (const raw of rows.iterate(rawId, offset)) {
+        const r = raw as Record<string, unknown>;
+        const id = Number(r.id ?? 0);
+        const line = `${JSON.stringify({ kind: 'message', row: r })}\n`;
+        if (bytes > 0 && bytes + line.length > maxBytes) break;
+        lines.push(line);
+        bytes += line.length;
+        lastId = id;
+        if (bytes >= maxBytes) break;
+      }
+      if (lines.length === 0) return { text: '', newOffset: offset };
+      return { text: lines.join(''), newOffset: lastId };
+    } catch {
+      return { text: '', newOffset: offset };
+    } finally { db.close(); }
+  }
+
   /** The bytes of the dump of a session, summed in SQLite: no row is read into the process. */
   rawSessionBytes(id: string): number {
     const rawId = this.toRawId(id);

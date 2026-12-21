@@ -1936,7 +1936,7 @@ const refs = listAvailableBackends().flatMap((b) => {
     // which ships the union and records the new layout.
     const sameLayout = (ack?.L ?? '') === (backend?.sourceLayout?.(ref.prefixedId) ?? '');
     const isAO = !!backend?.isAppendOnly?.() && sameLayout;
-    const size = isAO ? (backend?.fileSize?.(ref.prefixedId) ?? 0) : 0;
+    const size = isAO ? (backend?.appendCursor?.(ref.prefixedId) ?? backend?.fileSize?.(ref.prefixedId) ?? 0) : 0;
     return syncMode(ack, ref.mtime, size, extractorVersionForTool(ref.toolId), isAO);
   };
   const willBuild = (ref: SessionRef): boolean => modeOf(ref) !== 'skip';
@@ -2175,7 +2175,8 @@ const refs = listAvailableBackends().flatMap((b) => {
           // only up to the cursor it already had: if the local size now EXCEEDS
           // it (e.g. fileSize() sums a second profile home that was never
           // shipped), advancing would again receipt undelivered bytes.
-          const off = getBackendForId(ref.prefixedId)?.fileSize?.(ref.rawId) ?? 0;
+          const b = getBackendForId(ref.prefixedId);
+          const off = b?.appendCursor?.(ref.rawId) ?? b?.fileSize?.(ref.rawId) ?? 0;
           const priorCursor = ackRow?.s ?? 0;
           const safeToAck = off > 0 && off <= priorCursor;
           markSynced(base, [safeToAck
@@ -3176,7 +3177,11 @@ export async function buildConversationSync(
       // (convBatch onFlush uses this, not a recomputed size) so the next
       // append's base_offset matches exactly — no spurious continuity misses on
       // an actively-growing session. undefined for non-append-only backends.
-      from_offset: oversized ? headOffsetEnd : getBackendForId(ref.prefixedId)?.fileSize?.(ref.rawId),
+      from_offset: (() => {
+        const b = getBackendForId(ref.prefixedId);
+        if (b?.appendCursor) return b.appendCursor(ref.rawId);
+        return oversized ? headOffsetEnd : b?.fileSize?.(ref.rawId);
+      })(),
       // The head of a chunked session. The server reports back when its shrink
       // guard keeps a fuller stored copy, so the client appends from there.
       ...(oversized ? { chunked: true } : {}),
@@ -3242,7 +3247,7 @@ export async function buildConversationTail(
   // The tail's parser numbers its lines from 1. `base_line` turns them into
   // the file's line numbers on the server; `final` says this tail ends the
   // file, which completes a rebuild the server staged.
-  const fileSize = backend.fileSize?.(ref.prefixedId) ?? 0;
+  const fileSize = backend.appendCursor?.(ref.prefixedId) ?? backend.fileSize?.(ref.prefixedId) ?? 0;
   const position = {
     ...(typeof baseLine === 'number' ? { base_line: baseLine } : {}),
     final: fileSize > 0 && newOffset >= fileSize,

@@ -244,4 +244,24 @@ describe('HermesBackend', () => {
     expect(streamed).toBe(exported);
     expect([...hermesBackend.iterateRawSessionLines('missing')]).toEqual([]);
   });
+
+  test('tails only newly appended rows via appendCursor + readFromOffset', async () => {
+    const { hermesBackend } = await load();
+    expect(hermesBackend.isAppendOnly()).toBe(true);
+    const initialCursor = hermesBackend.appendCursor(SID);
+    expect(initialCursor).toBeGreaterThan(0);
+
+    const empty = await hermesBackend.readFromOffset(SID, initialCursor);
+    expect(empty).toEqual({ text: '', newOffset: initialCursor });
+
+    const db = new DatabaseSync(join(hermesHome, 'state.db'));
+    addMessages(db, SID, [{ role: 'assistant', content: 'appended hermes reply', t: 99 }]);
+    db.close();
+
+    const nextCursor = hermesBackend.appendCursor(SID);
+    expect(nextCursor).toBeGreaterThan(initialCursor);
+    const delta = await hermesBackend.readFromOffset(SID, initialCursor);
+    expect(delta.newOffset).toBe(nextCursor);
+    expect(hermesBackend.readEventsFromText(delta.text).map((e) => e.text)).toEqual(['appended hermes reply']);
+  });
 });
