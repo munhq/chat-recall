@@ -110,7 +110,7 @@ const APP_SCREENS = [
   { slug: 'settings', title: 'Settings', url: '/?view=settings', expect: 'Sources' },
   // This page shows the harness name only in its ERROR branch (`run chat-recall login …`),
   // and the error branch is not a pass. The token heading is what a minted token prints.
-  { slug: 'connect', title: 'Connect a machine', url: '/?view=connect&device=my-laptop', expect: 'Your device token' },
+  { slug: 'connect', title: 'Connect a machine', url: '/?view=connect&device=my-laptop', expect: 'Paste this token in your terminal' },
   { slug: 'account', title: 'Account', url: '/?view=account', expect: 'Display name' },
   { slug: 'team', title: 'Team', url: '/?view=team', expect: 'Team' },
   // PlanPicker renders inside AccountPage's dormant branch when entitled=false.

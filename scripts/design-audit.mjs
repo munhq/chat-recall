@@ -61,7 +61,7 @@ const SCREENS = [
     then: '[title="Back to overview"]', desktopOnly: true,
   },
   { slug: 'team', title: 'Team', path: '/?view=team', wait: 'h1:has-text("Team")' },
-  { slug: 'connect', title: 'Connect a machine', path: '/?view=connect', wait: 'text=Your device token' },
+  { slug: 'connect', title: 'Connect a machine', path: '/?view=connect', wait: 'text=Paste this token in your terminal' },
   { slug: 'settings', title: 'Settings', path: '/?view=settings', wait: '[data-testid="settings-dialog"]' },
   {
     slug: 'admin', title: 'Admin console', path: '/?view=home',
