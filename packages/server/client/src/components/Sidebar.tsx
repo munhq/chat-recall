@@ -40,33 +40,32 @@ interface SidebarProps {
 // Every destination is visible; nothing hides behind a "More" overflow.
 // Order = the daily loop: the spine (Overview → Conversations → Projects)
 // first, then the intelligence surfaces, then Security & Deployment last.
-type NavId = 'home' | 'decisions' | 'search' | 'sessions' | 'projects' | 'tasks' | 'toolkit' | 'security';
-const NAV_ITEMS: Array<{ id: NavId; label: string; icon: string }> = [
-  { id: 'home', label: 'Overview', icon: 'home' },
-  // Second, because it is the only screen that answers a question before work
-  // starts rather than after. The register is ACCOUNT-wide and governs every
-  // project, yet its one mount was inside a project workspace — so the only way
-  // to read a cross-project rule was to pick a project it was not about.
-  { id: 'decisions', label: 'Decisions', icon: 'book' },
-  { id: 'search', label: 'Conversations', icon: 'message' },
-  // Sessions is the live half of Conversations: the sessions that are running
-  // now and the mail they send each other, not the transcripts they leave.
-  { id: 'sessions', label: 'Sessions', icon: 'terminal' },
-  { id: 'projects', label: 'Projects', icon: 'folder' },
-  // Not under Team: the board works for one person (your own cards), and only
-  // ASSIGNING to someone else needs a team. Buried inside the team-gated view it
-  // was invisible to every Solo customer who now pays for it.
-  { id: 'tasks', label: 'Tasks', icon: 'check' },
-  // Team is NOT a rail item. Its Tasks tab rendered the same board the Tasks
-  // item renders; its member activity now sits on Overview, beside the rest of
-  // "what happened"; and its sharing control is a setting, filed under Settings.
-  // ?view=team still resolves for anyone holding the link.
-  { id: 'toolkit', label: 'Skills & tools', icon: 'terminal' },
-  { id: 'security', label: 'Security', icon: 'shield' },
-  // System health is NOT a rail item. It is one status panel, and a status
-  // belongs in a persistent indicator that is right most of the time and loud
-  // when it is not — see SyncChip in the rail footer, which opens this page.
-  // The ?view=health deep link still resolves, and enabledViews never gates it.
+type NavId = 'home' | 'decisions' | 'search' | 'sessions' | 'projects' | 'tasks' | 'toolkit' | 'security' | 'team';
+const NAV_GROUPS: Array<{ heading: string; items: Array<{ id: NavId; label: string; icon: string; tip: string }> }> = [
+  {
+    heading: 'Work',
+    items: [
+      { id: 'home', label: 'Home', icon: 'home', tip: 'Summary and what needs attention' },
+      { id: 'search', label: 'History', icon: 'message', tip: 'Search past chats, plans, and notes' },
+      { id: 'projects', label: 'Projects', icon: 'folder', tip: 'Per-repo sessions, code findings, and health' },
+      { id: 'tasks', label: 'Tasks', icon: 'check', tip: 'Tasks linked to the session that did the work' },
+    ],
+  },
+  {
+    heading: 'Insights & safety',
+    items: [
+      { id: 'decisions', label: 'Decisions', icon: 'book', tip: 'Decisions recorded across your projects' },
+      { id: 'security', label: 'Security', icon: 'shield', tip: 'Leaked credentials and live-vs-dead status' },
+      { id: 'toolkit', label: 'Skills & tools', icon: 'terminal', tip: 'Add-ons and MCP setup across your machines' },
+    ],
+  },
+  {
+    heading: 'Live & team',
+    items: [
+      { id: 'sessions', label: 'Live sessions', icon: 'terminal', tip: 'Running agent sessions right now' },
+      { id: 'team', label: 'Team', icon: 'users', tip: 'Members, shared projects, and invites' },
+    ],
+  },
 ];
 
 const SYNC_TONE_COLOR: Record<string, string> = {
@@ -143,7 +142,9 @@ export default function Sidebar({
   enabledViews,
   sync,
 }: SidebarProps) {
-  const navItems = NAV_ITEMS.filter((n) => !enabledViews || enabledViews.has(n.id));
+  const navGroups = NAV_GROUPS
+    .map((g) => ({ ...g, items: g.items.filter((n) => !enabledViews || enabledViews.has(n.id)) }))
+    .filter((g) => g.items.length > 0);
   const filters = VIEW_FILTERS[view ?? ''] ?? {};
   return (
     <aside
@@ -161,28 +162,31 @@ export default function Sidebar({
       }}
     >
       <div style={{ flex: 1, overflowY: 'auto', display: 'flex', flexDirection: 'column' }}>
-        {/* Primary nav rail — always visible (desktop + mobile drawer). Each
-            item carries the canonical `nav-<id>` test id the e2e suite drives. */}
         {setView && (
           <>
             <nav className="cr-nav" aria-label="Primary">
-              {navItems.map((n) => {
-                const on = view === n.id;
-                return (
-                  <button
-                    key={n.id}
-                    type="button"
-                    className={`cr-nav-item${on ? ' active' : ''}`}
-                    onClick={() => setView(n.id)}
-                    data-testid={`nav-${n.id}`}
-                    aria-current={on ? 'page' : undefined}
-                    title={n.label}
-                  >
-                    <span className="cr-nav-item-icon"><Icon name={n.icon} size={17} /></span>
-                    <span className="cr-nav-item-label">{n.label}</span>
-                  </button>
-                );
-              })}
+              {navGroups.map((g) => (
+                <div key={g.heading} className="cr-nav-group">
+                  <div className="cr-sidebar-section-label cr-nav-group-label">{g.heading}</div>
+                  {g.items.map((n) => {
+                    const on = view === n.id;
+                    return (
+                      <button
+                        key={n.id}
+                        type="button"
+                        className={`cr-nav-item${on ? ' active' : ''}`}
+                        onClick={() => setView(n.id)}
+                        data-testid={`nav-${n.id}`}
+                        aria-current={on ? 'page' : undefined}
+                        title={n.tip}
+                      >
+                        <span className="cr-nav-item-icon"><Icon name={n.icon} size={17} /></span>
+                        <span className="cr-nav-item-label">{n.label}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              ))}
             </nav>
             <div className="cr-sidebar-divider" />
           </>
@@ -207,9 +211,10 @@ export default function Sidebar({
             return (
               <button
                 key={t.id}
+                type="button"
                 onClick={() => setToolFilter(t.id)}
                 data-testid={`tool-filter-${t.id}`}
-                aria-current={active ? 'true' : undefined}
+                aria-pressed={active}
                 className={`cr-tool-pill${active ? ' active' : ''}${isAll ? ' cr-tool-pill-all' : ''}`}
                 title={t.label}
                 style={{
@@ -256,10 +261,9 @@ export default function Sidebar({
           </React.Fragment>
         ))}
 
-        {/* Recent: the leaf projects you touched most recently, so the thing
-            you're likely to want is at the top instead of buried in a workspace
-            sorted by lifetime count. Excludes grouping/automation/untracked. */}
-        {(() => {
+        {/* Recent: only rendered on views where project filtering applies,
+            so clicking a row never silently mutates state with zero visible change. */}
+        {filters.project && (() => {
           const recent = recentProjects(tree, 5);
           if (recent.length === 0) return null;
           return (
@@ -359,12 +363,14 @@ function ProjectRow({
   const isSelected = selected === node.fullPath;
   const label = depth > 0 ? (node.name.split('/').pop() || node.name) : node.name;
   return (
-    <div
+    <button
+      type="button"
       onClick={() => onSelect(node.fullPath)}
       data-testid="project-item"
       data-path={node.fullPath}
-      className={`cr-sidebar-row${isSelected ? ' active' : ''}${depth > 0 ? ' indent' : ''}`}
-      title={node.orphan ? `${node.name} (folder no longer exists)` : node.name}
+      aria-current={isSelected ? 'true' : undefined}
+      className={`cr-sidebar-row cr-sidebar-btn${isSelected ? ' active' : ''}${depth > 0 ? ' indent' : ''}`}
+      title={node.orphan ? `${node.name} (missing folder)` : node.name}
       style={{
         paddingLeft: 8 + depth * 14, paddingRight: 8, height: 30,
         opacity: node.orphan ? 0.5 : muted ? 0.75 : 1,
@@ -374,8 +380,8 @@ function ProjectRow({
       <span className="cr-sidebar-row-label" style={{ fontSize: 13 }}>{label}</span>
       {node.orphan && (
         <span style={{ marginLeft: 6, fontSize: 12, padding: '1px 4px', borderRadius: 0,
-          background: 'var(--cr-ink-2)', color: 'var(--cr-fg-3)', letterSpacing: '0.04em', textTransform: 'uppercase' }}
-          title="The original folder for this transcript no longer exists on disk">orphan</span>
+          background: 'var(--cr-ink-2)', color: 'var(--cr-fg-3)', letterSpacing: '0.02em' }}
+          title="The original folder for this transcript no longer exists on disk">missing folder</span>
       )}
       {showRecency && node.lastMtime && (
         <span style={{ fontSize: 12.5, color: 'var(--cr-fg-3)', fontFamily: 'var(--cr-font-annot)', marginLeft: 8 }}>
@@ -386,7 +392,7 @@ function ProjectRow({
         style={{ fontFamily: 'var(--cr-font-annot)', fontVariantNumeric: 'tabular-nums', marginLeft: 8 }}>
         {node.totalCount.toLocaleString()}
       </span>
-    </div>
+    </button>
   );
 }
 
@@ -402,60 +408,56 @@ function TreeRow({
   const isAutomation = node.source === 'automation';
   const isUntracked = node.source === 'untracked';
   const muted = isAutomation || isUntracked;
-  // Automation + untracked start collapsed (noise, kept out of the way);
-  // real workspaces open so you see your repos.
   const [open, setOpen] = useState(!muted);
   const isSelected = selected === node.fullPath;
 
-  // Leaf project → clean ProjectRow.
   if (!hasChildren) {
     return <ProjectRow node={node} depth={depth} selected={selected} onSelect={onSelect} muted={muted} />;
   }
 
-  // Group row (workspace / automation / untracked): chevron + folder/archive.
+  // Sibling buttons (chevron + folder select) so neither nests inside a button.
   return (
     <>
       <div
-        onClick={() => onSelect(node.fullPath)}
-        data-testid="project-folder"
-        data-path={node.fullPath}
         className={`cr-sidebar-row${isSelected ? ' active' : ''}${depth > 0 ? ' indent' : ''}`}
-        title={node.name}
         style={{
-          paddingLeft: 8 + depth * 14, paddingRight: 8, height: 32,
+          paddingLeft: 4 + depth * 14, paddingRight: 8, height: 32, gap: 2,
           opacity: muted ? 0.7 : 1,
           color: muted ? 'var(--cr-fg-2)' : undefined,
         }}
       >
-        <span className="cr-sidebar-row-icon">
-          <button
-            type="button"
-            data-testid="tree-chevron"
-            onClick={(e) => { e.stopPropagation(); setOpen(!open); }}
-            /* It draws an 11px chevron and nothing else, so without these it is
-               a button a screen reader announces as "button" and nothing more,
-               and it reads the same whether the folder is open or shut. */
-            aria-label={`${open ? 'Collapse' : 'Expand'} ${node.name}`}
-            aria-expanded={open}
-            title={open ? 'Collapse' : 'Expand'}
-            /* 18px drawn, 44px tappable. The hit area grows through a negative
-               margin so the row's own rhythm is untouched — WCAG 2.5.8 asks for
-               the target, not the ink. */
-            style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', background: 'transparent',
-              border: 'none', padding: 13, margin: -13, cursor: 'pointer', width: 44, height: 44,
-              boxSizing: 'border-box', color: 'inherit', borderRadius: 0, flex: '0 0 auto' }}
-          >
-            <Icon name="chevronRight" size={11}
-              style={{ transform: open ? 'rotate(90deg)' : 'none', transition: 'transform 0.15s' }} />
-          </button>
+        <button
+          type="button"
+          data-testid="tree-chevron"
+          onClick={() => setOpen(!open)}
+          aria-label={`${open ? 'Collapse' : 'Expand'} ${node.name}`}
+          aria-expanded={open}
+          title={open ? 'Collapse' : 'Expand'}
+          style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', background: 'transparent',
+            border: 'none', padding: 6, cursor: 'pointer', width: 26, height: 26,
+            boxSizing: 'border-box', color: 'inherit', borderRadius: 0, flex: '0 0 auto' }}
+        >
+          <Icon name="chevronRight" size={11}
+            style={{ transform: open ? 'rotate(90deg)' : 'none', transition: 'transform 0.15s' }} />
+        </button>
+        <button
+          type="button"
+          onClick={() => onSelect(node.fullPath)}
+          data-testid="project-folder"
+          data-path={node.fullPath}
+          aria-current={isSelected ? 'true' : undefined}
+          title={node.name}
+          className="cr-sidebar-btn"
+          style={{ display: 'flex', alignItems: 'center', gap: 6, flex: 1, minWidth: 0, height: '100%' }}
+        >
           <Icon name={muted ? 'archive' : 'folder'} size={13}
-            style={{ marginLeft: 2, opacity: isSelected ? 1 : 0.6 }} />
-        </span>
-        <span className="cr-sidebar-row-label" style={{ fontWeight: muted ? 400 : 600 }}>{node.name}</span>
-        <span className="cr-sidebar-row-count"
-          style={{ fontFamily: 'var(--cr-font-annot)', fontVariantNumeric: 'tabular-nums' }}>
-          {node.totalCount.toLocaleString()}
-        </span>
+            style={{ opacity: isSelected ? 1 : 0.6, flexShrink: 0 }} />
+          <span className="cr-sidebar-row-label" style={{ fontWeight: muted ? 400 : 600 }}>{node.name}</span>
+          <span className="cr-sidebar-row-count"
+            style={{ fontFamily: 'var(--cr-font-annot)', fontVariantNumeric: 'tabular-nums' }}>
+            {node.totalCount.toLocaleString()}
+          </span>
+        </button>
       </div>
 
       {open && node.children.map((c) => (
@@ -477,15 +479,12 @@ function SidebarRowItem({
   'data-testid'?: string;
 }) {
   return (
-    // Selection is announced, not only painted. The row carried its state in a
-    // CSS class alone, so a screen reader was told nothing about which project
-    // is selected — and the tool pills beside it already set aria-current, so
-    // the two halves of one sidebar disagreed about whether state is speakable.
-    <div
+    <button
+      type="button"
       onClick={onClick}
       data-testid={testId}
       aria-current={active ? 'true' : undefined}
-      className={`cr-sidebar-row${active ? ' active' : ''}`}
+      className={`cr-sidebar-row cr-sidebar-btn${active ? ' active' : ''}`}
       title={label}
     >
       <span className="cr-sidebar-row-icon">{icon}</span>
@@ -495,6 +494,6 @@ function SidebarRowItem({
           {count}
         </span>
       )}
-    </div>
+    </button>
   );
 }

@@ -31,21 +31,17 @@ describe('deriveFirstRun', () => {
 
   test('every command is a real CLI command, and the search row holds the control', () => {
     const items = deriveFirstRun({ devices: [], sessions: 0, tools: [], firstRecallAt: null, projects: [] });
-    expect(items.map((i) => i.command)).toEqual(['npx chat-recall init', 'chat-recall sync', 'chat-recall init', null]);
+    expect(items.map((i) => i.command)).toEqual(['npx chat-recall init', 'chat-recall sync', 'npx chat-recall init', null]);
   });
 });
 
 describe('firstRunSearchExamples', () => {
-  test('three queries that name the account own project', () => {
+  test('returns FTS-friendly keyword examples starting with the account project', () => {
     const qs = firstRunSearchExamples(['acme/app']);
-    expect(qs).toHaveLength(3);
-    for (const q of qs) expect(q).toContain('acme/app');
-    expect(qs[0]).toMatch(/decide/);
+    expect(qs).toEqual(['acme/app', 'error', 'config']);
   });
 
-  test('falls back when there is no project yet', () => {
-    const qs = firstRunSearchExamples([]);
-    expect(qs).toHaveLength(3);
-    for (const q of qs) expect(q).toContain('this project');
+  test('returns empty when there is no project yet', () => {
+    expect(firstRunSearchExamples([])).toEqual([]);
   });
 });

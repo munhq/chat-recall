@@ -21,26 +21,27 @@ import { Button } from './primitives';
  */
 export default function DemoBar() {
   const [copied, setCopied] = useState(false);
+  const [copyMsg, setCopyMsg] = useState('');
 
   const cmd = 'npx chat-recall init';
 
   const copy = async () => {
-    // Count first and without awaiting: the clipboard is the thing the visitor
-    // asked for, and a slow counter must not delay it.
     void postDemoEvent('install_copy').catch(() => {});
     try {
       await navigator.clipboard.writeText(cmd);
+      setCopied(true);
+      setCopyMsg('Copied to clipboard');
+      window.setTimeout(() => setCopied(false), 2000);
     } catch {
-      // Insecure origin (http://) or a denied permission: the command is on
-      // screen and selectable, so the visitor is not stuck.
+      setCopied(false);
+      setCopyMsg('Could not copy. Select the text and press Ctrl+C.');
     }
-    setCopied(true);
-    window.setTimeout(() => setCopied(false), 2000);
   };
 
   return (
     <div className="cr-demobar" role="status" data-testid="demo-bar">
       <style>{CSS}</style>
+      <div className="cr-sr-only" role="status" aria-live="polite">{copyMsg}</div>
       <span className="cr-demobar-dot" />
       <span className="cr-demobar-text">
         <strong>This is the demo.</strong>{' '}

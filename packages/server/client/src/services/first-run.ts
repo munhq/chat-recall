@@ -64,13 +64,13 @@ export function deriveFirstRun(input: FirstRunInput): FirstRunItem[] {
       title: 'AI tools connected',
       state: done(tools.length > 0),
       value: tools.length > 0 ? tools.join(', ') : 'no AI tool yet',
-      command: 'chat-recall init',
+      command: 'npx chat-recall init',
     },
     {
       key: 'search',
       title: 'First search',
       state: done(input.firstRecallAt !== null),
-      value: input.firstRecallAt !== null ? 'first recall found' : 'no search yet',
+      value: input.firstRecallAt !== null ? 'first search returned results' : 'no search yet',
       command: null,
     },
   ];
@@ -88,10 +88,7 @@ export function firstRunDone(items: FirstRunItem[]): boolean {
  * differ in what they ask, not in which project they ask it about.
  */
 export function firstRunSearchExamples(projects: string[]): string[] {
-  const project = projects.filter(Boolean)[0] || 'this project';
-  return [
-    `What did we decide in ${project}?`,
-    `Which session changed ${project}?`,
-    `Did I paste a key in ${project}?`,
-  ];
+  const project = projects.filter(Boolean)[0] || '';
+  if (!project) return [];
+  return [project, 'error', 'config'];
 }

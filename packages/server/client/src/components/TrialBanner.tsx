@@ -103,11 +103,10 @@ export default function TrialBanner({
         <style>{CSS}</style>
         <span className="cr-trialbanner-dot" />
         <span className="cr-trialbanner-text">
-          <strong>Recall is off</strong> — your trial has ended, so searches are refused and new
-          sessions stop arriving.{' '}
+          <strong>Account paused</strong> — your trial ended, so syncing and search are paused.{' '}
           <span className="muted">
-            Nothing was deleted: your history is intact and export always works. Subscribe
-            and one <code>chat-recall sync --full</code> brings you current.
+            Nothing was deleted and export still works. Subscribe and run{' '}
+            <code>chat-recall sync --full</code> to catch up.
           </span>
         </span>
         <Button variant="primary" size="sm" onClick={onSubscribe}>Upgrade</Button>
@@ -135,15 +134,15 @@ export default function TrialBanner({
       <span className="cr-trialbanner-text">
         {days <= 0 ? (
           <>
-            <strong>Your trial ends today.</strong> After that new sessions stop syncing.
-            Everything already synced stays searchable, and nothing is deleted.
+            <strong>Your trial ends today.</strong> When it ends, syncing and search pause.
+            Nothing is deleted, and export stays available.
           </>
         ) : (
           <>
             <strong>{days} day{days === 1 ? '' : 's'} left</strong> on your trial.{' '}
             <span className="muted">
-              When it ends, new sessions stop syncing. Everything already synced stays fully
-              searchable, and export always works.
+              When it ends, syncing and search pause. Nothing is deleted, and export stays
+              available.
             </span>
           </>
         )}

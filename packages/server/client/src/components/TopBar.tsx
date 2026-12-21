@@ -34,13 +34,17 @@ export default function TopBar({ view, setView, enabledViews, query, setQuery, s
     document.documentElement.getAttribute('data-theme') || 'dark'
   );
   const [refreshing, setRefreshing] = useState(false);
+  const [refreshMsg, setRefreshMsg] = useState('');
   const [chipRefresh, setChipRefresh] = useState(0);
   const handleRefresh = () => {
     if (refreshing) return;
     setRefreshing(true);
     setChipRefresh((n) => n + 1);
     onRefresh?.();
-    window.setTimeout(() => setRefreshing(false), 900);
+    window.setTimeout(() => {
+      setRefreshing(false);
+      setRefreshMsg('Data refreshed');
+    }, 900);
   };
 
   const toggleTheme = () => {
@@ -84,10 +88,10 @@ export default function TopBar({ view, setView, enabledViews, query, setQuery, s
         data-testid="open-mobile-menu"
       />
 
-      {/* Brand — clickable, goes home (Overview). The build stamp is developer
-          debug, not user-facing, so it rides as a tooltip on the brand text
-          rather than as a visible chip. */}
-      <div
+      <div className="cr-sr-only" role="status" aria-live="polite">{refreshMsg}</div>
+      {/* Brand — button returning to Home. */}
+      <button
+        type="button"
         className="cr-topbar-brand"
         style={{
           display: 'flex',
@@ -95,11 +99,16 @@ export default function TopBar({ view, setView, enabledViews, query, setQuery, s
           gap: 10,
           minWidth: 'var(--cr-sidebar-w)',
           paddingLeft: 4,
+          background: 'none',
+          border: 0,
           cursor: 'pointer',
+          textAlign: 'left',
+          font: 'inherit',
         }}
         onClick={() => setView('home')}
         data-testid="brand"
-        title="Back to Overview"
+        aria-label="Go to Home"
+        title="Go to Home"
       >
         <span className="cr-topbar-brand-logo"><Logo size={26} /></span>
         <span
@@ -109,7 +118,7 @@ export default function TopBar({ view, setView, enabledViews, query, setQuery, s
         >
           Chat Recall
         </span>
-      </div>
+      </button>
 
       {/* Global search */}
       <div className="cr-topbar-search" style={{ flex: 1, display: 'flex', justifyContent: 'center', maxWidth: 640, margin: '0 auto', gap: 8 }}>
@@ -121,7 +130,9 @@ export default function TopBar({ view, setView, enabledViews, query, setQuery, s
           onKeyDown={(e: React.KeyboardEvent<HTMLInputElement>) => {
             if (e.key === 'Enter' && query.trim()) onSearch?.(query);
           }}
-          placeholder={'Search… (use "exact phrase" or +keyword)'}
+          placeholder={'Search chats, decisions, or "exact phrase"'}
+          aria-label="Search past chats and notes"
+          enterKeyHint="search"
           title='Search syntax: "exact phrase" for literal match, +keyword to require a term, bare words for permissive OR.'
           onClear={query ? () => setQuery('') : undefined}
           kbd="⌘K"
@@ -232,9 +243,9 @@ export function SyncStatusChip({ refreshSignal }: { refreshSignal?: number }) {
       // and because this sits in the TOP BAR it took the whole app down — a
       // white screen from one missing field in one status response.
       title={syncing
-        ? `Collector is walking ${num(syncing.total)} sessions — ${num(syncing.done)} considered so far. `
-          + `${num(s.sessions)} held · ${num(s.rawArchived)} raw-archived`
-        : `${num(s.sessions)} sessions held · ${num(s.rawArchived)} raw-archived`
+        ? `Scanning local folders… ${num(syncing.done)} of ${num(syncing.total)} sessions checked. `
+          + `${num(s.sessions)} indexed · ${num(s.rawArchived)} saved transcript(s)`
+        : `${num(s.sessions)} sessions indexed · ${num(s.rawArchived)} saved transcript(s)`
           + (s.lastSyncAgeMs != null ? ` · last sync ${ago(s.lastSyncAgeMs)}` : '')
           + (s.newestSessionAgeMs != null ? ` · newest session ${ago(s.newestSessionAgeMs)}` : '')}
       style={{

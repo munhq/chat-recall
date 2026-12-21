@@ -158,26 +158,24 @@ export default function CommandCenter({ setView, onOpenProject, onFocusProjects,
     <FirstRunChecklist {...firstRun} projects={firstRunProjects} onSearch={onSearch} />
   ) : null;
 
-  // First run on the SaaS: a paying user with zero synced sessions gets the
-  // connect flow front-and-center, not a wall of `—` metrics that reads like
-  // the product is broken. The moment data lands, the dashboard takes over.
+  // Zero-session first run: show ONE guided setup card (ConnectMachine) instead
+  // of stacking FirstRunChecklist + ConnectMachine with duplicate instructions.
   if (cloud && !loading && (status?.totalSessions ?? 0) === 0) {
     return (
       <div className="cr-cmd cr-pad-mobile" style={{ flex: 1, overflow: 'auto', padding: '28px 32px 64px' }}>
         <div style={{ maxWidth: 680, margin: '40px auto 0' }}>
-          {checklist}
-          {/* h2, not h1. This is a card inside Overview and Overview already
-              owns the page title below it — two h1s left heading navigation
-              unable to say which of them was the page. */}
-          <h2 style={{ margin: '0 0 8px' }}>Connect your first machine</h2>
+          <h1 style={{ margin: '0 0 8px' }}>Connect your first machine</h1>
           <div style={{ color: 'var(--cr-fg-2)', fontSize: 14, marginBottom: 20, lineHeight: 1.5 }}>
-            Nothing is synced yet. This dashboard fills in the moment your session history arrives.
+            Run this command on your computer to index past AI chats. Credentials are masked locally before anything is uploaded.
           </div>
           <ConnectMachine compact onFirstData={() => getStatus().then((s) => setStatus(s as any)).catch(() => {})} />
         </div>
       </div>
     );
   }
+
+  const attentionCount = (syncAlert ? 1 : 0) + leaked + criticals;
+  const indexedSessions = syncTick ? syncTick.sessions : status?.totalSessions ?? 0;
 
   return (
     <div className="cr-cmd cr-pad-mobile" style={{ flex: 1, overflow: 'auto', padding: '28px 32px 64px' }}>
@@ -194,12 +192,16 @@ export default function CommandCenter({ setView, onOpenProject, onFocusProjects,
           }
         />
       )}
-      {/* No eyebrow. "COMMAND CENTER" above "Everything you're building" said
-          nothing the heading did not, and the sidebar already names the view. */}
-      {/* No subtitle either. "How you build and what you build, with the next
-          move on every signal" described the page to someone already on it. */}
       <div style={{ marginBottom: 24 }}>
-        <h1 style={{ margin: 0, maxWidth: '24ch' }}>Everything you’re building</h1>
+        <h1 style={{ margin: '0 0 6px', maxWidth: '24ch' }}>Home</h1>
+        {!loading && (
+          <div style={{ fontSize: 14, color: 'var(--cr-fg-2)' }}>
+            {indexedSessions.toLocaleString()} sessions indexed ·{' '}
+            {attentionCount > 0
+              ? <span style={{ color: 'var(--cr-err-500)', fontWeight: 600 }}>{attentionCount} thing{attentionCount === 1 ? '' : 's'} need attention</span>
+              : 'Nothing urgent right now'}
+          </div>
+        )}
       </div>
 
       {/* The signals, as one schedule. No "avg health": averaging N repos into

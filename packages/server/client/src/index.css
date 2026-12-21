@@ -1353,6 +1353,20 @@ a:hover { text-decoration: underline; }
  *
  * Not `display:none` and not `visibility:hidden`: both remove the element from
  * the accessibility tree, which is the opposite of the point. */
+.cr-skip {
+  position: absolute; left: -9999px; top: 0; z-index: 100;
+  background: var(--cr-brand-500); color: var(--cr-on-brand);
+  padding: 10px 16px; font-weight: 600; font-size: 13px; text-decoration: none;
+}
+.cr-skip:focus { left: 0; }
+.cr-nav-group { display: flex; flex-direction: column; gap: 1px; margin-bottom: 8px; }
+.cr-nav-group:last-child { margin-bottom: 0; }
+.cr-nav-group-label { padding: 8px 12px 2px; margin: 0; }
+.cr-sidebar-btn {
+  background: transparent; border: 0; font: inherit; color: inherit;
+  text-align: left; width: 100%; cursor: pointer;
+}
+.cr-sidebar-btn:focus-visible { outline: 2px solid var(--cr-brand-500); outline-offset: -2px; }
 .cr-sr-only {
   position: absolute;
   width: 1px;

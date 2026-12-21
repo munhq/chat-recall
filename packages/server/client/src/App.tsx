@@ -419,11 +419,11 @@ function AppInner() {
    * navigation unable to say which page had loaded.
    */
   const VIEW_TITLE: Record<string, string> = {
-    home: 'Overview', decisions: 'Decisions', projects: 'Projects',
-    search: 'Conversations', tasks: 'Tasks', toolkit: 'Skills & tools',
+    home: 'Home', decisions: 'Decisions', projects: 'Projects',
+    search: 'History', sessions: 'Live sessions', tasks: 'Tasks', toolkit: 'Skills & tools',
     security: 'Security', account: 'Account', settings: 'Settings',
     connect: 'Connect a machine', team: 'Team', health: 'System health',
-    admin: 'Admin', memory: 'Conversations',
+    admin: 'Admin', memory: 'History',
   };
 
   const FALLBACK_VIEW: Partial<Record<ViewMode, ViewMode>> = {
@@ -1071,6 +1071,7 @@ function AppInner() {
       data-mobile-sidebar-open={mobileSidebarOpen ? 'true' : undefined}
       data-has-selection={view === 'search' && (selectedSessionId || selectedMemoryItem) ? 'true' : undefined}
     >
+      <a className="cr-skip" href="#cr-main-content">Skip to main content</a>
       <TopBar
         view={view}
         setView={setView}
@@ -1224,7 +1225,7 @@ function AppInner() {
           <AdminPage onClose={() => setView('search')} />
         </main>
       ) : (
-        <main className="app-row" data-testid="app-layout">
+        <main id="cr-main-content" className="app-row" data-testid="app-layout" tabIndex={-1}>
           {/* AccountPage and CommandCenter ship their own visible h1; every
               other view in this branch has none, so it is supplied here. */}
           {view !== 'home' && <h1 className="cr-sr-only">{VIEW_TITLE[view] ?? 'chat-recall'}</h1>}
