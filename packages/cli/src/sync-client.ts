@@ -237,7 +237,7 @@ let walkProgressForUpload: { done: number; total: number; complete: boolean } | 
 let lastServerPackSpec: { version: string; rules: Array<{ name: string; regex: string; flags?: string; redact?: boolean; source?: 'tenant' | 'pack' }> } | null = null;
 import { reportWalkProgress, readCollectorHealth, updateCollectorHealth } from '@chat-recall/engine/core/collector-health.js';
 import { withSessionReadCache , withSessionScanScope, resolveSessionContentGroups } from '@chat-recall/engine/core/live-session-scan.js';
-import { scanSessionGroupsChunked, scanLinesChunked, sessionGroupsBytes } from './session-file-scan.js';
+import { scanSessionGroupsChunked, scanLinesChunkedAsync, sessionGroupsBytes } from './session-file-scan.js';
 import { writeArchiveFile, uploadArchiveFile, releaseArchive, sweepOrphanArchives, type ArchiveSource, type ArchiveFile } from './raw-archive-parts.js';
 import { yieldToEventLoop } from './yield-loop.js';
 import { SYNC_CHUNK_BYTES, scanTranscriptFindingsChunked, writeStreamedArchive } from './heavy-session-work.js';
@@ -2837,7 +2837,7 @@ export async function buildConversationSync(
         if (streamed) {
           overCeilingFindings = ref.toolId === 'claude'
             ? await scanSessionGroupsChunked(ref.prefixedId, streamGroups, opts.tenantRules)
-            : scanLinesChunked(ref.prefixedId, backend.iterateRawSessionLines!(ref.prefixedId), opts.tenantRules);
+            : await scanLinesChunkedAsync(ref.prefixedId, backend.iterateRawSessionLines!(ref.prefixedId), opts.tenantRules);
         } else if (exp) {
           overCeilingFindings = [];
           let lineBase = 0;

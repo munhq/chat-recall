@@ -152,3 +152,49 @@ export function scanLinesChunked(
   flush();
   return findings;
 }
+
+/**
+ * Async variant of `scanLinesChunked` that yields to the event loop between
+ * chunks so large DB exports (e.g. 50-80 MB OpenCode sessions) cannot starve
+ * timers or systemd watchdog pings and let GC reclaim chunk buffers promptly.
+ */
+export async function scanLinesChunkedAsync(
+  sessionId: string,
+  lines: Iterable<string>,
+  tenantRules?: Array<{ name: string; regex: string }>,
+  pieceBytes = SCAN_PIECE_BYTES,
+): Promise<SessionFileFinding[]> {
+  const findings: SessionFileFinding[] = [];
+  let lineBase = 0;
+  let piece: string[] = [];
+  let bytes = 0;
+  const flush = () => {
+    if (piece.length === 0) return;
+    const text = piece.join('');
+    try {
+      for (const x of scanTextForFindings(text)) {
+        findings.push({ session_id: sessionId, detector: 'builtin', rule: x.rule, line: x.line + lineBase, preview: x.preview });
+      }
+    } catch { /* best-effort */ }
+    if (tenantRules && tenantRules.length > 0) {
+      try {
+        for (const x of scanTenantRules(text, tenantRules)) {
+          findings.push({ session_id: sessionId, detector: x.detector, rule: x.rule, line: x.line + lineBase, preview: x.preview });
+        }
+      } catch { /* best-effort */ }
+    }
+    lineBase += piece.length;
+    piece = [];
+    bytes = 0;
+  };
+  for (const line of lines) {
+    piece.push(line);
+    bytes += line.length;
+    if (bytes >= pieceBytes) {
+      flush();
+      await new Promise<void>((resolve) => setImmediate(resolve));
+    }
+  }
+  flush();
+  return findings;
+}

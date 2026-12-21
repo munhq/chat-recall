@@ -7,7 +7,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { scanTextForFindings } from '@chat-recall/engine/core/secret-redactor.js';
-import { readLinePieces, scanSessionGroupsChunked, scanLinesChunked, sessionGroupsBytes } from './session-file-scan.js';
+import { readLinePieces, scanSessionGroupsChunked, scanLinesChunked, scanLinesChunkedAsync, sessionGroupsBytes } from './session-file-scan.js';
 
 const SECRET = 'AKIAIOSFODNN7EXAMPLE';
 let dir = '';
@@ -87,5 +87,17 @@ describe('scanLinesChunked', () => {
     }
     expect(scanLinesChunked('s3', gen(), undefined, 100)).toEqual([]);
     expect(produced).toBe(1000);
+  });
+});
+
+describe('scanLinesChunkedAsync', () => {
+  test('matches sync findings and yields between chunks', async () => {
+    const rows = lines(500, [0, 250, 499], 'r').map((l) => `${l}\n`);
+    const expected = wholeScan([rows.join('')]);
+    expect(expected.length).toBe(3);
+    for (const size of [1, 300, 5000, 1 << 20]) {
+      const got = (await scanLinesChunkedAsync('s4', rows, undefined, size)).map(rule).sort();
+      expect(got).toEqual(expected);
+    }
   });
 });
