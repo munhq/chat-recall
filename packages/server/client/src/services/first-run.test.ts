@@ -44,4 +44,21 @@ describe('firstRunSearchExamples', () => {
   test('returns empty when there is no project yet', () => {
     expect(firstRunSearchExamples([])).toEqual([]);
   });
+
+  test('uses only the first project when multiple projects exist and stays FTS-safe', () => {
+    const qs = firstRunSearchExamples(['acme/app', 'acme/docs', 'acme/api']);
+    expect(qs).toHaveLength(3);
+    expect(qs[0]).toBe('acme/app');
+    expect(qs).toContain('error');
+    expect(qs).toContain('config');
+    expect(qs.every((q) => !q.includes('?'))).toBe(true);
+  });
+
+  test('formats done/open labels accurately when only sessions and tools are synced', () => {
+    const items = deriveFirstRun({ devices: ['laptop'], sessions: 42, tools: ['claude', 'codex'], firstRecallAt: null, projects: ['acme/app'] });
+    expect(stateOf(items)).toEqual(['machine:done', 'sessions:done', 'tools:done', 'search:open']);
+    expect(items[1].value).toBe('42 synced');
+    expect(items[2].value).toBe('claude, codex');
+    expect(items[3].command).toBeNull();
+  });
 });

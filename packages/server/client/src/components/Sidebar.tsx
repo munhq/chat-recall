@@ -142,9 +142,11 @@ export default function Sidebar({
   enabledViews,
   sync,
 }: SidebarProps) {
-  const navGroups = NAV_GROUPS
-    .map((g) => ({ ...g, items: g.items.filter((n) => !enabledViews || enabledViews.has(n.id)) }))
-    .filter((g) => g.items.length > 0);
+  const navGroups: Array<typeof NAV_GROUPS[number]> = [];
+  for (const g of NAV_GROUPS) {
+    const items = enabledViews ? g.items.filter((n) => enabledViews.has(n.id)) : g.items;
+    if (items.length > 0) navGroups.push({ heading: g.heading, items });
+  }
   const filters = VIEW_FILTERS[view ?? ''] ?? {};
   return (
     <aside
