@@ -234,4 +234,14 @@ describe('HermesBackend', () => {
     expect(found).toContain(realpathSync(hermesHome));
     expect(found).toContain(realpathSync(join(hermesHome, 'profiles', 'work')));
   });
+
+  test('rawSessionBytes and iterateRawSessionLines stream the same rows as exportRawSession', async () => {
+    const { hermesBackend } = await load();
+    expect(hermesBackend.rawSessionBytes(SID)).toBeGreaterThan(0);
+    expect(hermesBackend.rawSessionBytes('missing')).toBe(0);
+    const streamed = [...hermesBackend.iterateRawSessionLines(SID)].join('');
+    const exported = hermesBackend.exportRawSession(SID)!.files[0].bytes.toString('utf-8');
+    expect(streamed).toBe(exported);
+    expect([...hermesBackend.iterateRawSessionLines('missing')]).toEqual([]);
+  });
 });

@@ -331,6 +331,49 @@ export class HermesBackend implements ToolBackend {
     return getSessionCommits(this.toPrefixedId(id), files, startMs, endMs, bufferMinutes);
   }
 
+  /** The bytes of the dump of a session, summed in SQLite: no row is read into the process. */
+  rawSessionBytes(id: string): number {
+    const rawId = this.toRawId(id);
+    const path = this.dbPathFor(rawId);
+    if (!path) return 0;
+    const db = openSqliteReadonly(path);
+    if (!db) return 0;
+    try {
+      const row = db.prepare(`
+        SELECT COALESCE(SUM(
+          COALESCE(LENGTH(CAST(content AS BLOB)), 0) +
+          COALESCE(LENGTH(CAST(tool_calls AS BLOB)), 0)
+        ), 0) AS bytes
+        FROM messages WHERE session_id = ?
+      `).get(rawId) as { bytes: number } | undefined;
+      return Number(row?.bytes ?? 0);
+    } catch { return 0; } finally { db.close(); }
+  }
+
+  /** The lines of the dump, one row at a time. Every line ends with a newline. */
+  *iterateRawSessionLines(id: string): Iterable<string> {
+    const rawId = this.toRawId(id);
+    const path = this.dbPathFor(rawId);
+    if (!path) return;
+    const db = openSqliteReadonly(path);
+    if (!db) return;
+    try {
+      const have = new Set((db.prepare(`SELECT name FROM pragma_table_info('sessions')`).all() as Array<{ name: string }>)
+        .map((c) => c.name));
+      const cols = ARCHIVED_SESSION_COLUMNS.filter((c) => have.has(c)).map((c) => `s.${c}`);
+      const session = db.prepare(`
+        SELECT ${[...cols, `${SESSION_MTIME_SQL} AS mtime`].join(', ')}
+        FROM sessions s WHERE s.id = ?
+      `).get(rawId) as Record<string, unknown> | undefined;
+      if (!session) return;
+      yield `${JSON.stringify({ kind: 'session', row: session })}\n`;
+      const rows = db.prepare(
+        `SELECT ${MESSAGE_COLUMNS} FROM messages WHERE session_id = ? ORDER BY id`,
+      );
+      for (const r of rows.iterate(rawId)) yield `${JSON.stringify({ kind: 'message', row: r })}\n`;
+    } catch { /* best-effort */ } finally { db.close(); }
+  }
+
   /**
    * The session row and its messages as JSONL, one row per line in id order.
    * Hermes rewrites and compacts its database, so the archive keeps the rows
