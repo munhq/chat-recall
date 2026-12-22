@@ -104,6 +104,66 @@ describe('generateMissingSummaries', () => {
     expect(await cachedSummary('sess-generate-1')).toBe('TEST SUMMARY');
   });
 
+  test('stops cleanly when AbortSignal is already aborted', async () => {
+    const { generateMissingSummaries, generateMissingSummariesAllTenants } = await import('./summary-worker.js');
+    const id = 'sess-aborted';
+    await seedSession(id, 'Should not be summarized');
+    const ac = new AbortController();
+    ac.abort();
+
+    let calls = 0;
+    const summarize = async () => { calls++; return 'NOPE'; };
+
+    const r1 = await generateMissingSummaries({ summarize, signal: ac.signal });
+    const r2 = await generateMissingSummariesAllTenants({ summarize, signal: ac.signal });
+
+    expect(r1).toEqual({ generated: 0, failed: 0, skipped: 0, stopped: true });
+    expect(r2).toEqual({ generated: 0, failed: 0, skipped: 0, tenants: 0, stopped: true });
+    expect(calls).toBe(0);
+    expect(await cachedSummary(id)).toBeFalsy();
+  });
+
+  test('stops mid-sweep when AbortSignal fires inside summarize', async () => {
+    const { generateMissingSummaries } = await import('./summary-worker.js');
+    await seedSession('sess-abort-mid-1', 'First session');
+    await seedSession('sess-abort-mid-2', 'Second session');
+    const ac = new AbortController();
+
+    let calls = 0;
+    const result = await generateMissingSummaries({
+      concurrency: 1,
+      signal: ac.signal,
+      summarize: async () => {
+        calls++;
+        ac.abort();
+        return 'MID ABORT';
+      },
+    });
+
+    expect(calls).toBe(1);
+    expect(result.stopped).toBe(true);
+    expect(result.failed).toBe(0);
+  });
+
+  test('stops immediately on pool-ended error without recording failure or spamming', async () => {
+    const { generateMissingSummaries } = await import('./summary-worker.js');
+    await seedSession('sess-pool-end-1', 'First session');
+    await seedSession('sess-pool-end-2', 'Second session');
+
+    let calls = 0;
+    const result = await generateMissingSummaries({
+      concurrency: 1,
+      summarize: async () => {
+        calls++;
+        throw new Error('Cannot use a pool after calling end on the pool');
+      },
+    });
+
+    expect(calls).toBe(1);
+    expect(result.stopped).toBe(true);
+    expect(result.failed).toBe(0);
+  });
+
   test('counts a failure and keeps summarizing other sessions', async () => {
     const { generateMissingSummaries } = await import('./summary-worker.js');
     const bad = 'sess-bad';

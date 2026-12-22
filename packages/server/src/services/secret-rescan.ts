@@ -33,6 +33,13 @@ import { createLogger } from '@chat-recall/engine/core/logger.js';
 
 const log = createLogger('secret-rescan');
 
+// pg.Pool throws this immediately on every query once pool.end() has started.
+// Stop the sweep immediately on the first one instead of logging per session.
+const POOL_ENDED_RE = /cannot use a pool after calling end/i;
+function isPoolEndedError(err: unknown): boolean {
+  return err instanceof Error && POOL_ENDED_RE.test(err.message);
+}
+
 type Store = Awaited<ReturnType<typeof createStore>>;
 
 /** Bytes of stored text scanned per session. The regex pass is linear, but a
@@ -104,17 +111,31 @@ export async function rescanSession(store: Store, sessionId: string): Promise<Re
 export async function rescanTenant(
   store: Store,
   tenant: string,
-  opts: { sinceMs?: number; limit?: number } = {},
-): Promise<Omit<RescanResult, 'tenants'>> {
+  opts: { sinceMs?: number; limit?: number; signal?: AbortSignal } = {},
+): Promise<Omit<RescanResult, 'tenants'> & { stopped?: boolean }> {
+  if (opts.signal?.aborted) {
+    return { scanned: 0, sessionsWithMisses: 0, written: 0, alerted: 0, stopped: true };
+  }
   const sinceMs = opts.sinceMs ?? 0;
-  let rows = await store.listRawSessionVersions();
+  let rows: Awaited<ReturnType<Store['listRawSessionVersions']>>;
+  try {
+    rows = await store.listRawSessionVersions();
+  } catch (err) {
+    if (isPoolEndedError(err)) {
+      log.info({ tenant }, 'secret re-scan: database pool ended while listing sessions, stopping pass');
+      return { scanned: 0, sessionsWithMisses: 0, written: 0, alerted: 0, stopped: true };
+    }
+    throw err;
+  }
   if (sinceMs > 0) rows = rows.filter((r) => (r.mtime || 0) >= sinceMs);
   rows.sort((a, b) => (b.mtime || 0) - (a.mtime || 0)); // freshest first
   if (opts.limit && opts.limit > 0) rows = rows.slice(0, opts.limit);
 
   let scanned = 0, sessionsWithMisses = 0, written = 0;
+  let stopped = false;
   const hits: VerifiedHit[] = [];
   for (const r of rows) {
+    if (opts.signal?.aborted) { stopped = true; break; }
     scanned++;
     try {
       const res = await rescanSession(store, r.session_id);
@@ -132,17 +153,29 @@ export async function rescanTenant(
         }
       }
     } catch (err) {
+      if (isPoolEndedError(err)) {
+        log.info({ tenant, scanned, remaining: rows.length - scanned }, 'secret re-scan: database pool ended, stopping pass');
+        stopped = true;
+        break;
+      }
       log.error({ err, session: r.session_id }, 'session re-scan failed');
     }
   }
 
   let alerted = 0;
-  if (hits.length > 0) {
+  if (hits.length > 0 && !stopped && !opts.signal?.aborted) {
     // Never let a webhook problem fail the sweep.
     try { alerted = await notifyVerifiedSecrets(tenant, hits); }
-    catch (err) { log.error({ err, tenant }, 're-scan alert failed'); }
+    catch (err) {
+      if (isPoolEndedError(err)) {
+        log.info({ tenant }, 'secret re-scan: database pool ended during alert, stopping pass');
+        stopped = true;
+      } else {
+        log.error({ err, tenant }, 're-scan alert failed');
+      }
+    }
   }
-  return { scanned, sessionsWithMisses, written, alerted };
+  return { scanned, sessionsWithMisses, written, alerted, ...(stopped ? { stopped: true } : {}) };
 }
 
 /**
@@ -150,11 +183,26 @@ export async function rescanTenant(
  * Excluded tenants via SECRET_RESCAN_EXCLUDE_TENANTS (defaults to the
  * synthetic 'synccheck' tenant, as elsewhere).
  */
-export async function rescanAllTenants(opts: { sinceMs?: number; limit?: number } = {}): Promise<RescanResult> {
+export async function rescanAllTenants(opts: { sinceMs?: number; limit?: number; signal?: AbortSignal } = {}): Promise<RescanResult> {
+  if (opts.signal?.aborted) {
+    return { scanned: 0, sessionsWithMisses: 0, written: 0, alerted: 0, tenants: 0 };
+  }
   const cp = await createControlPlane();
   let tenants: string[] = [];
-  try { tenants = await cp.listTenants(); } catch { /* fall through to default */ }
-  finally { await cp.close?.(); }
+  try {
+    tenants = await cp.listTenants();
+  } catch (err) {
+    if (isPoolEndedError(err)) {
+      log.info('secret re-scan: database pool ended while listing tenants, stopping sweep');
+      return { scanned: 0, sessionsWithMisses: 0, written: 0, alerted: 0, tenants: 0 };
+    }
+    /* fall through to default */
+  } finally {
+    await cp.close?.();
+  }
+  if (opts.signal?.aborted) {
+    return { scanned: 0, sessionsWithMisses: 0, written: 0, alerted: 0, tenants: 0 };
+  }
   if (tenants.length === 0) tenants = [process.env.CHAT_RECALL_TENANT || 'default'];
   const excluded = new Set(
     (process.env.SECRET_RESCAN_EXCLUDE_TENANTS ?? 'synccheck').split(',').map((s) => s.trim()).filter(Boolean),
@@ -163,21 +211,33 @@ export async function rescanAllTenants(opts: { sinceMs?: number; limit?: number 
 
   const total: RescanResult = { scanned: 0, sessionsWithMisses: 0, written: 0, alerted: 0, tenants: tenants.length };
   for (const tenant of tenants) {
-    await runWithTenant(tenant, async () => {
-      const store = await createStore();
-      try {
-        const r = await rescanTenant(store, tenant, opts);
-        total.scanned += r.scanned;
-        total.sessionsWithMisses += r.sessionsWithMisses;
-        total.written += r.written;
-        total.alerted += r.alerted;
-        if (r.sessionsWithMisses > 0) {
-          log.warn({ tenant, ...r }, 'server re-scan found secrets that got past a client redactor');
+    if (opts.signal?.aborted) break;
+    let stopSweep = false;
+    try {
+      await runWithTenant(tenant, async () => {
+        const store = await createStore();
+        try {
+          const r = await rescanTenant(store, tenant, opts);
+          total.scanned += r.scanned;
+          total.sessionsWithMisses += r.sessionsWithMisses;
+          total.written += r.written;
+          total.alerted += r.alerted;
+          if (r.stopped || opts.signal?.aborted) stopSweep = true;
+          if (r.sessionsWithMisses > 0) {
+            log.warn({ tenant, ...r }, 'server re-scan found secrets that got past a client redactor');
+          }
+        } finally {
+          await store.close();
         }
-      } finally {
-        await store.close();
+      });
+    } catch (err) {
+      if (isPoolEndedError(err)) {
+        log.info({ tenant }, 'secret re-scan: database pool ended, stopping sweep');
+        break;
       }
-    });
+      throw err;
+    }
+    if (stopSweep) break;
   }
   return total;
 }

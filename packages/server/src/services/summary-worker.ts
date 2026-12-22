@@ -46,6 +46,11 @@ import { tenantLimits } from '../util/billing.js';
 
 const log = createLogger('summary-worker');
 
+const POOL_ENDED_RE = /cannot use a pool after calling end/i;
+function isPoolEndedError(err: unknown): boolean {
+  return err instanceof Error && POOL_ENDED_RE.test(err.message);
+}
+
 /** Warn once, not once-per-session, when a CLI provider is refused on a server. */
 let warnedCliOnServer = false;
 
@@ -219,6 +224,7 @@ export interface GenerateMissingResult {
   generated: number;
   failed: number;
   skipped: number;
+  stopped?: boolean;
 }
 
 export interface GenerateMissingOptions {
@@ -258,6 +264,8 @@ export interface GenerateMissingOptions {
    * the per-tenant hourly/monthly quota (server-side; never in the published CLI).
    */
   maxReal?: number;
+  /** Cooperative cancellation signal (e.g. server graceful shutdown). */
+  signal?: AbortSignal;
 }
 
 /**
@@ -276,6 +284,7 @@ export interface GenerateMissingOptions {
 export async function generateMissingSummaries(
   opts: GenerateMissingOptions = {},
 ): Promise<GenerateMissingResult> {
+  if (opts.signal?.aborted) return { generated: 0, failed: 0, skipped: 0, stopped: true };
   const limit = Math.max(1, opts.limit ?? 25);
   const tenant = opts.tenant || process.env.CHAT_RECALL_TENANT || 'default';
 
@@ -375,6 +384,14 @@ export async function generateMissingSummaries(
   const TICK_CAP = Math.max(limit, 200); // safety bound on sessions touched per tick
   let totalSeen = 0;
   let budgetExhausted = false;
+  let stopped = false;
+
+  const stopForPoolEnd = (where: string): void => {
+    if (!stopped) {
+      stopped = true;
+      log.info({ tenant, where }, 'summary worker: database pool ended, stopping pass');
+    }
+  };
 
   // Persist ONE finished job in its own short tx — no lock held across the LLM.
   const persist = async (o: { id: string; ok: boolean; summary?: string; source?: string; err?: string }): Promise<void> => {
@@ -407,87 +424,106 @@ export async function generateMissingSummaries(
     }
   };
 
-  while (totalSeen < TICK_CAP && !budgetExhausted) {
+  while (totalSeen < TICK_CAP && !budgetExhausted && !stopped && !opts.signal?.aborted) {
     // (1) CLAIM (short tx) — resolve trivial inline, lease the real ones.
-    const claim = await tenantTx(pool, tenant, async (client: any) => {
-      // Claim (a) unsummarized sessions, and (b) sessions a PREVIOUS triage
-      // stamped 'too_short' that no longer satisfy the trivial rule (e.g. the
-      // rule gained the output-tokens dimension, or metadata was re-synced
-      // with real counts). (b) makes misclassifications self-heal on the next
-      // sweep — no one-off backfill scripts, ever.
-      const rows: any[] = (await client.query(
-        `SELECT sm.session_id,
-                COALESCE(NULLIF(mm.extra_json::jsonb ->> 'messageCount', '')::int, 999) AS msg_count,
-                COALESCE(NULLIF(mm.extra_json::jsonb ->> 'outputTokens', '')::bigint, 0) AS out_tokens
-           FROM session_metadata sm
-           LEFT JOIN memory_metadata mm
-             ON mm.tenant = sm.tenant AND mm.id = sm.session_id
-                AND mm.source_type = 'session' AND mm.extra_json LIKE '{%'
-           LEFT JOIN summary_leases sl
-             ON sl.tenant = sm.tenant AND sl.session_id = sm.session_id
-          WHERE sm.tenant = $1
-            AND (sm.summary = ''
-              OR (sm.summary_source = 'too_short'
-                  AND (COALESCE(NULLIF(mm.extra_json::jsonb ->> 'messageCount', '')::int, 999) > $7
-                    OR COALESCE(NULLIF(mm.extra_json::jsonb ->> 'outputTokens', '')::bigint, 0) >= $8)))
-            AND (sl.claimed_at IS NULL OR sl.claimed_at < $5)
-            AND NOT EXISTS (
-              SELECT 1 FROM summary_errors e
-               WHERE e.tenant = sm.tenant AND e.session_id = sm.session_id
-                 AND ((e.attempt_count >= $3 AND e.last_failed_at > $4)
-                   OR e.last_failed_at > $6))
-          ORDER BY sm.mtime DESC
-          LIMIT $2
-          FOR UPDATE OF sm SKIP LOCKED`,
-        [tenant, CLAIM_BATCH, MAX_SUMMARY_ATTEMPTS, retryFloor, leaseFloor, backoffFloor, SHORT_TURN_MAX, TRIVIAL_MAX_OUT])).rows;
-      if (rows.length === 0) return { real: [] as string[], seen: 0 };
+    let claim: { real: string[]; seen: number };
+    try {
+      claim = await tenantTx(pool, tenant, async (client: any) => {
+        // Claim (a) unsummarized sessions, and (b) sessions a PREVIOUS triage
+        // stamped 'too_short' that no longer satisfy the trivial rule (e.g. the
+        // rule gained the output-tokens dimension, or metadata was re-synced
+        // with real counts). (b) makes misclassifications self-heal on the next
+        // sweep — no one-off backfill scripts, ever.
+        const rows: any[] = (await client.query(
+          `SELECT sm.session_id,
+                  COALESCE(NULLIF(mm.extra_json::jsonb ->> 'messageCount', '')::int, 999) AS msg_count,
+                  COALESCE(NULLIF(mm.extra_json::jsonb ->> 'outputTokens', '')::bigint, 0) AS out_tokens
+             FROM session_metadata sm
+             LEFT JOIN memory_metadata mm
+               ON mm.tenant = sm.tenant AND mm.id = sm.session_id
+                  AND mm.source_type = 'session' AND mm.extra_json LIKE '{%'
+             LEFT JOIN summary_leases sl
+               ON sl.tenant = sm.tenant AND sl.session_id = sm.session_id
+            WHERE sm.tenant = $1
+              AND (sm.summary = ''
+                OR (sm.summary_source = 'too_short'
+                    AND (COALESCE(NULLIF(mm.extra_json::jsonb ->> 'messageCount', '')::int, 999) > $7
+                      OR COALESCE(NULLIF(mm.extra_json::jsonb ->> 'outputTokens', '')::bigint, 0) >= $8)))
+              AND (sl.claimed_at IS NULL OR sl.claimed_at < $5)
+              AND NOT EXISTS (
+                SELECT 1 FROM summary_errors e
+                 WHERE e.tenant = sm.tenant AND e.session_id = sm.session_id
+                   AND ((e.attempt_count >= $3 AND e.last_failed_at > $4)
+                     OR e.last_failed_at > $6))
+            ORDER BY sm.mtime DESC
+            LIMIT $2
+            FOR UPDATE OF sm SKIP LOCKED`,
+          [tenant, CLAIM_BATCH, MAX_SUMMARY_ATTEMPTS, retryFloor, leaseFloor, backoffFloor, SHORT_TURN_MAX, TRIVIAL_MAX_OUT])).rows;
+        if (rows.length === 0) return { real: [] as string[], seen: 0 };
 
-      let budget = maxReal - realGenerated;
-      const trivialIds: string[] = [];
-      const realIds: string[] = [];
-      for (const r of rows) {
-        // MUST mirror the claim query's trivial rule exactly: a re-claimed
-        // 'too_short' row that landed in trivialIds would be re-stamped
-        // nothing (the UPDATE below is summary=''-guarded) and re-claimed
-        // forever.
-        const trivial = (Number(r.msg_count) || 0) <= SHORT_TURN_MAX
-          && (Number(r.out_tokens) || 0) < TRIVIAL_MAX_OUT;
-        if (trivial) trivialIds.push(r.session_id);
-        else if (budget > 0) { budget--; realIds.push(r.session_id); }
-        else budgetExhausted = true; // over budget → left unleased, re-claimed later
+        let budget = maxReal - realGenerated;
+        const trivialIds: string[] = [];
+        const realIds: string[] = [];
+        for (const r of rows) {
+          // MUST mirror the claim query's trivial rule exactly: a re-claimed
+          // 'too_short' row that landed in trivialIds would be re-stamped
+          // nothing (the UPDATE below is summary=''-guarded) and re-claimed
+          // forever.
+          const trivial = (Number(r.msg_count) || 0) <= SHORT_TURN_MAX
+            && (Number(r.out_tokens) || 0) < TRIVIAL_MAX_OUT;
+          if (trivial) trivialIds.push(r.session_id);
+          else if (budget > 0) { budget--; realIds.push(r.session_id); }
+          else budgetExhausted = true; // over budget → left unleased, re-claimed later
+        }
+        // Trivial → first_prompt inline (free), done now. left() bounds it; empty
+        // first prompt falls back to a marker.
+        if (trivialIds.length) {
+          await client.query(
+            `UPDATE session_metadata
+                SET summary = COALESCE(NULLIF(left(first_prompt, 500), ''), '(short session)'),
+                    summary_source = 'too_short', indexed_at = $3
+              WHERE tenant = $1 AND session_id = ANY($2) AND summary = ''`,
+            [tenant, trivialIds, Date.now()]);
+          generated += trivialIds.length;
+        }
+        // Real → write the LEASE rows (separate table, no hot-table lock); the LLM
+        // runs OUTSIDE this tx (step 3). ON CONFLICT refreshes an expired lease.
+        if (realIds.length) {
+          await client.query(
+            `INSERT INTO summary_leases (tenant, session_id, claimed_at)
+             SELECT $1, unnest($2::text[]), $3
+             ON CONFLICT (tenant, session_id) DO UPDATE SET claimed_at = excluded.claimed_at`,
+            [tenant, realIds, Date.now()]);
+        }
+        return { real: realIds, seen: rows.length };
+      });
+    } catch (err) {
+      if (isPoolEndedError(err)) {
+        stopForPoolEnd('claim');
+        break;
       }
-      // Trivial → first_prompt inline (free), done now. left() bounds it; empty
-      // first prompt falls back to a marker.
-      if (trivialIds.length) {
-        await client.query(
-          `UPDATE session_metadata
-              SET summary = COALESCE(NULLIF(left(first_prompt, 500), ''), '(short session)'),
-                  summary_source = 'too_short', indexed_at = $3
-            WHERE tenant = $1 AND session_id = ANY($2) AND summary = ''`,
-          [tenant, trivialIds, Date.now()]);
-        generated += trivialIds.length;
-      }
-      // Real → write the LEASE rows (separate table, no hot-table lock); the LLM
-      // runs OUTSIDE this tx (step 3). ON CONFLICT refreshes an expired lease.
-      if (realIds.length) {
-        await client.query(
-          `INSERT INTO summary_leases (tenant, session_id, claimed_at)
-           SELECT $1, unnest($2::text[]), $3
-           ON CONFLICT (tenant, session_id) DO UPDATE SET claimed_at = excluded.claimed_at`,
-          [tenant, realIds, Date.now()]);
-      }
-      return { real: realIds, seen: rows.length };
-    });
+      throw err;
+    }
 
     totalSeen += claim.seen;
     if (claim.seen === 0) break;            // queue drained for this replica
     if (claim.real.length === 0) continue;  // batch was all trivial / over-budget
+    if (opts.signal?.aborted) { stopped = true; break; }
 
     // (2) Fetch content for the leased real sessions (one read), OUTSIDE any tx.
     const contentById = new Map<string, SessionContent>();
-    const cc = (await tenantQuery(pool, tenant,
-      `SELECT id, content_json, object_key FROM content_cache WHERE tenant=$1 AND source_type='session' AND id = ANY($2)`,
-      [tenant, claim.real])).rows;
+    let cc: any[];
+    try {
+      cc = (await tenantQuery(pool, tenant,
+        `SELECT id, content_json, object_key FROM content_cache WHERE tenant=$1 AND source_type='session' AND id = ANY($2)`,
+        [tenant, claim.real])).rows;
+    } catch (err) {
+      if (isPoolEndedError(err)) {
+        stopForPoolEnd('content');
+        break;
+      }
+      throw err;
+    }
     // #11: an envelope body may be an object rather than a column; readCachedBody
     // accepts either shape and reads the objects in parallel.
     const bodies = await Promise.all(cc.map((row: any) => readCachedBody(row).catch(() => null)));
@@ -504,23 +540,41 @@ export async function generateMissingSummaries(
     let cursor = 0;
     const lane = async (): Promise<void> => {
       for (let i = cursor++; i < claim.real.length; i = cursor++) {
+        if (stopped || opts.signal?.aborted) { stopped = true; break; }
         const id = claim.real[i];
         const content = contentById.get(id);
-        if (!content) { await persist({ id, ok: false, err: 'no synced content' }); continue; }
+        if (!content) {
+          try {
+            await persist({ id, ok: false, err: 'no synced content' });
+          } catch (err) {
+            if (isPoolEndedError(err)) { stopForPoolEnd('persist'); break; }
+            throw err;
+          }
+          continue;
+        }
         try {
           const summary = await summarizeBounded(content);
+          if (stopped || opts.signal?.aborted) { stopped = true; break; }
           if (!summary || summary.trim().length === 0) throw new Error('summarizer returned empty summary');
           await persist({ id, ok: true, summary, source: summarySource });
           realGenerated++;
         } catch (e) {
-          await persist({ id, ok: false, err: e instanceof Error ? e.message : String(e) });
+          if (isPoolEndedError(e)) { stopForPoolEnd('persist'); break; }
+          if (stopped || opts.signal?.aborted) { stopped = true; break; }
+          try {
+            await persist({ id, ok: false, err: e instanceof Error ? e.message : String(e) });
+          } catch (persistErr) {
+            if (isPoolEndedError(persistErr)) { stopForPoolEnd('persist'); break; }
+            throw persistErr;
+          }
         }
       }
     };
     await Promise.all(Array.from({ length: Math.min(concurrency, claim.real.length) }, () => lane()));
+    if (stopped || opts.signal?.aborted) { stopped = true; break; }
   }
 
-  return { generated, failed, skipped };
+  return { generated, failed, skipped, ...(stopped || opts.signal?.aborted ? { stopped: true } : {}) };
 }
 
 /**
@@ -539,35 +593,63 @@ async function summarizeViaScan(
   now: number,
 ): Promise<GenerateMissingResult> {
   void summarize; // resolved by the caller; summarizeBounded wraps it
+  if (opts.signal?.aborted) return { generated: 0, failed: 0, skipped: 0, stopped: true };
   const store = await createStore({ tenant: opts.tenant });
   const cache = await createMetadataCache({ tenant: opts.tenant });
   let generated = 0;
   let failed = 0;
   let skipped = 0;
+  let stopped = false;
+  const stopForPoolEnd = (where: string): void => {
+    if (!stopped) {
+      stopped = true;
+      log.info({ tenant: opts.tenant, where }, 'summary worker: database pool ended, stopping pass');
+    }
+  };
   try {
     const SCAN_CAP = 5000;
-    const items = await store.listItems('session' as SourceType, SCAN_CAP, 0);
+    let items;
+    try {
+      items = await store.listItems('session' as SourceType, SCAN_CAP, 0);
+    } catch (err) {
+      if (isPoolEndedError(err)) {
+        stopForPoolEnd('scan-list');
+        return { generated, failed, skipped, stopped: true };
+      }
+      throw err;
+    }
     const candidates: Array<{ id: string; mtime?: number; firstPrompt?: string; content: SessionContent }> = [];
     for (const item of items) {
+      if (stopped || opts.signal?.aborted) { stopped = true; break; }
       if (candidates.length >= limit) break;
-      const cached = await cache.get(item.id);
-      if (cached?.summary && cached.summary.trim().length > 0) { skipped++; continue; }
-      const err = await cache.getSummaryError(item.id);
-      if (err && err.attemptCount >= MAX_SUMMARY_ATTEMPTS && now - err.lastFailedAt < RETRY_WINDOW_MS) { skipped++; continue; }
-      const raw = await store.getCachedContent(item.id, 'session', 0);
-      if (!raw) { skipped++; continue; }
-      let envelope: CachedEnvelope;
-      try { envelope = JSON.parse(raw) as CachedEnvelope; } catch { skipped++; continue; }
-      const content = envelopeToSessionContent(item.id, envelope);
-      if (!content) { skipped++; continue; }
-      candidates.push({ id: item.id, mtime: item.mtime, firstPrompt: cached?.firstPrompt, content });
+      try {
+        const cached = await cache.get(item.id);
+        if (cached?.summary && cached.summary.trim().length > 0) { skipped++; continue; }
+        const err = await cache.getSummaryError(item.id);
+        if (err && err.attemptCount >= MAX_SUMMARY_ATTEMPTS && now - err.lastFailedAt < RETRY_WINDOW_MS) { skipped++; continue; }
+        const raw = await store.getCachedContent(item.id, 'session', 0);
+        if (!raw) { skipped++; continue; }
+        let envelope: CachedEnvelope;
+        try { envelope = JSON.parse(raw) as CachedEnvelope; } catch { skipped++; continue; }
+        const content = envelopeToSessionContent(item.id, envelope);
+        if (!content) { skipped++; continue; }
+        candidates.push({ id: item.id, mtime: item.mtime, firstPrompt: cached?.firstPrompt, content });
+      } catch (err) {
+        if (isPoolEndedError(err)) { stopForPoolEnd('scan'); break; }
+        throw err;
+      }
+    }
+    if (stopped || opts.signal?.aborted) {
+      return { generated, failed, skipped, stopped: true };
     }
     let cursor = 0;
     const lane = async (): Promise<void> => {
       for (let i = cursor++; i < candidates.length; i = cursor++) {
+        if (stopped || opts.signal?.aborted) { stopped = true; break; }
         const c = candidates[i];
         try {
           const summary = await summarizeBounded(c.content);
+          if (stopped || opts.signal?.aborted) { stopped = true; break; }
           if (!summary || summary.trim().length === 0) throw new Error('summarizer returned empty summary');
           await cache.set({
             sessionId: c.id,
@@ -580,8 +662,12 @@ async function summarizeViaScan(
           await cache.clearSummaryError(c.id);
           generated++;
         } catch (e) {
+          if (isPoolEndedError(e)) { stopForPoolEnd('scan-persist'); break; }
+          if (stopped || opts.signal?.aborted) { stopped = true; break; }
           const msg = e instanceof Error ? e.message : String(e);
-          try { await cache.recordSummaryError(c.id, msg); } catch { /* best-effort */ }
+          try { await cache.recordSummaryError(c.id, msg); } catch (recErr) {
+            if (isPoolEndedError(recErr)) { stopForPoolEnd('scan-record-error'); break; }
+          }
           log.warn({ tenant: opts.tenant, sessionId: c.id, err: msg.slice(0, 300) }, 'summary generation failed');
           failed++;
         }
@@ -592,7 +678,7 @@ async function summarizeViaScan(
     await store.close();
     await cache.close();
   }
-  return { generated, failed, skipped };
+  return { generated, failed, skipped, ...(stopped || opts.signal?.aborted ? { stopped: true } : {}) };
 }
 
 /**
@@ -606,6 +692,9 @@ async function summarizeViaScan(
 export async function generateMissingSummariesAllTenants(
   opts: GenerateMissingOptions = {},
 ): Promise<GenerateMissingResult & { tenants: number }> {
+  if (opts.signal?.aborted) {
+    return { generated: 0, failed: 0, skipped: 0, tenants: 0, stopped: true };
+  }
   // No provider configured and no injected summarizer ⇒ nothing to do; skip the
   // control-plane round-trip entirely (mirrors generateMissingSummaries).
   if (!opts.summarize && !serverSummaryConfig()) {
@@ -614,7 +703,16 @@ export async function generateMissingSummariesAllTenants(
 
   const cp = await createControlPlane();
   let tenants: string[] = [];
-  try { tenants = await cp.listTenants(); } catch { /* fall through to default */ }
+  try { tenants = await cp.listTenants(); } catch (err) {
+    if (isPoolEndedError(err)) {
+      log.info('summary worker: database pool ended while listing tenants, stopping sweep');
+      return { generated: 0, failed: 0, skipped: 0, tenants: 0, stopped: true };
+    }
+    /* fall through to default */
+  }
+  if (opts.signal?.aborted) {
+    return { generated: 0, failed: 0, skipped: 0, tenants: 0, stopped: true };
+  }
   if (tenants.length === 0) tenants = [process.env.CHAT_RECALL_TENANT || 'default'];
 
   // Exclude synthetic/healthcheck tenants (e.g. the sync healthcheck 'synccheck')
@@ -644,7 +742,9 @@ export async function generateMissingSummariesAllTenants(
   let failed = 0;
   let skipped = 0;
   let touched = 0;
+  let stopped = false;
   for (const tenant of tenants) {
+    if (opts.signal?.aborted) { stopped = true; break; }
     try {
       // Compute this tenant's remaining real-summary budget. Real = an LLM-written
       // summary (excludes '' / 'original' / 'too_short'). If the usage probe fails,
@@ -660,17 +760,30 @@ export async function generateMissingSummariesAllTenants(
         const usedHour = Number(u?.hour || 0);
         const usedMonth = Number(u?.month || 0);
         maxReal = Math.max(0, Math.min(HOUR_CAP - usedHour, MONTH_CAP - usedMonth));
-      } catch { maxReal = Infinity; }
+      } catch (err) {
+        if (isPoolEndedError(err)) {
+          log.info({ tenant }, 'summary worker: database pool ended during usage probe, stopping sweep');
+          stopped = true;
+          break;
+        }
+        maxReal = Infinity;
+      }
 
       const r = await generateMissingSummaries({ ...opts, tenant, maxReal });
       generated += r.generated;
       failed += r.failed;
       skipped += r.skipped;
       if (r.generated > 0 || r.failed > 0) touched++;
-    } catch {
+      if (r.stopped || opts.signal?.aborted) { stopped = true; break; }
+    } catch (err) {
+      if (isPoolEndedError(err)) {
+        log.info({ tenant }, 'summary worker: database pool ended, stopping sweep');
+        stopped = true;
+        break;
+      }
       // One bad tenant must never abort the whole sweep — continue.
       continue;
     }
   }
-  return { generated, failed, skipped, tenants: touched };
+  return { generated, failed, skipped, tenants: touched, ...(stopped ? { stopped: true } : {}) };
 }

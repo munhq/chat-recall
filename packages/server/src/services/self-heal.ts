@@ -45,6 +45,14 @@ type MetaCache = Awaited<ReturnType<typeof createMetadataCache>>;
 // tool in the transcript ⇒ the diff is legitimately empty, skip the replay.
 const EDIT_TOOL_RE = /"(Edit|Write|MultiEdit|NotebookEdit)"/;
 
+// pg.Pool throws this synchronously/immediately on every query once pool.end()
+// has started. Catching it per session and continuing through tens of thousands
+// of cached rows turns a single shutdown into a log burst that rate-limits Loki.
+const POOL_ENDED_RE = /cannot use a pool after calling end/i;
+function isPoolEndedError(err: unknown): boolean {
+  return err instanceof Error && POOL_ENDED_RE.test(err.message);
+}
+
 export interface HealResult {
   sessionId: string;
   damaged: boolean;  // archive is fuller than the current view
@@ -254,6 +262,7 @@ export async function healSessionFromArchive(store: Store, sessionId: string, op
 
     return { sessionId, damaged: true, healed: true, from: itemMsgs, to: archiveMsgs, prompts: promptsStale };
   } catch (err) {
+    if (isPoolEndedError(err)) throw err;
     log.error({ err, session: sessionId }, 'self-heal failed for session');
     return { sessionId, damaged: false, healed: false, from: 0, to: 0, reason: 'error' };
   }
@@ -270,11 +279,15 @@ export interface SweepResult { scanned: number; healed: number; damaged: number;
  *  fuller than its view; then enqueue client-recheck intents for sessions the
  *  server CANNOT heal (an envelope but no raw archive — the client may hold the
  *  fuller copy in its shadow). Returns per-tenant counts. */
-export async function selfHealTenant(store: Store, opts: { sinceMs?: number; dryRun?: boolean; limit?: number } = {}): Promise<{ scanned: number; healed: number; damaged: number; recheckEnqueued: number; damagedIds: string[]; eligible: number; truncated: boolean; deletedPurged: number; tooLarge: number }> {
+export async function selfHealTenant(store: Store, opts: { sinceMs?: number; dryRun?: boolean; limit?: number; signal?: AbortSignal } = {}): Promise<{ scanned: number; healed: number; damaged: number; recheckEnqueued: number; damagedIds: string[]; eligible: number; truncated: boolean; deletedPurged: number; tooLarge: number; stopped?: boolean }> {
   const sinceMs = opts.sinceMs ?? 0;
   let scanned = 0, healed = 0, damaged = 0, recheckEnqueued = 0;
-  let eligible = 0, truncated = false, tooLarge = 0;
+  let eligible = 0, truncated = false, tooLarge = 0, stopped = false;
   const damagedIds: string[] = [];
+
+  if (opts.signal?.aborted) {
+    return { scanned, healed, damaged, recheckEnqueued, damagedIds, eligible, truncated, deletedPurged: 0, tooLarge, stopped: true };
+  }
 
   // 0. Finish every delete that left rows behind. Before the purge deleted its
   //    parent row last, a delete kept the session's archive, derived data and
@@ -285,19 +298,32 @@ export async function selfHealTenant(store: Store, opts: { sinceMs?: number; dry
     const PURGE_BATCH = 200;
     let previousFirst: string | null = null;
     for (;;) {
-      const ids = await store.tombstonedWithRemains(PURGE_BATCH);
-      if (ids.length === 0) break;
-      // The list is ordered, so a first id seen twice is a purge that left rows.
-      // Without this stop, that batch would repeat forever.
-      if (ids[0] === previousFirst) {
-        log.error({ sessionId: ids[0] }, 'purge of a deleted session left rows; stopping this pass');
-        break;
+      if (opts.signal?.aborted) { stopped = true; break; }
+      try {
+        const ids = await store.tombstonedWithRemains(PURGE_BATCH);
+        if (ids.length === 0) break;
+        // The list is ordered, so a first id seen twice is a purge that left rows.
+        // Without this stop, that batch would repeat forever.
+        if (ids[0] === previousFirst) {
+          log.error({ sessionId: ids[0] }, 'purge of a deleted session left rows; stopping this pass');
+          break;
+        }
+        previousFirst = ids[0];
+        await store.purgeSessionsMany(ids);
+        deletedPurged += ids.length;
+      } catch (err) {
+        if (isPoolEndedError(err)) {
+          log.info('self-heal: database pool ended during purge, stopping pass');
+          stopped = true;
+          break;
+        }
+        throw err;
       }
-      previousFirst = ids[0];
-      await store.purgeSessionsMany(ids);
-      deletedPurged += ids.length;
     }
     if (deletedPurged > 0) log.info({ deletedPurged }, 'self-heal: purged the remains of deleted sessions');
+  }
+  if (stopped) {
+    return { scanned, healed, damaged, recheckEnqueued, damagedIds, eligible, truncated, deletedPurged, tooLarge, stopped: true };
   }
 
   // The diff heal lives in the metadata cache (compute_cache), not the store.
@@ -305,7 +331,16 @@ export async function selfHealTenant(store: Store, opts: { sinceMs?: number; dry
   try {
     // 1. Server-side heal (archive fuller than view). No cap — a full backlog
     //    pass must cover EVERY session, or old-but-damaged ones get left behind.
-    let rows = await store.listRawSessionVersions(); // [{ session_id, mtime, size }]
+    let rows: Array<{ session_id: string; mtime?: number; size: number }>;
+    try {
+      rows = await store.listRawSessionVersions(); // [{ session_id, mtime, size }]
+    } catch (err) {
+      if (isPoolEndedError(err)) {
+        log.info('self-heal: database pool ended while listing sessions, stopping pass');
+        return { scanned, healed, damaged, recheckEnqueued, damagedIds, eligible, truncated, deletedPurged, tooLarge, stopped: true };
+      }
+      throw err;
+    }
     if (sinceMs > 0) rows = rows.filter((r) => (r.mtime || 0) >= sinceMs);
     rows.sort((a, b) => (b.mtime || 0) - (a.mtime || 0)); // freshest first — this is what makes a cap safe
     // `limit` exists for CALLERS THAT HAVE A DEADLINE, i.e. the HTTP route. A
@@ -321,9 +356,20 @@ export async function selfHealTenant(store: Store, opts: { sinceMs?: number; dry
     // The listed size decides before the download: healSessionFromArchive
     // would fetch each of these archives from object storage only to skip it.
     for (const r of rows) {
+      if (opts.signal?.aborted) { stopped = true; break; }
       scanned++;
       if (r.size > RAW_PARSE_MAX_BYTES) { tooLarge++; continue; }
-      const res = await healSessionFromArchive(store, r.session_id, { dryRun: opts.dryRun, metaCache });
+      let res: HealResult;
+      try {
+        res = await healSessionFromArchive(store, r.session_id, { dryRun: opts.dryRun, metaCache });
+      } catch (err) {
+        if (isPoolEndedError(err)) {
+          log.info({ scanned, remaining: rows.length - scanned }, 'self-heal: database pool ended, stopping pass');
+          stopped = true;
+          break;
+        }
+        throw err;
+      }
       if (res.damaged) { damaged++; if (damagedIds.length < 200) damagedIds.push(`${r.session_id}:${res.from}->${res.to}${res.prompts ? ':prompts' : ''}`); }
       if (res.healed) healed++;
     }
@@ -336,7 +382,7 @@ export async function selfHealTenant(store: Store, opts: { sinceMs?: number; dry
   //    but NO raw archive — the archive is the only server-side truth, so if
   //    it's absent the client (disk + shadow) is the only fuller source. Ask it.
   //    Deduped against already-pending recheck intents; bounded per tick.
-  if (!opts.dryRun && typeof store.listEnvelopesMissingRawArchive === 'function') {
+  if (!opts.dryRun && !stopped && !opts.signal?.aborted && typeof store.listEnvelopesMissingRawArchive === 'function') {
     try {
       const RECHECK_CAP = 200;
       const missing = await store.listEnvelopesMissingRawArchive(sinceMs, RECHECK_CAP);
@@ -346,17 +392,23 @@ export async function selfHealTenant(store: Store, opts: { sinceMs?: number; dry
           (pending as Array<{ kind?: string; name?: string }>).filter((p) => p.kind === 'recheck_session').map((p) => p.name),
         );
         for (const sid of missing) {
+          if (opts.signal?.aborted) { stopped = true; break; }
           if (pendingRecheck.has(sid)) continue;
           await store.enqueueSyncIntent({ kind: 'recheck_session', name: sid });
           recheckEnqueued++;
         }
       }
     } catch (err) {
-      log.error({ err }, 'recheck-intent enqueue failed');
+      if (isPoolEndedError(err)) {
+        log.info('self-heal: database pool ended during recheck enqueue, stopping pass');
+        stopped = true;
+      } else {
+        log.error({ err }, 'recheck-intent enqueue failed');
+      }
     }
   }
 
-  return { scanned, healed, damaged, recheckEnqueued, damagedIds, eligible, truncated, deletedPurged, tooLarge };
+  return { scanned, healed, damaged, recheckEnqueued, damagedIds, eligible, truncated, deletedPurged, tooLarge, ...(stopped ? { stopped: true } : {}) };
 }
 
 /**
@@ -364,28 +416,41 @@ export async function selfHealTenant(store: Store, opts: { sinceMs?: number; dry
  * vector/summary workers). `sinceMs` bounds to recently-captured archives
  * (0 = full backlog). `dryRun` = audit only, writes nothing.
  */
-export async function selfHealSweepAllTenants(opts: { sinceMs?: number; dryRun?: boolean } = {}): Promise<SweepResult> {
+export async function selfHealSweepAllTenants(opts: { sinceMs?: number; dryRun?: boolean; signal?: AbortSignal } = {}): Promise<SweepResult> {
+  if (opts.signal?.aborted) return { scanned: 0, healed: 0, damaged: 0, recheckEnqueued: 0, tenants: 0 };
   const sinceMs = opts.sinceMs ?? 0;
 
   const cp = await createControlPlane();
   let tenants: string[] = [];
   try { tenants = await cp.listTenants(); } catch { /* fall through */ }
   finally { await cp.close?.(); }
+  if (opts.signal?.aborted) return { scanned: 0, healed: 0, damaged: 0, recheckEnqueued: 0, tenants: 0 };
   if (tenants.length === 0) tenants = [process.env.CHAT_RECALL_TENANT || 'default'];
   const excluded = new Set((process.env.SELFHEAL_EXCLUDE_TENANTS ?? 'synccheck').split(',').map((s) => s.trim()).filter(Boolean));
   tenants = tenants.filter((t) => !excluded.has(t));
 
   let scanned = 0, healed = 0, damaged = 0, recheckEnqueued = 0;
   for (const tenant of tenants) {
+    if (opts.signal?.aborted) break;
+    let stopSweep = false;
     await runWithTenant(tenant, async () => {
       const store = await createStore();
       try {
-        const r = await selfHealTenant(store, { sinceMs, dryRun: opts.dryRun });
-        if (!opts.dryRun) {
+        const r = await selfHealTenant(store, { sinceMs, dryRun: opts.dryRun, signal: opts.signal });
+        if (r.stopped || opts.signal?.aborted) {
+          stopSweep = true;
+        } else if (!opts.dryRun) {
           try {
             const expired = await store.expireStaleSyncIntents(Date.now() - SYNC_INTENT_TTL_MS);
             if (expired > 0) log.info({ tenant, expired }, 'sync intents expired');
-          } catch (err) { log.error({ err, tenant }, 'sync intent expiry failed'); }
+          } catch (err) {
+            if (isPoolEndedError(err)) {
+              log.info({ tenant }, 'self-heal: database pool ended during sync intent expiry, stopping pass');
+              stopSweep = true;
+            } else {
+              log.error({ err, tenant }, 'sync intent expiry failed');
+            }
+          }
         }
         scanned += r.scanned; healed += r.healed; damaged += r.damaged; recheckEnqueued += r.recheckEnqueued;
         if (r.healed > 0 || r.recheckEnqueued > 0 || r.deletedPurged > 0) {
@@ -395,6 +460,7 @@ export async function selfHealSweepAllTenants(opts: { sinceMs?: number; dryRun?:
         await store.close();
       }
     });
+    if (stopSweep) break;
   }
   return { scanned, healed, damaged, recheckEnqueued, tenants: tenants.length };
 }

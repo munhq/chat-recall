@@ -425,4 +425,63 @@ describe('healSessionFromArchive', () => {
     expect(full.scanned).toBeGreaterThan(capped.scanned);
     await store.close();
   });
+
+  test('signal stops selfHealTenant mid-pass without scanning remaining rows', async () => {
+    const { selfHealTenant } = await import('./self-heal.js');
+    const controller = new AbortController();
+    const seen: string[] = [];
+    const fakeStore = {
+      tombstonedWithRemains: async () => [],
+      listRawSessionVersions: async () => [
+        { session_id: 's-1', mtime: 3000, size: 10 },
+        { session_id: 's-2', mtime: 2000, size: 10 },
+        { session_id: 's-3', mtime: 1000, size: 10 },
+      ],
+      tombstonedAmong: async (ids: string[]) => {
+        seen.push(ids[0]);
+        controller.abort();
+        return new Set(ids);
+      },
+    } as unknown as Parameters<typeof selfHealTenant>[0];
+
+    const r = await selfHealTenant(fakeStore, { dryRun: true, signal: controller.signal });
+    expect(r.scanned).toBe(1);
+    expect(r.stopped).toBe(true);
+    expect(seen).toEqual(['s-1']);
+  });
+
+  test('stops on the first ended-pool error without logging it per session', async () => {
+    const { selfHealTenant } = await import('./self-heal.js');
+    const calls: string[] = [];
+    const stderrWrites: string[] = [];
+    const origWrite = process.stderr.write.bind(process.stderr);
+    const fakeStore = {
+      tombstonedWithRemains: async () => [],
+      listRawSessionVersions: async () => [
+        { session_id: 'p-1', mtime: 3000, size: 10 },
+        { session_id: 'p-2', mtime: 2000, size: 10 },
+        { session_id: 'p-3', mtime: 1000, size: 10 },
+      ],
+      tombstonedAmong: async (ids: string[]) => {
+        calls.push(ids[0]);
+        throw new Error('Cannot use a pool after calling end on the pool');
+      },
+    } as unknown as Parameters<typeof selfHealTenant>[0];
+
+    process.stderr.write = ((chunk: unknown, ...args: unknown[]) => {
+      stderrWrites.push(String(chunk));
+      return (origWrite as (...a: unknown[]) => boolean)(chunk, ...args);
+    }) as typeof process.stderr.write;
+
+    try {
+      const r = await selfHealTenant(fakeStore, { dryRun: true });
+      expect(r.scanned).toBe(1);
+      expect(r.stopped).toBe(true);
+      expect(calls).toEqual(['p-1']);
+      const errorLines = stderrWrites.filter((line) => line.includes('Cannot use a pool after calling end on the pool'));
+      expect(errorLines).toHaveLength(0);
+    } finally {
+      process.stderr.write = origWrite;
+    }
+  });
 });

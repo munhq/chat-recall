@@ -18,6 +18,11 @@ import { billingEnabled, currentUsageMonth } from '../util/billing.js';
 
 const log = createLogger('retention');
 
+const POOL_ENDED_RE = /cannot use a pool after calling end/i;
+function isPoolEndedError(err: unknown): boolean {
+  return err instanceof Error && POOL_ENDED_RE.test(err.message);
+}
+
 export function syntheticTenants(): string[] {
   return (process.env.SYNTHETIC_TENANTS ?? 'synccheck')
     .split(',')
@@ -38,13 +43,16 @@ function retentionMs(): number {
  * sweep purges it again — cheaper than growing session_tombstones forever.
  */
 export async function sweepSyntheticRetention(
-  opts: { batchPerTenant?: number } = {},
+  opts: { batchPerTenant?: number; signal?: AbortSignal } = {},
 ): Promise<Array<{ tenant: string; purged: number }>> {
+  if (opts.signal?.aborted) return [];
   const batch = opts.batchPerTenant ?? 500;
   const cutoff = Date.now() - retentionMs();
   const results: Array<{ tenant: string; purged: number }> = [];
+  let stopped = false;
 
   for (const tenant of syntheticTenants()) {
+    if (stopped || opts.signal?.aborted) break;
     const purged = await runWithTenant(tenant, async () => {
       const store = await createStore();
       let count = 0;
@@ -59,6 +67,7 @@ export async function sweepSyntheticRetention(
         const PAGE = 200;
         let guard = Math.ceil(batch / PAGE) + 100;
         while (count < batch && guard-- > 0) {
+          if (stopped || opts.signal?.aborted) break;
           const page = await store.listItems('session', PAGE, offset);
           if (page.length === 0) break;
           const stale = page.filter(r => (r.mtime ?? 0) < cutoff);
@@ -69,9 +78,17 @@ export async function sweepSyntheticRetention(
           }
           for (const row of stale) {
             if (count >= batch) break;
+            if (stopped || opts.signal?.aborted) break;
             await store.purgeSession(row.id);
             count++;
           }
+        }
+      } catch (err) {
+        if (isPoolEndedError(err)) {
+          log.info({ tenant, purged: count }, 'synthetic retention: database pool ended, stopping sweep');
+          stopped = true;
+        } else {
+          throw err;
         }
       } finally {
         await store.close();
@@ -79,7 +96,8 @@ export async function sweepSyntheticRetention(
       return count;
     });
     if (purged > 0) log.info({ tenant, purged, cutoff }, 'synthetic retention purge');
-    results.push({ tenant, purged });
+    if (purged > 0 || (!stopped && !opts.signal?.aborted)) results.push({ tenant, purged });
+    if (stopped || opts.signal?.aborted) break;
   }
   return results;
 }
@@ -218,8 +236,9 @@ export async function setRetentionDays(tenant: string, days: number): Promise<vo
  * sweeps instead of holding one enormous transaction.
  */
 export async function sweepUserRetention(
-  opts: { batchPerTenant?: number; now?: number; tenants?: string[] } = {},
+  opts: { batchPerTenant?: number; now?: number; tenants?: string[]; signal?: AbortSignal } = {},
 ): Promise<Array<{ tenant: string; days: number; purged: number }>> {
+  if (opts.signal?.aborted) return [];
   const batch = opts.batchPerTenant ?? 500;
   const now = opts.now ?? Date.now();
   const results: Array<{ tenant: string; days: number; purged: number }> = [];
@@ -233,16 +252,35 @@ export async function sweepUserRetention(
     const cp = await createControlPlane();
     try {
       tenants = await cp.listTenants();
+    } catch (err) {
+      if (isPoolEndedError(err)) {
+        log.info('user retention: database pool ended while listing tenants, stopping sweep');
+        return results;
+      }
+      throw err;
     } finally {
       await cp.close();
     }
   }
 
   const synthetic = new Set(syntheticTenants());
+  let stopped = false;
 
   for (const tenant of tenants) {
+    if (stopped || opts.signal?.aborted) break;
     if (synthetic.has(tenant)) continue;   // the other sweep owns those
-    const days = await getRetentionDays(tenant);
+    let days = 0;
+    try {
+      days = await getRetentionDays(tenant);
+    } catch (err) {
+      if (isPoolEndedError(err)) {
+        log.info({ tenant }, 'user retention: database pool ended, stopping sweep');
+        stopped = true;
+        break;
+      }
+      throw err;
+    }
+    if (stopped || opts.signal?.aborted) break;
     if (days <= 0) continue;               // keep forever — the default
 
     const cutoff = now - days * 24 * 60 * 60 * 1000;
@@ -254,6 +292,7 @@ export async function sweepUserRetention(
         const PAGE = 200;
         let guard = Math.ceil(batch / PAGE) + 100;
         while (count < batch && guard-- > 0) {
+          if (stopped || opts.signal?.aborted) break;
           const page = await store.listItems('session', PAGE, offset);
           if (page.length === 0) break;
           const stale = page.filter((r) => (r.mtime ?? 0) < cutoff);
@@ -264,9 +303,17 @@ export async function sweepUserRetention(
           }
           for (const row of stale) {
             if (count >= batch) break;
+            if (stopped || opts.signal?.aborted) break;
             await store.purgeSession(row.id);
             count++;
           }
+        }
+      } catch (err) {
+        if (isPoolEndedError(err)) {
+          log.info({ tenant, purged: count }, 'user retention: database pool ended, stopping sweep');
+          stopped = true;
+        } else {
+          throw err;
         }
       } finally {
         await store.close();
@@ -274,7 +321,8 @@ export async function sweepUserRetention(
       return count;
     });
     if (purged > 0) log.info({ tenant, days, purged, cutoff }, 'user retention purge');
-    results.push({ tenant, days, purged });
+    if (purged > 0 || (!stopped && !opts.signal?.aborted)) results.push({ tenant, days, purged });
+    if (stopped || opts.signal?.aborted) break;
   }
   return results;
 }
@@ -323,8 +371,9 @@ export interface LapsedSweepResult {
  * sees is a number they can sanity-check, not a hole where data used to be.
  */
 export async function sweepLapsedRetention(
-  opts: { batchPerTenant?: number; maxTenants?: number; now?: number } = {},
+  opts: { batchPerTenant?: number; maxTenants?: number; now?: number; signal?: AbortSignal } = {},
 ): Promise<LapsedSweepResult> {
+  if (opts.signal?.aborted) return { cutoff: null, dryRun: true, tenants: [] };
   // NEVER on a self-hosted install. "Lapsed" is a billing state, and where there
   // is no billing there is no such state: isEntitled() returns true for everyone,
   // so nobody there owes anything and nobody's access has ended.
@@ -350,6 +399,7 @@ export async function sweepLapsedRetention(
   let candidates: Array<{ tenant: string; lapsedAt: number; status: string }>;
   try {
     candidates = await cp.listLapsedTenants(cutoff, opts.maxTenants ?? 25);
+    if (opts.signal?.aborted) return { cutoff, dryRun, tenants: [] };
     // The free tier redefines "lapsed". A lapsed entitlement is no longer
     // someone who left — it is the FREE PLAN, whose promise is "your history is
     // kept and unlocks on upgrade". Deleting it would be that promise broken by
@@ -382,12 +432,20 @@ export async function sweepLapsedRetention(
         return false;
       });
     }
+  } catch (err) {
+    if (isPoolEndedError(err)) {
+      log.info('lapsed retention: database pool ended while listing tenants, stopping sweep');
+      return { cutoff, dryRun, tenants: [] };
+    }
+    throw err;
   } finally {
     await cp.close();
   }
 
   const tenants: LapsedSweepResult['tenants'] = [];
+  let stopped = false;
   for (const c of candidates) {
+    if (stopped || opts.signal?.aborted) break;
     const counted = await runWithTenant(c.tenant, async () => {
       const store = await createStore();
       let sessions = 0;
@@ -398,21 +456,40 @@ export async function sweepLapsedRetention(
         // holding a long transaction.
         let guard = Math.ceil(batch / 200) + 100;
         while (purged < batch && guard-- > 0) {
+          if (stopped || opts.signal?.aborted) break;
           const page = await store.listItems('session', 200, 0);
           if (page.length === 0) break;
           sessions += page.length;
           if (dryRun) break;                 // count the first page, delete nothing
           for (const row of page) {
             if (purged >= batch) break;
+            if (stopped || opts.signal?.aborted) break;
             await store.purgeSession(row.id);
             purged++;
           }
+        }
+      } catch (err) {
+        if (isPoolEndedError(err)) {
+          log.info({ tenant: c.tenant, purged }, 'lapsed retention: database pool ended, stopping sweep');
+          stopped = true;
+        } else {
+          throw err;
         }
       } finally {
         await store.close();
       }
       return { sessions, purged };
     });
+    if (stopped || opts.signal?.aborted) {
+      if (counted.purged > 0) {
+        tenants.push({ tenant: c.tenant, status: c.status, lapsedAt: c.lapsedAt, ...counted });
+        log.info({
+          tenant: c.tenant, status: c.status, lapsedAt: c.lapsedAt,
+          sessions: counted.sessions, purged: counted.purged, dryRun, days,
+        }, 'lapsed retention purge');
+      }
+      break;
+    }
     tenants.push({ tenant: c.tenant, status: c.status, lapsedAt: c.lapsedAt, ...counted });
     log[dryRun ? 'warn' : 'info']({
       tenant: c.tenant, status: c.status, lapsedAt: c.lapsedAt,

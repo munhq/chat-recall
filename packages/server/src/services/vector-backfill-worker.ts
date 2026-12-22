@@ -20,6 +20,13 @@ import { tenantLimits } from '../util/billing.js';
 
 const log = createLogger('vector-backfill-worker');
 
+// pg.Pool throws this immediately on every query once pool.end() has started.
+// Stop the sweep immediately on the first one instead of logging per tenant.
+const POOL_ENDED_RE = /cannot use a pool after calling end/i;
+function isPoolEndedError(err: unknown): boolean {
+  return err instanceof Error && POOL_ENDED_RE.test(err.message);
+}
+
 /** True when an embedder is configured (so vectors can actually be produced). */
 export function serverEmbedderConfigured(): boolean {
   const p = (process.env.EMBEDDING_PROVIDER || '').trim();
@@ -38,10 +45,12 @@ export interface BackfillOptions {
   batch?: number;
   /** Max chunks embedded per tenant per sweep — bounds one tick's work. */
   perTenantCap?: number;
+  /** Cooperative cancellation signal (e.g. during graceful shutdown). */
+  signal?: AbortSignal;
 }
 
 export async function embedMissingVectors(opts: BackfillOptions = {}): Promise<BackfillResult> {
-  if (!serverEmbedderConfigured()) return { embedded: 0, tenants: 0, rewindowed: 0 };
+  if (!serverEmbedderConfigured() || opts.signal?.aborted) return { embedded: 0, tenants: 0, rewindowed: 0 };
 
   const batch = Math.max(1, opts.batch ?? 256);
   const perTenantCap = Math.max(batch, opts.perTenantCap ?? 5000);
@@ -51,13 +60,23 @@ export async function embedMissingVectors(opts: BackfillOptions = {}): Promise<B
   // from a scoped query, so we can't just SELECT DISTINCT under one context).
   const cp = await createControlPlane();
   let tenants: string[] = [];
-  try { tenants = await cp.listTenants(); } catch { /* fall through to default */ }
+  try {
+    tenants = await cp.listTenants();
+  } catch (err) {
+    if (isPoolEndedError(err)) {
+      log.info('vector backfill: database pool ended while listing tenants, stopping sweep');
+      return { embedded: 0, tenants: 0, rewindowed: 0 };
+    }
+    /* fall through to default */
+  }
+  if (opts.signal?.aborted) return { embedded: 0, tenants: 0, rewindowed: 0 };
   if (tenants.length === 0) tenants = [process.env.CHAT_RECALL_TENANT || 'default'];
 
   let embedded = 0;
   let touched = 0;
   let rewindowed = 0;
   for (const tenant of tenants) {
+    if (opts.signal?.aborted) break;
     try {
       // Free tenants' chunks are never embedded — embedding is the other metered
       // upstream cost, and an internal cost control rather than a user-facing
@@ -68,6 +87,7 @@ export async function embedMissingVectors(opts: BackfillOptions = {}): Promise<B
         log.debug({ tenant }, 'vector backfill: plan has no embeddings — tenant skipped');
         continue;
       }
+      if (opts.signal?.aborted) break;
       // createVectorStore is async and init()s the store internally — await it
       // (don't call init() again). embedMissing lives on the pg vector store.
       const vs = await createVectorStore(embedder, { tenant }) as unknown as {
@@ -82,12 +102,15 @@ export async function embedMissingVectors(opts: BackfillOptions = {}): Promise<B
       // Bounded per tick (drains over successive sweeps); idempotent once clean.
       let rwGuard = 0;
       while (rwGuard++ < 20) {
+        if (opts.signal?.aborted) break;
         const rw = await vs.rewindowOversized({ limit: 50 });
         rewindowed += rw.rewindowed;
         if (rw.rewindowed === 0) break;
       }
+      if (opts.signal?.aborted) break;
       let perTenant = 0;
       while (perTenant < perTenantCap) {
+        if (opts.signal?.aborted) break;
         const r = await vs.embedMissing(batch);
         embedded += r.embedded;
         perTenant += r.embedded;
@@ -99,7 +122,12 @@ export async function embedMissingVectors(opts: BackfillOptions = {}): Promise<B
         if (r.scanned < batch || r.embedded === 0) break;
       }
       if (perTenant > 0) touched++;
+      if (opts.signal?.aborted) break;
     } catch (e) {
+      if (isPoolEndedError(e)) {
+        log.info({ tenant }, 'vector backfill: database pool ended, stopping sweep');
+        break;
+      }
       // One bad tenant must never abort the whole sweep — continue, but never
       // silently: a swallowed error here is an invisible stall.
       log.error({ err: e, tenant }, 'vector backfill: tenant errored, skipping');

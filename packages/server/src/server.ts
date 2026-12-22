@@ -100,6 +100,9 @@ validateAuthConfig();
 
 // Flipped on SIGTERM so /health starts failing readiness and k8s drains us.
 let shuttingDown = false;
+const shutdownAbort = new AbortController();
+const workerTimers: ReturnType<typeof setTimeout>[] = [];
+const activeWorkers = new Set<Promise<void>>();
 
 // Behind an ingress/Traefik/Cloudflare the client IP is in X-Forwarded-For.
 // Trust the first proxy hop so rate limiting keys on the real client, not the
@@ -1032,30 +1035,45 @@ const httpServer = app.listen(PORT, HOST, () => {
       const SUMMARY_BATCH = Math.max(200, Number(process.env.SUMMARY_BATCH) || 2000);
       let sweepInFlight = false;
       const sweep = async (): Promise<void> => {
-        if (sweepInFlight) return;
+        if (sweepInFlight || shutdownAbort.signal.aborted) return;
         sweepInFlight = true;
-        try {
-          const r = await generateMissingSummariesAllTenants({ limit: SUMMARY_BATCH, concurrency });
-          summarySweepsTotal.inc({ result: 'ok' });
-          summariesGeneratedTotal.inc(r.generated);
-          summariesFailedTotal.inc(r.failed);
-          summariesSkippedTotal.inc(r.skipped);
-          summaryConcurrency.set(concurrency);
-          if (r.generated > 0 || r.failed > 0) {
-            log.info({ generated: r.generated, failed: r.failed, skipped: r.skipped, tenants: r.tenants, concurrency }, 'summary sweep');
+        const run = (async () => {
+          try {
+            const r = await generateMissingSummariesAllTenants({ limit: SUMMARY_BATCH, concurrency, signal: shutdownAbort.signal });
+            if (shutdownAbort.signal.aborted) {
+              log.info({ generated: r.generated, failed: r.failed, skipped: r.skipped }, 'summary sweep stopped for shutdown');
+              return;
+            }
+            summarySweepsTotal.inc({ result: 'ok' });
+            summariesGeneratedTotal.inc(r.generated);
+            summariesFailedTotal.inc(r.failed);
+            summariesSkippedTotal.inc(r.skipped);
+            summaryConcurrency.set(concurrency);
+            if (r.generated > 0 || r.failed > 0) {
+              log.info({ generated: r.generated, failed: r.failed, skipped: r.skipped, tenants: r.tenants, concurrency }, 'summary sweep');
+            }
+          } catch (err) {
+            if (shutdownAbort.signal.aborted) {
+              log.info('summary sweep stopped for shutdown');
+            } else {
+              summarySweepsTotal.inc({ result: 'error' });
+              log.error({ err }, 'summary sweep failed');
+            }
+          } finally {
+            sweepInFlight = false;
           }
-        } catch (err) {
-          summarySweepsTotal.inc({ result: 'error' });
-          log.error({ err }, 'summary sweep failed');
-        } finally {
-          sweepInFlight = false;
-        }
+        })();
+        activeWorkers.add(run);
+        try { await run; } finally { activeWorkers.delete(run); }
       };
       // unref so the timer never keeps the process alive on its own.
-      setInterval(() => { void sweep(); }, SUMMARY_SWEEP_MS).unref();
+      const summaryInterval = setInterval(() => { void sweep(); }, SUMMARY_SWEEP_MS);
+      summaryInterval.unref();
       // Kick one sweep shortly after boot so the first batch doesn't wait a
       // full interval.
-      setTimeout(() => { void sweep(); }, 5000).unref();
+      const summaryBoot = setTimeout(() => { void sweep(); }, 5000);
+      summaryBoot.unref();
+      workerTimers.push(summaryInterval, summaryBoot);
       log.info('summary worker enabled (server mode)');
     } else {
       log.info('summary worker disabled (no SUMMARY_PROVIDER configured)');
@@ -1070,27 +1088,46 @@ const httpServer = app.listen(PORT, HOST, () => {
     const RETENTION_SWEEP_MS = 60 * 60 * 1000;
     let retentionInFlight = false;
     const retentionSweep = async (): Promise<void> => {
-      if (retentionInFlight) return;
+      if (retentionInFlight || shutdownAbort.signal.aborted) return;
       retentionInFlight = true;
-      try {
-        await sweepSyntheticRetention();
-        // The user's own window, on the same tick. Runs for every tenant that
-        // set one and is a no-op for the rest (0 = keep everything, the default),
-        // so this costs one tenant-setting read per workspace per sweep.
-        await sweepUserRetention();
-        // Off unless LAPSED_RETENTION_DAYS is set, and report-only unless
-        // LAPSED_RETENTION_APPLY=1 as well. Two switches because this one
-        // deletes paying-customers-who-stopped-paying data, and a deploy must
-        // never be the thing that starts that.
-        if (lapsedRetentionDays() > 0) await sweepLapsedRetention();
-      } catch (err) {
-        log.error({ err }, 'synthetic retention sweep failed');
-      } finally {
-        retentionInFlight = false;
-      }
+      const run = (async () => {
+        try {
+          await sweepSyntheticRetention({ signal: shutdownAbort.signal });
+          if (shutdownAbort.signal.aborted) {
+            log.info('retention sweep stopped for shutdown');
+            return;
+          }
+          // The user's own window, on the same tick. Runs for every tenant that
+          // set one and is a no-op for the rest (0 = keep everything, the default),
+          // so this costs one tenant-setting read per workspace per sweep.
+          await sweepUserRetention({ signal: shutdownAbort.signal });
+          if (shutdownAbort.signal.aborted) {
+            log.info('retention sweep stopped for shutdown');
+            return;
+          }
+          // Off unless LAPSED_RETENTION_DAYS is set, and report-only unless
+          // LAPSED_RETENTION_APPLY=1 as well. Two switches because this one
+          // deletes paying-customers-who-stopped-paying data, and a deploy must
+          // never be the thing that starts that.
+          if (lapsedRetentionDays() > 0) await sweepLapsedRetention({ signal: shutdownAbort.signal });
+        } catch (err) {
+          if (shutdownAbort.signal.aborted) {
+            log.info('retention sweep stopped for shutdown');
+          } else {
+            log.error({ err }, 'synthetic retention sweep failed');
+          }
+        } finally {
+          retentionInFlight = false;
+        }
+      })();
+      activeWorkers.add(run);
+      try { await run; } finally { activeWorkers.delete(run); }
     };
-    setInterval(() => { void retentionSweep(); }, RETENTION_SWEEP_MS).unref();
-    setTimeout(() => { void retentionSweep(); }, 30_000).unref();
+    const retentionInterval = setInterval(() => { void retentionSweep(); }, RETENTION_SWEEP_MS);
+    retentionInterval.unref();
+    const retentionBoot = setTimeout(() => { void retentionSweep(); }, 30_000);
+    retentionBoot.unref();
+    workerTimers.push(retentionInterval, retentionBoot);
     log.info('synthetic-tenant retention sweep enabled');
   }
 
@@ -1118,23 +1155,35 @@ const httpServer = app.listen(PORT, HOST, () => {
     const ACT_SWEEP_MS = 60 * 60 * 1000;
     let actInFlight = false;
     const actSweep = async (): Promise<void> => {
-      if (actInFlight) return;
+      if (actInFlight || shutdownAbort.signal.aborted) return;
       actInFlight = true;
-      try {
-        const { refreshDue, refreshEntitlement, serial } = await import('./util/licence-activation.js');
-        if (!serial() || !refreshDue()) return;
-        const r = await refreshEntitlement();
-        if (r.ok) log.info('licence entitlement refreshed');
-        else log.warn({ reason: r.reason }, 'licence refresh did not succeed; cached token still in force');
-      } catch (err) {
-        log.error({ err }, 'licence refresh sweep failed');
-      } finally {
-        actInFlight = false;
-      }
+      const run = (async () => {
+        try {
+          const { refreshDue, refreshEntitlement, serial } = await import('./util/licence-activation.js');
+          if (shutdownAbort.signal.aborted || !serial() || !refreshDue()) return;
+          const r = await refreshEntitlement();
+          if (shutdownAbort.signal.aborted) return;
+          if (r.ok) log.info('licence entitlement refreshed');
+          else log.warn({ reason: r.reason }, 'licence refresh did not succeed; cached token still in force');
+        } catch (err) {
+          if (shutdownAbort.signal.aborted) {
+            log.info('licence refresh sweep stopped for shutdown');
+          } else {
+            log.error({ err }, 'licence refresh sweep failed');
+          }
+        } finally {
+          actInFlight = false;
+        }
+      })();
+      activeWorkers.add(run);
+      try { await run; } finally { activeWorkers.delete(run); }
     };
-    setInterval(() => { void actSweep(); }, ACT_SWEEP_MS).unref();
+    const actInterval = setInterval(() => { void actSweep(); }, ACT_SWEEP_MS);
+    actInterval.unref();
     // Early first run: a fresh install with a serial should activate at once.
-    setTimeout(() => { void actSweep(); }, 10_000).unref();
+    const actBoot = setTimeout(() => { void actSweep(); }, 10_000);
+    actBoot.unref();
+    workerTimers.push(actInterval, actBoot);
     log.info('licence activation refresh enabled');
   }
 
@@ -1155,24 +1204,39 @@ const httpServer = app.listen(PORT, HOST, () => {
       const VEC_BATCH = 256;
       let vecInFlight = false;
       const vecSweep = async (): Promise<void> => {
-        if (vecInFlight) return;
+        if (vecInFlight || shutdownAbort.signal.aborted) return;
         vecInFlight = true;
-        try {
-          const r = await embedMissingVectors({ batch: VEC_BATCH });
-          vectorSweepsTotal.inc({ result: 'ok' });
-          vectorsEmbeddedTotal.inc(r.embedded);
-          if (r.embedded > 0 || r.rewindowed > 0) {
-            log.info({ embedded: r.embedded, tenants: r.tenants, rewindowed: r.rewindowed }, 'vector backfill');
+        const run = (async () => {
+          try {
+            const r = await embedMissingVectors({ batch: VEC_BATCH, signal: shutdownAbort.signal });
+            if (shutdownAbort.signal.aborted) {
+              log.info({ embedded: r.embedded, rewindowed: r.rewindowed }, 'vector backfill stopped for shutdown');
+              return;
+            }
+            vectorSweepsTotal.inc({ result: 'ok' });
+            vectorsEmbeddedTotal.inc(r.embedded);
+            if (r.embedded > 0 || r.rewindowed > 0) {
+              log.info({ embedded: r.embedded, tenants: r.tenants, rewindowed: r.rewindowed }, 'vector backfill');
+            }
+          } catch (err) {
+            if (shutdownAbort.signal.aborted) {
+              log.info('vector backfill stopped for shutdown');
+            } else {
+              vectorSweepsTotal.inc({ result: 'error' });
+              log.error({ err }, 'vector backfill failed');
+            }
+          } finally {
+            vecInFlight = false;
           }
-        } catch (err) {
-          vectorSweepsTotal.inc({ result: 'error' });
-          log.error({ err }, 'vector backfill failed');
-        } finally {
-          vecInFlight = false;
-        }
+        })();
+        activeWorkers.add(run);
+        try { await run; } finally { activeWorkers.delete(run); }
       };
-      setInterval(() => { void vecSweep(); }, VEC_SWEEP_MS).unref();
-      setTimeout(() => { void vecSweep(); }, 8000).unref();
+      const vecInterval = setInterval(() => { void vecSweep(); }, VEC_SWEEP_MS);
+      vecInterval.unref();
+      const vecBoot = setTimeout(() => { void vecSweep(); }, 8000);
+      vecBoot.unref();
+      workerTimers.push(vecInterval, vecBoot);
       log.info('vector backfill worker enabled (server mode)');
     } else {
       log.info('vector backfill worker disabled (no EMBEDDING_PROVIDER)');
@@ -1191,22 +1255,39 @@ const httpServer = app.listen(PORT, HOST, () => {
     const SELFHEAL_WINDOW_MS = 7 * 24 * 3600 * 1000; // recurring pass scans last 7d
     let healInFlight = false;
     const healSweep = async (sinceMs: number, label: string): Promise<void> => {
-      if (healInFlight) return;
+      if (healInFlight || shutdownAbort.signal.aborted) return;
       healInFlight = true;
-      try {
-        const { selfHealSweepAllTenants } = await import('./services/self-heal.js');
-        const r = await selfHealSweepAllTenants({ sinceMs });
-        if (r.healed > 0) log.info({ ...r, pass: label }, 'self-heal sweep healed sessions');
-        else log.info({ scanned: r.scanned, tenants: r.tenants, pass: label }, 'self-heal sweep: nothing to heal');
-      } catch (err) {
-        log.error({ err, pass: label }, 'self-heal sweep failed');
-      } finally {
-        healInFlight = false;
-      }
+      const run = (async () => {
+        try {
+          const { selfHealSweepAllTenants } = await import('./services/self-heal.js');
+          if (shutdownAbort.signal.aborted) return;
+          const r = await selfHealSweepAllTenants({ sinceMs, signal: shutdownAbort.signal });
+          if (shutdownAbort.signal.aborted) {
+            log.info({ scanned: r.scanned, pass: label }, 'self-heal sweep stopped for shutdown');
+          } else if (r.healed > 0) {
+            log.info({ ...r, pass: label }, 'self-heal sweep healed sessions');
+          } else {
+            log.info({ scanned: r.scanned, tenants: r.tenants, pass: label }, 'self-heal sweep: nothing to heal');
+          }
+        } catch (err) {
+          if (shutdownAbort.signal.aborted) {
+            log.info({ pass: label }, 'self-heal sweep stopped for shutdown');
+          } else {
+            log.error({ err, pass: label }, 'self-heal sweep failed');
+          }
+        } finally {
+          healInFlight = false;
+        }
+      })();
+      activeWorkers.add(run);
+      try { await run; } finally { activeWorkers.delete(run); }
     };
     // One full backlog pass (all archives) ~15s after boot, then hourly windowed.
-    setTimeout(() => { void healSweep(0, 'backlog'); }, 15_000).unref();
-    setInterval(() => { void healSweep(Date.now() - SELFHEAL_WINDOW_MS, 'recurring'); }, SELFHEAL_SWEEP_MS).unref();
+    const healBoot = setTimeout(() => { void healSweep(0, 'backlog'); }, 15_000);
+    healBoot.unref();
+    const healInterval = setInterval(() => { void healSweep(Date.now() - SELFHEAL_WINDOW_MS, 'recurring'); }, SELFHEAL_SWEEP_MS);
+    healInterval.unref();
+    workerTimers.push(healBoot, healInterval);
     log.info('self-heal sweep enabled (server mode)');
   }
 
@@ -1216,20 +1297,32 @@ const httpServer = app.listen(PORT, HOST, () => {
     const COMPACT_MS = 10 * 60 * 1000;
     let compactInFlight = false;
     const compactPass = async (): Promise<void> => {
-      if (compactInFlight) return;
+      if (compactInFlight || shutdownAbort.signal.aborted) return;
       compactInFlight = true;
-      try {
-        const { compactTailsAllTenants } = await import('./services/tail-compaction.js');
-        const r = await compactTailsAllTenants();
-        if (r.sessions > 0 || r.failed > 0) log.info(r, 'tail compaction pass');
-      } catch (err) {
-        log.error({ err }, 'tail compaction pass failed');
-      } finally {
-        compactInFlight = false;
-      }
+      const run = (async () => {
+        try {
+          const { compactTailsAllTenants } = await import('./services/tail-compaction.js');
+          if (shutdownAbort.signal.aborted) return;
+          const r = await compactTailsAllTenants();
+          if (r.sessions > 0 || r.failed > 0) log.info(r, 'tail compaction pass');
+        } catch (err) {
+          if (shutdownAbort.signal.aborted) {
+            log.info('tail compaction pass stopped for shutdown');
+          } else {
+            log.error({ err }, 'tail compaction pass failed');
+          }
+        } finally {
+          compactInFlight = false;
+        }
+      })();
+      activeWorkers.add(run);
+      try { await run; } finally { activeWorkers.delete(run); }
     };
-    setTimeout(() => { void compactPass(); }, 60_000).unref();
-    setInterval(() => { void compactPass(); }, COMPACT_MS).unref();
+    const compactBoot = setTimeout(() => { void compactPass(); }, 60_000);
+    compactBoot.unref();
+    const compactInterval = setInterval(() => { void compactPass(); }, COMPACT_MS);
+    compactInterval.unref();
+    workerTimers.push(compactBoot, compactInterval);
     log.info('tail compaction enabled (server mode)');
   }
 
@@ -1245,22 +1338,39 @@ const httpServer = app.listen(PORT, HOST, () => {
     const RESCAN_LIMIT = Math.max(0, parseInt(process.env.SECRET_RESCAN_LIMIT || '2000', 10));
     let rescanInFlight = false;
     const rescanSweep = async (sinceMs: number, label: string): Promise<void> => {
-      if (rescanInFlight) return;
+      if (rescanInFlight || shutdownAbort.signal.aborted) return;
       rescanInFlight = true;
-      try {
-        const { rescanAllTenants } = await import('./services/secret-rescan.js');
-        const r = await rescanAllTenants({ sinceMs, limit: RESCAN_LIMIT });
-        if (r.sessionsWithMisses > 0) log.warn({ ...r, pass: label }, 'secret re-scan found redaction misses');
-        else log.info({ scanned: r.scanned, tenants: r.tenants, pass: label }, 'secret re-scan: nothing missed');
-      } catch (err) {
-        log.error({ err, pass: label }, 'secret re-scan failed');
-      } finally {
-        rescanInFlight = false;
-      }
+      const run = (async () => {
+        try {
+          const { rescanAllTenants } = await import('./services/secret-rescan.js');
+          if (shutdownAbort.signal.aborted) return;
+          const r = await rescanAllTenants({ sinceMs, limit: RESCAN_LIMIT, signal: shutdownAbort.signal });
+          if (shutdownAbort.signal.aborted) {
+            log.info({ scanned: r.scanned, pass: label }, 'secret re-scan stopped for shutdown');
+          } else if (r.sessionsWithMisses > 0) {
+            log.warn({ ...r, pass: label }, 'secret re-scan found redaction misses');
+          } else {
+            log.info({ scanned: r.scanned, tenants: r.tenants, pass: label }, 'secret re-scan: nothing missed');
+          }
+        } catch (err) {
+          if (shutdownAbort.signal.aborted) {
+            log.info({ pass: label }, 'secret re-scan stopped for shutdown');
+          } else {
+            log.error({ err, pass: label }, 'secret re-scan failed');
+          }
+        } finally {
+          rescanInFlight = false;
+        }
+      })();
+      activeWorkers.add(run);
+      try { await run; } finally { activeWorkers.delete(run); }
     };
     // After self-heal's backlog pass, so re-scan sees healed (fuller) envelopes.
-    setTimeout(() => { void rescanSweep(0, 'backlog'); }, 90_000).unref();
-    setInterval(() => { void rescanSweep(Date.now() - RESCAN_WINDOW_MS, 'recurring'); }, RESCAN_SWEEP_MS).unref();
+    const rescanBoot = setTimeout(() => { void rescanSweep(0, 'backlog'); }, 90_000);
+    rescanBoot.unref();
+    const rescanInterval = setInterval(() => { void rescanSweep(Date.now() - RESCAN_WINDOW_MS, 'recurring'); }, RESCAN_SWEEP_MS);
+    rescanInterval.unref();
+    workerTimers.push(rescanBoot, rescanInterval);
     log.info('secret re-scan sweep enabled (server mode)');
   }
 
@@ -1300,6 +1410,12 @@ const httpServer = app.listen(PORT, HOST, () => {
 async function shutdown(signal: string): Promise<void> {
   if (shuttingDown) return;
   shuttingDown = true;
+  shutdownAbort.abort();
+  for (const timer of workerTimers) {
+    clearTimeout(timer);
+    clearInterval(timer);
+  }
+  workerTimers.length = 0;
   log.info({ signal }, 'shutdown: draining connections');
   const forceMs = Number(process.env.SHUTDOWN_TIMEOUT_MS) || 25000;
   const force = setTimeout(() => {
@@ -1307,11 +1423,13 @@ async function shutdown(signal: string): Promise<void> {
     process.exit(0);
   }, forceMs);
   force.unref();
-  httpServer.close(async () => {
-    try { await closePgPools(); } catch (err) { log.warn({ err }, 'shutdown: pool close failed'); }
-    log.info('shutdown: complete');
-    process.exit(0);
+  const httpClosed = new Promise<void>((resolve) => {
+    httpServer.close(() => resolve());
   });
+  await Promise.allSettled([httpClosed, ...activeWorkers]);
+  try { await closePgPools(); } catch (err) { log.warn({ err }, 'shutdown: pool close failed'); }
+  log.info('shutdown: complete');
+  process.exit(0);
 }
 process.on('SIGTERM', () => { void shutdown('SIGTERM'); });
 process.on('SIGINT', () => { void shutdown('SIGINT'); });
