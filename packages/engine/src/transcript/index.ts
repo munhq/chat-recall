@@ -153,7 +153,9 @@ async function parseTranscriptUncut(sessionId: string, opts: ParseTranscriptOpti
       const rawId = backend.toRawId(sessionId);
       const loc = backend.findSession(rawId);
       if (loc) {
-        const messages = canonicalEventsToMessages(backend.readEvents(rawId));
+        const messages = canonicalEventsToMessages(
+          backend.readEvents(rawId, opts.payloadCap ? { payloadCap: opts.payloadCap } : undefined),
+        );
         if (messages.length > 0) return { messages, subagents: [], mtime: loc.mtime || safeMtime(loc.path) };
       }
     }

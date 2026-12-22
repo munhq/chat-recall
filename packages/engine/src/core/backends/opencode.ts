@@ -344,7 +344,7 @@ export class OpencodeBackend implements ToolBackend {
    * stores parts in SQLite — `data` is JSON with `{type:'text'|'tool', ...}`,
    * and the `message.role` lives in a sibling table.
    */
-  readEvents(rawId: string): CanonicalEvent[] {
+  readEvents(rawId: string, opts?: { payloadCap?: number }): CanonicalEvent[] {
     if (!this.isAvailable()) return [];
     const ocId = this.toRawId(rawId);
     const db = openReadonly(this.dbPathFor(rawId));
@@ -354,15 +354,26 @@ export class OpencodeBackend implements ToolBackend {
       const sessRow = db.prepare('SELECT id FROM session WHERE id = ?').get(ocId);
       if (!sessRow) return [];
 
-      const parts = db.prepare(`
+      // Stream rows with .iterate() instead of .all() so large sessions (100MB+)
+      // never materialize every raw part.data + message.data row in V8 heap at once.
+      const stmt = db.prepare(`
         SELECT p.id, p.message_id, p.time_created, p.data, m.data AS msg_data
         FROM part p JOIN (SELECT id, data FROM message WHERE session_id = ?) m ON m.id = p.message_id
         WHERE p.session_id = ? ORDER BY p.time_created ASC
-      `).all(ocId, ocId) as Array<{
-        id: string; message_id: string; time_created: number; data: string; msg_data: string;
-      }>;
-
-      return partRowsToEvents(parts);
+      `);
+      const events: CanonicalEvent[] = [];
+      let lineNum = 0;
+      const payloadCap = opts?.payloadCap;
+      for (const row of stmt.iterate(ocId, ocId)) {
+        lineNum++;
+        pushPartRowEvents(
+          row as { id: string; message_id: string; time_created: number; data: string; msg_data: string },
+          lineNum,
+          events,
+          payloadCap,
+        );
+      }
+      return events;
     } finally { db.close(); }
   }
 
@@ -678,47 +689,76 @@ function openReadonly(path: string): DatabaseSync | null {
   return openOpencodeDb(path);
 }
 
+function capToolInput(value: unknown, cap: number): unknown {
+  if (typeof value === 'string') {
+    return value.length > cap ? `${value.slice(0, cap)}… [truncated ${value.length - cap} chars]` : value;
+  }
+  if (Array.isArray(value)) return value.map((v) => capToolInput(v, cap));
+  if (value && typeof value === 'object') {
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+      out[k] = capToolInput(v, cap);
+    }
+    return out;
+  }
+  return value;
+}
+
+function pushPartRowEvents(
+  p: { id: string; message_id: string; time_created: number; data: string; msg_data: string },
+  lineNum: number,
+  events: CanonicalEvent[],
+  payloadCap?: number,
+): void {
+  const ts = p.time_created;
+  const tsIso = ts ? new Date(ts).toISOString() : undefined;
+  let d: any; try { d = JSON.parse(p.data); } catch { return; }
+  let role = '';
+  try { role = String(JSON.parse(p.msg_data || '{}').role || ''); } catch { /* leave blank */ }
+
+  if (d?.type === 'text') {
+    const rawText = String(d.text || '').trim();
+    if (!rawText) return;
+    events.push({
+      kind: role === 'user' ? 'user' : 'assistant_text',
+      ts, tsIso, line: lineNum, text: rawText,
+    });
+  } else if (d?.type === 'tool') {
+    const toolName = String(d.tool || '');
+    const callId = String(d.callID || d.id || p.id);
+    const rawInput = d?.state?.input || {};
+    const command = toolName === 'bash' && typeof rawInput.command === 'string'
+      ? (rawInput.command as string) : undefined;
+    const toolInput = payloadCap && payloadCap > 0 ? capToolInput(rawInput, payloadCap) : rawInput;
+    events.push({
+      kind: 'tool_use', ts, tsIso, line: lineNum,
+      toolName, toolUseId: callId, toolInput, command: payloadCap && payloadCap > 0 && command && command.length > payloadCap ? command.slice(0, payloadCap) : command,
+    });
+    const out = d?.state?.output;
+    if (out !== undefined && out !== null) {
+      const body = typeof out === 'string' ? out : JSON.stringify(out);
+      const resultBody = payloadCap && payloadCap > 0 && body.length > payloadCap
+        ? `${body.slice(0, payloadCap)}… [truncated ${body.length - payloadCap} chars]`
+        : body;
+      events.push({
+        kind: 'tool_result', ts, tsIso, line: lineNum,
+        toolUseId: callId, toolName, resultBody,
+        resultIsError: d?.state?.status === 'error',
+        resultBytes: body.length,
+      });
+    }
+  }
+}
+
 function partRowsToEvents(
   parts: Array<{ id: string; message_id: string; time_created: number; data: string; msg_data: string }>,
+  payloadCap?: number,
 ): CanonicalEvent[] {
   const events: CanonicalEvent[] = [];
   let lineNum = 0;
   for (const p of parts) {
     lineNum++;
-    const ts = p.time_created;
-    const tsIso = ts ? new Date(ts).toISOString() : undefined;
-    let d: any; try { d = JSON.parse(p.data); } catch { continue; }
-    let role = '';
-    try { role = String(JSON.parse(p.msg_data || '{}').role || ''); } catch { /* leave blank */ }
-
-    if (d?.type === 'text') {
-      const text = String(d.text || '').trim();
-      if (!text) continue;
-      events.push({
-        kind: role === 'user' ? 'user' : 'assistant_text',
-        ts, tsIso, line: lineNum, text,
-      });
-    } else if (d?.type === 'tool') {
-      const toolName = String(d.tool || '');
-      const callId = String(d.callID || d.id || p.id);
-      const input = d?.state?.input || {};
-      const command = toolName === 'bash' && typeof input.command === 'string'
-        ? (input.command as string) : undefined;
-      events.push({
-        kind: 'tool_use', ts, tsIso, line: lineNum,
-        toolName, toolUseId: callId, toolInput: input, command,
-      });
-      const out = d?.state?.output;
-      if (out !== undefined && out !== null) {
-        const body = typeof out === 'string' ? out : JSON.stringify(out);
-        events.push({
-          kind: 'tool_result', ts, tsIso, line: lineNum,
-          toolUseId: callId, toolName, resultBody: body,
-          resultIsError: d?.state?.status === 'error',
-          resultBytes: body.length,
-        });
-      }
-    }
+    pushPartRowEvents(p, lineNum, events, payloadCap);
   }
   return events;
 }

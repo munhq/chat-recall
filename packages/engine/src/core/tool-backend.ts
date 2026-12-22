@@ -210,7 +210,7 @@ export interface ToolBackend {
    * every backend looks identical from extractTurns/liveScanEdits/replay
    * down. Returns [] when the session can't be located.
    */
-  readEvents(rawId: string): CanonicalEvent[];
+  readEvents(rawId: string, opts?: { payloadCap?: number }): CanonicalEvent[];
 
   /**
    * Parse canonical events from raw transcript TEXT (not a disk path). Lets a
