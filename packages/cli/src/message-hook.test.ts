@@ -6,6 +6,7 @@
 import { describe, test, expect, beforeEach, afterEach } from 'vitest';
 import { spawn } from 'node:child_process';
 import { createServer, type Server } from 'node:http';
+import { DatabaseSync } from 'node:sqlite';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -337,5 +338,42 @@ describe.skipIf(!existsSync(HOOK))('message hook, agy waiter', () => {
     expect(r.code).toBe(0);
     expect(calls).toEqual([{ path: '/api/live-sessions/event', body: { sessionId: AGY_SID, event: 'SessionEnd' } }]);
     expect(existsSync(stateFile)).toBe(false);
+  }, 20_000);
+
+  /** The agy home of a test, with one row for the conversation. */
+  function agyHome(parent: string): string {
+    const home = join(root, 'agy-home');
+    mkdirSync(home, { recursive: true });
+    const db = new DatabaseSync(join(home, 'conversation_summaries.db'));
+    db.exec("CREATE TABLE IF NOT EXISTS conversation_summaries (conversation_id text PRIMARY KEY, parent_conversation_id text NOT NULL DEFAULT '')");
+    db.prepare('INSERT INTO conversation_summaries VALUES (?, ?)').run(SID, parent);
+    db.close();
+    return home;
+  }
+  const WAIT = ['--tool', 'agy', '--event', 'SessionStart', '--wait'];
+
+  test('a subagent: the waiter ends before it asks the server, and frees its slot', async () => {
+    handler = () => ({ status: 200, json: { ended: true, messages: [] } });
+    const r = await runHook(WAIT, { conversationId: SID, workspacePaths: [root] }, { CHAT_RECALL_AGY_HOME: agyHome(PARENT) });
+    expect(r.code).toBe(0);
+    expect(calls).toEqual([]);
+    expect(existsSync(join(root, 'data', 'hook-state', 'messages', `${AGY_SID}.waiter`))).toBe(false);
+  }, 20_000);
+
+  test('a conversation of the user: the waiter asks the server', async () => {
+    handler = () => ({ status: 200, json: { ended: true, messages: [] } });
+    await runHook(WAIT, { conversationId: SID, workspacePaths: [root] }, { CHAT_RECALL_AGY_HOME: agyHome('') });
+    expect(calls.map((c) => c.path)).toEqual(['/api/live-sessions/wait']);
+  }, 20_000);
+
+  test('a subagent whose row comes after the first poll: the waiter ends at the next poll', async () => {
+    const home = join(root, 'agy-home');
+    handler = () => {
+      if (calls.length === 1) agyHome(PARENT);
+      return { status: 200, json: { ended: false, messages: [] } };
+    };
+    const r = await runHook(WAIT, { conversationId: SID, workspacePaths: [root] }, { CHAT_RECALL_AGY_HOME: home });
+    expect(r.code).toBe(0);
+    expect(calls.map((c) => c.path)).toEqual(['/api/live-sessions/wait']);
   }, 20_000);
 });

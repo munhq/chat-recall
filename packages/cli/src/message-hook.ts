@@ -27,6 +27,7 @@ import { getDataDir } from '@chat-recall/engine/core/data-dir.js';
 import { projectOfFolder } from '@chat-recall/engine/core/session-project.js';
 import type { WireMessage } from '@chat-recall/engine/core/session-messages.js';
 import { fetchWithTimeout } from './http.js';
+import { isAgySubagent } from './agy-conversation.js';
 import { channelOwnsSession, pruneSessionPids, recordSessionForPids } from './channel-state.js';
 import {
   EMPTY_STATE, emptyOutput, isHookTool, normalizePayload, planRun, processKindOf, renderRun, renderWake, sessionIdOf,
@@ -376,8 +377,14 @@ async function wait(payload: HookPayload, target: Target, tool: HookTool = 'clau
   let notFound = 0;
   let waking = false;
   let inflight: Promise<boolean> | undefined;
+  let subagent: boolean | undefined;
   try {
     for (;;) {
+      // One `agy` process runs many subagents, and each is a conversation with its own id. A waiter lives as long as
+      // the process, so 7 processes held 104 waiters of subagents. agy can write the row after the first hook of a
+      // conversation, so the waiter asks again on each poll until the row is there.
+      if (tool === 'agy' && subagent === undefined) subagent = isAgySubagent(sessionId);
+      if (subagent) { debug('waiter: not inside a subagent'); return 0; }
       if (!watch.every(alive)) {
         debug('waiter: the session process is gone');
         if (tool === 'agy') {

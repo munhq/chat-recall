@@ -2,6 +2,10 @@
 
 All notable changes are tracked here, newest first. Versioning follows [SemVer](https://semver.org).
 
+## [Unreleased]
+### Fixed
+- **The message waiter ends in an Antigravity subagent.** `agy` gives each subagent its own conversation id, and the hook started one waiter for each id. A waiter lives as long as the `agy` process: on one machine 7 `agy` processes held 112 waiters with about 5 GB of memory, and 104 of them belonged to subagents. The waiter now reads the parent of the conversation from `conversation_summaries.db` and ends when there is one. A subagent still gets its messages at its own turns.
+
 ## [0.7.94] — 2026-12-20
 ### Fixed
 - **The message waiter ends at once in a headless run.** In a run of CI or of a desk runner (`CI` or `DESK_ACTION_TMP` is set), `message-hook.js --wait` of Claude Code exits 0 at once. Before, the waiter, an `asyncRewake` hook with a timeout of 24 h, kept `claude -p` alive after its answer, and an agent run held its desk runner (munhq/desk#314, run 54308).
