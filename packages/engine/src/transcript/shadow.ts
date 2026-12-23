@@ -254,6 +254,16 @@ export function mergeContainer(shadow: RawContainer, current: RawContainer): Sha
  */
 export const SHADOW_MERGE_VERSION = 2;
 
+/**
+ * Maximum uncompressed bytes allowed in a shadow read/merge/snapshot.
+ * Matches `FULL_BUILD_MAX_BYTES` in `packages/cli/src/sync-client.ts` (12 MB default).
+ * Larger sessions use the streaming/chunked path in `sync-client.ts`; pulling them
+ * through `snapshotShadow` or `updateShadow` decompresses and merges hundreds of MB
+ * in anonymous memory (1.69 GB observed on a 114 MB session / 64 MB .gz shadow).
+ */
+export const SHADOW_MAX_BYTES =
+  Math.max(8, parseInt(process.env.CHAT_RECALL_FULL_BUILD_MAX_MB || '12', 10)) * 1024 * 1024;
+
 export interface ShadowUpdate {
   status: ShadowStatus;
   sessionId: string;
@@ -293,6 +303,13 @@ export function updateShadow(
   const tool: AiTool = exp?.tool ?? 'claude';
   const rawId = sessionId; // callers pass the tool-native id
   const path = shadowFileFor(tool, rawId);
+
+  // Never decompress or merge a shadow/export over the ceiling — a 64 MB .gz
+  // shadow decompresses to hundreds of MB and stalls the collector in memory reclaim.
+  const expBytes = exp ? exp.files.reduce((n, f) => n + f.bytes.length, 0) : 0;
+  if (expBytes > SHADOW_MAX_BYTES || shadowUncompressedBytes(tool, rawId) > SHADOW_MAX_BYTES) {
+    return { status: 'skipped', sessionId, tool, container: null, recovered: 0, path };
+  }
 
   const prior = readShadowContainer(tool, rawId);
 
@@ -401,12 +418,40 @@ export async function snapshotShadow(
     };
   }
 
+  // Enforce the same ceiling as sync-client.ts BEFORE calling exportRawSession().
+  // Without this, resume-guard exported 100 MB+ Claude sessions and decompressed
+  // 64 MB .gz shadows straight into anonymous memory on every daemon start.
+  const liveBytes = liveFileBytes(backend, rawId);
+  const existingShadowBytes = shadowUncompressedBytes(backend.id, rawId);
+  if (liveBytes > SHADOW_MAX_BYTES || existingShadowBytes > SHADOW_MAX_BYTES) {
+    if (fp) lastLiveFingerprint.set(rawId, fp);
+    return {
+      status: 'skipped',
+      sessionId,
+      tool: backend.id,
+      container: null,
+      recovered: 0,
+      path: shadowFileFor(backend.id, rawId),
+    };
+  }
+
   let exp: RawSessionExport | null = null;
   try { exp = backend.exportRawSession(rawId); } catch { exp = null; }
   const result = updateShadow(rawId, exp);
   // Only remember the fingerprint once a shadow genuinely reflects this file.
   if (fp && result.status !== 'unavailable') lastLiveFingerprint.set(rawId, fp);
   return result;
+}
+
+/** `size` of a session's live file in bytes, or 0 when it cannot be determined. */
+function liveFileBytes(backend: { findSession(id: string): { path: string } | null }, rawId: string): number {
+  try {
+    const loc = backend.findSession(rawId);
+    if (!loc?.path) return 0;
+    return statSync(loc.path).size;
+  } catch {
+    return 0;
+  }
 }
 
 /** `mtime:size` of a session's live file, or '' when it cannot be determined. */

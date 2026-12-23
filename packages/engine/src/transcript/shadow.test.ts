@@ -19,6 +19,7 @@ import {
   seedShadow,
   shadowFileFor,
   shadowUncompressedBytes,
+  SHADOW_MAX_BYTES,
 } from './shadow.js';
 import { buildRawContainer, parseTranscriptFromContainer, type RawContainer } from './raw.js';
 import type { RawSessionExport } from '../core/tool-backend.js';
@@ -303,5 +304,14 @@ describe('updateShadow (disk round-trip)', () => {
     const fullest = seedShadow(id, fromServer);
     const order = fullest.files[0].text.trim().split('\n').map((l) => JSON.parse(l).uuid);
     expect(order).toEqual(['a', 'b', 'c', 'd']);
+  });
+
+  test('updateShadow skips exports over SHADOW_MAX_BYTES without reading or writing a shadow', () => {
+    const id = 'sess-over-cap';
+    const big = Buffer.alloc(SHADOW_MAX_BYTES + 1, 0x61);
+    const res = updateShadow(id, { tool: 'claude', mtime: 1000, files: [{ name: `${id}.jsonl`, bytes: big }] });
+    expect(res.status).toBe('skipped');
+    expect(res.container).toBeNull();
+    expect(shadowUncompressedBytes('claude', id)).toBe(0);
   });
 });
