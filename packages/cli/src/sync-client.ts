@@ -2655,8 +2655,15 @@ function syncTranscript(t: { messages: any[]; subagents: any[]; payloadCap?: num
 
 export function sessionBuildBytes(ref: SessionRef): number {
   const main = sessionFileBytes(ref);
-  if (main === 0) return 0;
-  return Math.max(main, shadowUncompressedBytes(ref.toolId as any, ref.rawId));
+  const shadow = shadowUncompressedBytes(ref.toolId as any, ref.rawId);
+  if (main > 0) return Math.max(main, shadow);
+  // DB-backed backends (OpenCode, Hermes) have no per-session file on disk, so
+  // sessionFileBytes() returns 0. Without checking rawSessionBytes(), a 168 MB
+  // OpenCode session bypassed the chunked HEAD+APPEND path and built a 50 MB
+  // envelope that the server rejected with "request entity too large".
+  const backend = getBackendForId(ref.prefixedId);
+  const raw = backend?.rawSessionBytes ? backend.rawSessionBytes(ref.prefixedId) : 0;
+  return Math.max(raw, shadow);
 }
 
 /**

@@ -406,7 +406,9 @@ export class OpencodeBackend implements ToolBackend {
     const db = openReadonly(this.dbPathFor(realId));
     if (!db) return 0;
     try {
-      const row = db.prepare('SELECT COALESCE(MAX(rowid), 0) AS cur FROM part WHERE session_id = ?')
+      // OpenCode 2.x exposes `part` as a TEMP VIEW (no `rowid` column), so
+      // use a deterministic row count instead of MAX(rowid).
+      const row = db.prepare('SELECT COUNT(*) AS cur FROM part WHERE session_id = ?')
         .get(realId) as { cur: number } | undefined;
       return Number(row?.cur ?? 0);
     } catch { return 0; } finally { db.close(); }
@@ -418,23 +420,25 @@ export class OpencodeBackend implements ToolBackend {
     const db = openReadonly(this.dbPathFor(realId));
     if (!db) return { text: '', newOffset: offset };
     try {
+      // OpenCode 2.x exposes `part` as a TEMP VIEW (no `rowid` column), so
+      // page by deterministic (time_created, id) order using OFFSET.
       const rows = db.prepare(`
-        SELECT p.rowid AS cursor_id, m.id AS message_id, m.data AS message_data, p.id AS part_id, p.data AS part_data, p.time_created
+        SELECT m.id AS message_id, m.data AS message_data, p.id AS part_id, p.data AS part_data, p.time_created
         FROM part p JOIN (SELECT id, data FROM message WHERE session_id = ?) m ON p.message_id = m.id
-        WHERE p.session_id = ? AND p.rowid > ?
-        ORDER BY p.rowid ASC
+        WHERE p.session_id = ?
+        ORDER BY p.time_created ASC, p.id ASC
+        LIMIT -1 OFFSET ?
       `);
       const lines: string[] = [];
       let bytes = 0;
       let lastCursor = offset;
-      for (const raw of rows.iterate(realId, realId, offset)) {
+      for (const raw of rows.iterate(realId, realId, Math.max(0, offset))) {
         const r = raw as Record<string, unknown>;
-        const cursor = Number(r.cursor_id ?? 0);
         const line = `${JSON.stringify({ kind: 'part', row: r })}\n`;
         if (bytes > 0 && bytes + line.length > maxBytes) break;
         lines.push(line);
         bytes += line.length;
-        lastCursor = cursor;
+        lastCursor++;
         if (bytes >= maxBytes) break;
       }
       if (lines.length === 0) return { text: '', newOffset: offset };
