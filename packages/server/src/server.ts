@@ -173,6 +173,12 @@ function faroOrigin(): string[] {
   return url ? [new URL(url).origin] : [];
 }
 
+/** The origin of the Turnstile widget (sign-in, sign-up and /contact), when its keys are set. */
+function turnstileOrigin(): string[] {
+  return process.env.TURNSTILE_SITE_KEY && process.env.TURNSTILE_SECRET_KEY
+    ? ['https://challenges.cloudflare.com'] : [];
+}
+
 // ── Security headers ─────────────────────────────────────────────────────────
 //
 // The browser session is an httpOnly cookie (it was a Bearer token in
@@ -197,7 +203,7 @@ app.use(helmet({
     directives: {
       defaultSrc: ["'self'"],
       // No 'unsafe-inline' and no 'unsafe-eval'. The one inline script is hashed.
-      scriptSrc: ["'self'", ...inlineScriptHashes()],
+      scriptSrc: ["'self'", ...inlineScriptHashes(), ...turnstileOrigin()],
       // 'unsafe-inline' IS required here and is a deliberate, bounded call:
       // React writes style="" attributes on nearly every component and several
       // components ship a <style> block. Removing it means rewriting the whole
@@ -213,7 +219,8 @@ app.use(helmet({
       connectSrc: ["'self'", ...faroOrigin()],
       // Nothing here is meant to be framed. Blocks clickjacking outright.
       frameAncestors: ["'none'"],
-      frameSrc: ["'none'"],
+      // The Turnstile widget is a frame, and it is the only one this origin shows.
+      frameSrc: turnstileOrigin().length ? turnstileOrigin() : ["'none'"],
       objectSrc: ["'none'"],
       // Stops an injected <base> from re-pointing every relative URL.
       baseUri: ["'self'"],

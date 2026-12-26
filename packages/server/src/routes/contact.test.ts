@@ -148,3 +148,41 @@ describe('POST /api/contact', () => {
     expect(sent[0].text.length).toBeLessThan(6000);
   });
 });
+
+describe('the captcha of /api/contact', () => {
+  const kitWith = (verdict: 'passed' | 'refused' | 'unavailable', on = true) => ({
+    turnstileKeys: () => (on ? { siteKey: 'site', secretKey: 'secret' } : null),
+    verifyTurnstile: vi.fn(async () => verdict),
+  });
+  const use = async (kit: ReturnType<typeof kitWith> | null) => {
+    const { __setProductKit } = await import('../util/product-kit.js');
+    __setProductKit(kit as never);
+  };
+  afterAll(() => use(null));
+
+  test('GET gives the site key, or null when the check is off', async () => {
+    await use(kitWith('passed'));
+    expect((await request(app).get('/api/contact')).body).toEqual({ captcha: 'site' });
+    await use(kitWith('passed', false));
+    expect((await request(app).get('/api/contact')).body).toEqual({ captcha: null });
+    await use(null);
+    expect((await request(app).get('/api/contact')).body).toEqual({ captcha: null });
+  });
+
+  test('a message needs a token that passes', async () => {
+    sent.length = 0;
+    for (const verdict of ['refused', 'unavailable'] as const) {
+      await use(kitWith(verdict));
+      const r = await request(app).post('/api/contact').type('form').send(good);
+      expect(r.status).toBe(400);
+      expect(r.body.error).toContain('the check that you are a person');
+    }
+    expect(sent).toHaveLength(0);
+    const kit = kitWith('passed');
+    await use(kit);
+    const r = await request(app).post('/api/contact').type('form').send({ ...good, 'cf-turnstile-response': 'tok' });
+    expect(r.status).toBe(200);
+    expect(kit.verifyTurnstile).toHaveBeenCalledWith('tok', expect.objectContaining({ secretKey: 'secret' }));
+    expect(sent).toHaveLength(1);
+  });
+});

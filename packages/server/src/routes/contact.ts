@@ -9,16 +9,20 @@
  * account here yet. That makes it the most abusable surface on the server, so:
  * it is rate limited hard, every field is length-capped, the body is sent as
  * TEXT only (never HTML, so nothing the sender writes can be interpreted), and a
- * honeypot field catches the bots that fill every input they find.
+ * honeypot field catches the bots that fill every input they find. With the
+ * Turnstile keys set, a message also needs the token of the widget: GET gives
+ * the form script (contactScript of @munhq/site-kit) the public site key.
  *
- * It POSTs from a plain <form> with no JavaScript, because the site runs under a
- * Content-Security-Policy with no inline scripts. A form post needs none.
+ * It POSTs from a plain <form>, because the site runs under a
+ * Content-Security-Policy with no inline scripts. The widget's script is a file
+ * of this origin.
  */
 import express from 'express';
 import { sendMail, mailerConfigured } from '../auth/mailer.js';
 import { mailkit } from '../auth/mail-kit.js';
 import { createLogger } from '@chat-recall/engine/core/logger.js';
 import { storeFeedback, markFeedbackMailed } from '../util/feedback.js';
+import { productKit } from '../util/product-kit.js';
 
 const log = createLogger('contact');
 const router = express.Router();
@@ -38,6 +42,13 @@ function looksLikeEmail(v: string): boolean {
  *  some transports. Nothing here is interpolated into a header, but the check is
  *  cheap and this route accepts anonymous input. */
 const hasControlChars = (v: string): boolean => /[\r\n\0]/.test(v);
+
+/** The two keys, or null: then the form needs no token. A build with no kit has no check. */
+const captchaKeys = () => productKit()?.turnstileKeys?.() ?? null;
+
+router.get('/', (_req, res) => {
+  res.set('cache-control', 'no-store').json({ captcha: captchaKeys()?.siteKey ?? null });
+});
 
 router.post('/', express.urlencoded({ extended: false, limit: '32kb' }), async (req, res) => {
   const body = (req.body ?? {}) as Record<string, unknown>;
@@ -59,6 +70,23 @@ router.post('/', express.urlencoded({ extended: false, limit: '32kb' }), async (
   }
   if (message.length < 10) {
     return respond(req, res, false, 'please say a little about what you need');
+  }
+
+  // After the field check, so a typing fault does not use up the token, and
+  // before the store, so a robot leaves no row.
+  const keys = captchaKeys();
+  if (keys) {
+    const visitor = req.get('cf-connecting-ip');
+    const verdict = await productKit()!.verifyTurnstile(clip(body['cf-turnstile-response'], 4096), {
+      secretKey: keys.secretKey,
+      ...(visitor ? { remoteIp: visitor } : {}),
+    });
+    if (verdict !== 'passed') {
+      log.info({ verdict }, 'contact enquiry refused by the captcha');
+      return respond(req, res, false, verdict === 'refused'
+        ? 'the check that you are a person did not pass; reload the page and try again'
+        : 'the check that you are a person is not available; try again in a few minutes');
+    }
   }
 
   // KEPT BEFORE IT IS SENT. Storing first means a mailer that is down, throttled
