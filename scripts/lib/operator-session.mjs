@@ -8,7 +8,10 @@
  *      value of the box, and every admin route reads it.
  *   2. Hosted (better-auth): the key header is never read. The operator is a
  *      signed-in user whose email is on `ADMIN_EMAILS`, and every admin route
- *      takes the session token as `authorization: Bearer <token>`.
+ *      takes the session token as `authorization: Bearer <token>`. When the
+ *      server has Turnstile on the password sign-in, a script gets that session
+ *      through the device flow of the CLI: it prints a link, and the operator
+ *      approves it in a browser.
  *
  * This module turns operator credentials into that header set once, so a
  * caller sends `operatorHeaders()` on every admin call and does not care
@@ -82,6 +85,58 @@ function sessionCookie(res) {
 }
 
 /**
+ * Does the password sign-in of this server ask for a Turnstile token?
+ *
+ * @param {string} server
+ * @returns {Promise<boolean>}
+ */
+export async function passwordNeedsCaptcha(server) {
+  const res = await fetch(`${server}/api/capabilities`, { headers: { accept: 'application/json' } });
+  if (!res.ok) throw new Error(`${server}/api/capabilities answered ${res.status}`);
+  const body = await res.json();
+  return typeof body?.turnstileSiteKey === 'string' && body.turnstileSiteKey !== '';
+}
+
+/** The public client id of the CLI, which the server pins for the device flow. */
+const CLI_CLIENT_ID = 'chat-recall-cli';
+
+/**
+ * A session through the device flow (RFC 8628): print the link, wait for the
+ * approval in a browser.
+ *
+ * @param {string} server
+ * @param {(line: string) => void} log
+ * @returns {Promise<string>} the session token
+ */
+export async function deviceSession(server, log) {
+  const post = (path, body) => fetch(`${server}/api/auth${path}`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', origin: server },
+    body: JSON.stringify(body),
+  });
+  const res = await post('/device/code', { client_id: CLI_CLIENT_ID });
+  const start = await res.json().catch(() => null);
+  if (!res.ok || !start?.device_code) throw new Error(`the device sign-in answered ${res.status}: ${JSON.stringify(start)}`);
+  log(`sign in as an operator and approve the code ${start.user_code}: ${start.verification_uri_complete || start.verification_uri}`);
+  const deadline = Date.now() + start.expires_in * 1000;
+  // RFC 8628 has no push: the client asks at the interval that the server gives.
+  let interval = (start.interval ?? 5) * 1000;
+  while (Date.now() < deadline) {
+    await new Promise((r) => setTimeout(r, interval));
+    const answer = await post('/device/token', {
+      grant_type: 'urn:ietf:params:oauth:grant-type:device_code',
+      device_code: start.device_code,
+      client_id: CLI_CLIENT_ID,
+    });
+    const body = await answer.json().catch(() => null);
+    if (answer.ok && body?.access_token) return body.access_token;
+    if (body?.error === 'slow_down') interval += 5000;
+    else if (body?.error !== 'authorization_pending') throw new Error(`the device sign-in answered ${answer.status}: ${JSON.stringify(body)}`);
+  }
+  throw new Error('nobody approved the device sign-in before the code expired');
+}
+
+/**
  * @param {{server: string, adminKey?: string, email?: string, password?: string, token?: string, log?: (line: string) => void}} opts
  * @returns {Promise<{headers: Record<string, string>, kind: 'key'|'session', note: string}>}
  */
@@ -92,6 +147,10 @@ export async function operatorSession({ server, adminKey, email, password, token
   }
   if (token) {
     return { headers: { authorization: `Bearer ${token}` }, kind: 'session', note: 'operator session from OPERATOR_TOKEN' };
+  }
+  if (await passwordNeedsCaptcha(server)) {
+    const session = await deviceSession(server, log ?? ((line) => console.log(line)));
+    return { headers: { authorization: `Bearer ${session}` }, kind: 'session', note: 'operator session from the device sign-in' };
   }
   if (!email || !password) {
     throw new Error('give ADMIN_KEY, or OPERATOR_EMAIL and OPERATOR_PASSWORD for the hosted door');

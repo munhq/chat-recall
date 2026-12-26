@@ -125,20 +125,32 @@ type AuthResult = { ok: true } | { ok: false; error: string };
 
 /** Sign-in has a third outcome besides success and failure: the password was
  *  right and a second factor is still owed. */
-export type SignInResult = AuthResult | { ok: false; needsTwoFactor: true; error: string };
+export type SignInResult = AuthResult
+  | { ok: false; needsTwoFactor: true; error: string }
+  /** The password was right and the address is not confirmed. The server sent a new code. */
+  | { ok: false; needsConfirmation: true; error: string };
+
+/** The answers of the server when the Turnstile token is absent, spent or refused. */
+const CAPTCHA_CODES = new Set(['MISSING_RESPONSE', 'VERIFICATION_FAILED', 'UNKNOWN_ERROR']);
+
+/** The headers of a request to a route that asks for a Turnstile token (components/Turnstile.tsx). */
+function captchaHeaders(token: string | null): Record<string, string> {
+  return { 'content-type': 'application/json', ...(token ? { 'x-captcha-response': token } : {}) };
+}
 
 async function authError(res: Response, fallback: string): Promise<string> {
-  const body = (await res.json().catch(() => null)) as { message?: string; error?: string } | null;
+  const body = (await res.json().catch(() => null)) as { message?: string; error?: string; code?: string } | null;
+  if (body?.code && CAPTCHA_CODES.has(body.code)) return 'The check that you are a person did not pass. Try again.';
   return body?.message || body?.error || `${fallback} (HTTP ${res.status})`;
 }
 
 /** Email + password sign-in. The session arrives as an httpOnly cookie; there
  *  is deliberately nothing to store on this side. */
-export async function signInEmail(email: string, password: string): Promise<SignInResult> {
+export async function signInEmail(email: string, password: string, captcha: string | null = null): Promise<SignInResult> {
   const res = await fetch(authUrl('/sign-in/email'), {
     method: 'POST',
     credentials: 'include',
-    headers: { 'content-type': 'application/json' },
+    headers: captchaHeaders(captcha),
     body: JSON.stringify({ email, password }),
   });
   if (res.ok) {
@@ -151,15 +163,20 @@ export async function signInEmail(email: string, password: string): Promise<Sign
     clearLegacyTokens();
     return { ok: true };
   }
+  if (res.status === 403) {
+    const body = (await res.clone().json().catch(() => null)) as { code?: string } | null;
+    if (body?.code === 'EMAIL_NOT_VERIFIED') return { ok: false, needsConfirmation: true, error: '' };
+  }
   return { ok: false, error: await authError(res, 'sign-in failed') };
 }
 
-/** Email + password sign-up (auto-signs-in). Same cookie contract as sign-in. */
-export async function signUpEmail(name: string, email: string, password: string): Promise<AuthResult> {
+/** Email + password sign-up. A server that sends mail gives no session here: it
+ *  mails a 6-digit code, and verifyEmailWithOtp() brings the cookie. */
+export async function signUpEmail(name: string, email: string, password: string, captcha: string | null = null): Promise<AuthResult> {
   const res = await fetch(authUrl('/sign-up/email'), {
     method: 'POST',
     credentials: 'include',
-    headers: { 'content-type': 'application/json' },
+    headers: captchaHeaders(captcha),
     body: JSON.stringify({ name, email, password }),
   });
   if (res.ok) { clearLegacyTokens(); return { ok: true }; }
@@ -337,7 +354,7 @@ export async function changePassword(
  * and mirroring it here matters: a UI that said "no such user" would turn the
  * reset form into an account-enumeration oracle for anyone with a word list.
  */
-export async function requestPasswordReset(email: string): Promise<AuthResult> {
+export async function requestPasswordReset(email: string, captcha: string | null = null): Promise<AuthResult> {
   // /request-password-reset, NOT /forget-password. better-auth 1.6.27 answers
   // 404 on the older name — it survives only inside the rate limiter's path
   // matcher, so hitting it returns 429 under load and 404 otherwise, which
@@ -346,7 +363,7 @@ export async function requestPasswordReset(email: string): Promise<AuthResult> {
   const res = await fetch(authUrl('/request-password-reset'), {
     method: 'POST',
     credentials: 'include',
-    headers: { 'content-type': 'application/json' },
+    headers: captchaHeaders(captcha),
     body: JSON.stringify({ email, redirectTo: '/app?view=reset' }),
   });
   if (res.ok) return { ok: true };
@@ -378,13 +395,27 @@ export async function resetPassword(token: string, newPassword: string): Promise
  * direction is to show fewer options rather than broken ones.
  */
 export async function socialProviders(): Promise<string[]> {
-  if (!CLOUD) return [];
-  try {
-    const res = await fetch(`${apiOrigin()}/api/capabilities`, { headers: { accept: 'application/json' } });
-    if (!res.ok) return [];
-    const body = (await res.json().catch(() => null)) as { socialProviders?: unknown } | null;
-    return Array.isArray(body?.socialProviders) ? body!.socialProviders.filter((p): p is string => typeof p === 'string') : [];
-  } catch { return []; }
+  const list = (await authCapabilities())?.socialProviders;
+  return Array.isArray(list) ? list.filter((p): p is string => typeof p === 'string') : [];
+}
+
+/** The public site key of the Turnstile widget, or null when the server asks for no token. */
+export async function turnstileSiteKey(): Promise<string | null> {
+  const key = (await authCapabilities())?.turnstileSiteKey;
+  return typeof key === 'string' && key ? key : null;
+}
+
+type AuthCapabilities = { socialProviders?: unknown; turnstileSiteKey?: unknown } | null;
+let capabilitiesOnce: Promise<AuthCapabilities> | null = null;
+
+/** One request for the page; a failed one is asked again by the next caller. */
+function authCapabilities(): Promise<AuthCapabilities> {
+  if (!CLOUD) return Promise.resolve(null);
+  capabilitiesOnce ??= fetch(`${apiOrigin()}/api/capabilities`, { headers: { accept: 'application/json' } })
+    .then(async (res) => (res.ok ? ((await res.json()) as AuthCapabilities) : null))
+    .catch(() => null)
+    .then((body) => { if (!body) capabilitiesOnce = null; return body; });
+  return capabilitiesOnce;
 }
 
 /**
@@ -433,11 +464,11 @@ export async function signInSocial(provider: string): Promise<AuthResult> {
  * spam, or the first send could simply have failed, and the only recovery was to
  * make a second account.
  */
-export async function resendVerificationEmail(email: string): Promise<AuthResult> {
+export async function resendVerificationEmail(email: string, captcha: string | null = null): Promise<AuthResult> {
   const res = await fetch(authUrl('/email-otp/send-verification-otp'), {
     method: 'POST',
     credentials: 'include',
-    headers: { 'content-type': 'application/json' },
+    headers: captchaHeaders(captcha),
     body: JSON.stringify({ email, type: 'email-verification' }),
   });
   if (res.ok) return { ok: true };

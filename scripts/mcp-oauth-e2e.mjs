@@ -23,6 +23,12 @@
  *   BASE=http://127.0.0.1:5233 node scripts/mcp-oauth-e2e.mjs
  *
  * Run it against a throwaway server. It creates a user and an OAuth client.
+ *
+ * The sign-up gives a session only on a server with no SMTP and no Turnstile
+ * keys, which is how a throwaway server starts. For another server, give the
+ * token of a live session (the device sign-in of the CLI makes one):
+ *
+ *   SESSION_TOKEN=… BASE=https://chat.example.com node scripts/mcp-oauth-e2e.mjs
  */
 import { createHash, randomBytes } from 'node:crypto';
 
@@ -34,15 +40,21 @@ const ok = (label, cond, extra = '') =>
 const email = `probe-${Date.now()}@example.test`;
 const password = 'probe-password-0123456789';
 
-// 1. Sign up. The bearer plugin returns the session token in a header.
-const su = await fetch(`${B}/api/auth/sign-up/email`, {
-  method: 'POST',
-  headers: { 'content-type': 'application/json', origin: B },
-  body: JSON.stringify({ email, password, name: 'Probe User' }),
-});
-const sessionToken = su.headers.get('set-auth-token');
-ok('sign-up', su.ok && !!sessionToken, `http ${su.status}`);
-if (!sessionToken) { console.log(await su.text()); process.exit(1); }
+// 1. A session: SESSION_TOKEN, or a sign-up. The bearer plugin returns the session token in a header.
+let sessionToken = process.env.SESSION_TOKEN || null;
+if (!sessionToken) sessionToken = await signUp();
+
+async function signUp() {
+  const su = await fetch(`${B}/api/auth/sign-up/email`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', origin: B },
+    body: JSON.stringify({ email, password, name: 'Probe User' }),
+  });
+  const token = su.headers.get('set-auth-token');
+  ok('sign-up', su.ok && !!token, `http ${su.status}`);
+  if (!token) { console.log(await su.text()); process.exit(1); }
+  return token;
+}
 
 // 2. Dynamic client registration — exactly what claude.ai does first.
 const reg = await fetch(`${B}/api/auth/mcp/register`, {

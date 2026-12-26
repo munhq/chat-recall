@@ -17,7 +17,7 @@ import pg from 'pg';
 import { pgAdminUrl, pgTestUrl } from '@chat-recall/engine/test-support/pg-urls.js';
 import { __setAuthKits } from '../util/auth-kit.js';
 import {
-  __auth, __resetAuth, copy16Grants, mcpResourceUrl, runAuthMigrations, setAside16Tables, storedHash, verifyMcpBearer,
+  __auth, __resetAuth, copy16Grants, getSessionUser, mcpResourceUrl, passwordSession, runAuthMigrations, setAside16Tables, storedHash, verifyMcpBearer,
 } from './better-auth.js';
 
 const url = pgTestUrl();
@@ -183,5 +183,33 @@ describe.skipIf(!url)('the 1.6 MCP grants move to the 1.7 tables', () => {
 
   test('a second boot finds nothing to move', async () => {
     expect(await runAuthMigrations()).toEqual({ clients: 0, refreshTokens: 0 });
+  });
+
+  test('with the Turnstile keys, the password sign-in needs a token, and the device flow and the operator route do not', async () => {
+    const keys = { TURNSTILE_SITE_KEY: process.env.TURNSTILE_SITE_KEY, TURNSTILE_SECRET_KEY: process.env.TURNSTILE_SECRET_KEY };
+    process.env.TURNSTILE_SITE_KEY = 'test-site';
+    process.env.TURNSTILE_SECRET_KEY = 'test-secret';
+    await __resetAuth();
+    try {
+      const { hashPassword } = await import('better-auth/crypto');
+      const internal = (await __auth().$context).internalAdapter;
+      const user = await internal.createUser({ email: 'check@example.com', emailVerified: true, name: 'check' }, { method: 'admin' } as never);
+      await internal.linkAccount({ userId: user.id, providerId: 'credential', accountId: user.id, password: await hashPassword('twelve-characters') });
+
+      const post = (path: string, body: object) => __auth().handler(new Request(`${BASE}/api/auth${path}`, {
+        method: 'POST', headers: { 'content-type': 'application/json', origin: BASE }, body: JSON.stringify(body),
+      }));
+      const refused = await post('/sign-in/email', { email: 'check@example.com', password: 'twelve-characters' });
+      expect(refused.status).toBe(400);
+      expect(await refused.json()).toMatchObject({ code: 'MISSING_RESPONSE' });
+      expect((await post('/device/code', { client_id: 'chat-recall-cli' })).status).toBe(200);
+
+      const session = await passwordSession('check@example.com', 'twelve-characters');
+      expect((await getSessionUser({ authorization: `Bearer ${session.token}` }))?.sub).toBe(user.id);
+      expect((await getSessionUser({ cookie: `__Secure-better-auth.session_token=${session.cookie}` }))?.sub).toBe(user.id);
+    } finally {
+      for (const [k, v] of Object.entries(keys)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
+      await __resetAuth();
+    }
   });
 });

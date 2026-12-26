@@ -17,6 +17,7 @@
 import type { Request, Response, NextFunction } from 'express';
 import { queryExpansionEnabled } from '../services/query-expander.js';
 import { hasFeature, licensedSeats, licenseState } from './license.js';
+import { turnstileKeys } from './turnstile.js';
 
 export function isServerMode(): boolean {
   return (process.env.CHAT_RECALL_SERVER_MODE || 'local').toLowerCase() === 'server';
@@ -84,6 +85,8 @@ export interface Capabilities {
     seats: number | null;
     state: 'valid' | 'absent' | 'malformed' | 'bad_signature' | 'expired';
   } | null;
+  /** The public site key of the Turnstile widget on the auth forms, or null when the check is off. */
+  turnstileSiteKey: string | null;
 }
 
 export function capabilities(): Capabilities {
@@ -143,6 +146,7 @@ export function capabilities(): Capabilities {
       return { team: hasFeature('team'), seats: licensedSeats(),
                state: st.valid ? 'valid' as const : st.reason };
     })(),
+    turnstileSiteKey: turnstileKeys()?.siteKey ?? null,
   };
 }
 

@@ -19,7 +19,7 @@
 import express from 'express';
 import { hashPassword } from 'better-auth/crypto';
 import { requireAdmin } from '../middleware/auth.js';
-import { __auth } from '../auth/better-auth.js';
+import { __auth, passwordSession } from '../auth/better-auth.js';
 import { createTeamFor } from '../util/memberships.js';
 import { createControlPlane } from '../imports.js';
 import { createLogger } from '@chat-recall/engine/core/logger.js';
@@ -34,8 +34,11 @@ const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 /**
  * POST /api/admin/accounts — create a verified account with a workspace.
  *
- * Body: `{ email, password, name?, team? }`. The answers: `{ ok, email, team,
- * user_sub, entitlement }`. A second call for the same address is a 409, so a
+ * Body: `{ email, password, name?, team?, session? }`. The answers: `{ ok, email,
+ * team, user_sub, entitlement }`. With `session: true` the answer also has
+ * `session: { token, cookie }`, a session of the new account: the password
+ * sign-in of a server with Turnstile asks for a token that only a browser gets,
+ * and the operator set the password in this same call. A second call for the same address is a 409, so a
  * check that reruns reads the account it made instead of making another one.
  */
 router.post('/accounts', async (req, res) => {
@@ -85,12 +88,14 @@ router.post('/accounts', async (req, res) => {
     const cp = await createControlPlane();
     try {
       await cp.setEntitlement(slug, { status: 'active', plan: 'solo', currentPeriodEnd: null });
+      const session = req.body?.session === true ? await passwordSession(email, password) : undefined;
       res.status(201).json({
         ok: true,
         email,
         team: slug,
         user_sub: user.id,
         entitlement: await cp.getEntitlement(slug),
+        ...(session ? { session } : {}),
       });
     } finally {
       await cp.close();

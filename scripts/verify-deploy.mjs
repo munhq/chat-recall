@@ -14,6 +14,8 @@
  *
  *   ADMIN_KEY=… node scripts/verify-deploy.mjs --landing 1152
  *   OPERATOR_EMAIL=… OPERATOR_PASSWORD=… node scripts/verify-deploy.mjs --landing 1152
+ *   OPERATOR_TOKEN=… node scripts/verify-deploy.mjs --landing 1152
+ *   node scripts/verify-deploy.mjs --landing 1152   (hosted with Turnstile: prints a link to approve)
  *
  * Options:
  *   --landing <seq>   read the revision and the cloud image from `desk runs landing <seq>`
@@ -52,6 +54,7 @@ try {
     adminKey: process.env.ADMIN_KEY,
     email: process.env.OPERATOR_EMAIL,
     password: process.env.OPERATOR_PASSWORD,
+    token: process.env.OPERATOR_TOKEN,
   });
 } catch (e) {
   fail(e instanceof Error ? e.message : String(e));

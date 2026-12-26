@@ -38,9 +38,10 @@ import type { IncomingHttpHeaders, IncomingMessage, ServerResponse } from 'node:
 import { createHash, randomUUID } from 'node:crypto';
 import pg from 'pg';
 import { connectPool } from '@munhq/data-kit/pg';
-import { sendMail, resetPasswordMail, verifyOtpMail } from './mailer.js';
+import { mailerConfigured, sendMail, resetPasswordMail, verifyOtpMail } from './mailer.js';
 import { funnelKit } from '../util/product-kit.js';
 import { authKit, mcpKit } from '../util/auth-kit.js';
+import { turnstileKeys } from '../util/turnstile.js';
 import { demoPlugin } from './demo.js';
 
 /** How long a reset link stays valid. One hour: long enough to survive a slow
@@ -150,6 +151,9 @@ export function authOptions(database: pg.Pool) {
   const mcpOptions = m.fleetMcp({ baseURL: baseURL(), resourcePath: MCP_PATH, loginPage: '/app', consentPage: '/consent', scopes: MCP_SCOPES });
   return {
     ...core,
+    // A server that sends mail gives no session before the address is confirmed: the sign-up and the sign-in send a
+    // 6-digit code, and the code signs the person in. A self-host server with no SMTP sends no code, so it asks for none.
+    emailAndPassword: { ...core.emailAndPassword, enabled: true, requireEmailVerification: mailerConfigured() },
     // Counted in the database, so the replicas share one limit.
     rateLimit: a.fleetRateLimit('database'),
     plugins: [
@@ -157,6 +161,9 @@ export function authOptions(database: pg.Pool) {
       // Every auth step as a funnel event (@munhq/product-kit). Absent on a build without the kit.
       ...funnelPlugins(),
       a.fleetEmailOTP(),
+      // Turnstile on the routes that send a mail and on the password sign-in, when both keys are set. The CLI and the
+      // MCP clients sign in through the device flow and OAuth, whose routes ask for no token.
+      ...a.fleetCaptcha({ secretKey: turnstileKeys()?.secretKey ?? '' }),
       // TOTP only, no SMS: an authenticator app costs nothing to run, and SIM swap defeats SMS.
       twoFactor(a.fleetTwoFactor('chat-recall')),
       deviceAuthorization(a.fleetDevice(CLI_CLIENT_ID)),
@@ -214,6 +221,19 @@ export async function __resetAuth(): Promise<void> {
 /** TESTS ONLY: the instance, for a test that drives better-auth's API directly. */
 export function __auth(): ReturnType<typeof createAuth> {
   return getAuth();
+}
+
+/**
+ * A session of an account from its password, made inside the process, for the
+ * operator route that creates check accounts. `token` is the bearer value;
+ * `cookie` is the signed value that a browser needs.
+ */
+export async function passwordSession(email: string, password: string): Promise<{ token: string; cookie: string }> {
+  const { headers, response } = await getAuth().api.signInEmail({ body: { email, password }, returnHeaders: true });
+  const token = (response as { token?: string }).token;
+  const cookie = headers.getSetCookie().map((c) => /^(?:__Secure-)?better-auth\.session_token=([^;]+)/.exec(c)?.[1]).find(Boolean);
+  if (!token || !cookie) throw new Error('the password sign-in gave no session');
+  return { token, cookie };
 }
 
 type NodeHandler = (req: IncomingMessage, res: ServerResponse) => unknown;

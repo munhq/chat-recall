@@ -3,6 +3,10 @@
 All notable changes are tracked here, newest first. Versioning follows [SemVer](https://semver.org).
 
 ## [Unreleased]
+### Changed
+- **Server: the sign-in, the sign-up, the password reset and the request for a new code need a Turnstile token** when `TURNSTILE_SITE_KEY` and `TURNSTILE_SECRET_KEY` are both set. The web forms show the widget. The device sign-in of the CLI and the OAuth of the MCP clients ask for no token. With either key absent nothing changes.
+- **Server: with SMTP set, a new account gets its session after the 6-digit code** (`@munhq/auth` 0.5). A sign-in with an unconfirmed address opens the code screen and sends a new code. A server with no SMTP gives the session at once, as before.
+
 ### Fixed
 - **The message waiter ends in an Antigravity subagent.** `agy` gives each subagent its own conversation id, and the hook started one waiter for each id. A waiter lives as long as the `agy` process: on one machine 7 `agy` processes held 112 waiters with about 5 GB of memory, and 104 of them belonged to subagents. The waiter now reads the parent of the conversation from `conversation_summaries.db` and ends when there is one. A subagent still gets its messages at its own turns.
 

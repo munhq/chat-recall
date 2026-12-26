@@ -12,16 +12,17 @@
  * the hosted service. Give ADMIN_KEY, or OPERATOR_EMAIL and OPERATOR_PASSWORD,
  * or OPERATOR_TOKEN when an earlier run already signed the operator in.
  *
- * The check account signs in here, not in the page: the hosted auth counts
- * sign-ins per address, and a browser form has no way to wait for its 429.
- * The script takes the session and hands its signed cookie to the browser, so
- * the page opens signed in. The cookie is not the bearer `token` of the
+ * The admin route answers the session of the check account with the account
+ * (`session: true`), because the password sign-in of the hosted server asks for
+ * a Turnstile token. The script hands the signed cookie to the browser, so the
+ * page opens signed in. The cookie is not the bearer `token` of the
  * response body: better-auth signs the cookie and a browser given the bare
  * token reads no session.
  *
  *   ADMIN_KEY=… node scripts/first-run-live.mjs
  *   OPERATOR_EMAIL=… OPERATOR_PASSWORD=… node scripts/first-run-live.mjs
  *   OPERATOR_TOKEN=… node scripts/first-run-live.mjs
+ *   node scripts/first-run-live.mjs   (hosted with Turnstile: prints a link to approve)
  *
  * Options:
  *   --server <url>   override SERVER (default https://chatrecall.dev)
@@ -37,7 +38,7 @@
  */
 import { randomBytes } from 'node:crypto';
 import { chromium } from 'playwright';
-import { operatorSession, signInWithRetry } from './lib/operator-session.mjs';
+import { operatorSession } from './lib/operator-session.mjs';
 
 const args = process.argv.slice(2);
 function has(name) { return args.includes(`--${name}`); }
@@ -84,20 +85,16 @@ async function jsonFetch(path, init = {}) {
 const created = await jsonFetch('/api/admin/accounts', {
   method: 'POST',
   headers: { 'content-type': 'application/json' },
-  body: JSON.stringify({ email, password, name: 'check account', team: 'check account' }),
+  body: JSON.stringify({ email, password, name: 'check account', team: 'check account', session: true }),
 });
 if (created.res.status !== 201) {
   fail(`POST /api/admin/accounts answered ${created.res.status}: ${JSON.stringify(created.body)}`);
 }
 console.log(`account ${email} on team ${created.body.team}`);
 
-/* 2. The session of the check account, taken here so a 429 can wait. */
-let session;
-try {
-  session = await signInWithRetry(server, email, password, { log: (line) => console.log(line) });
-} catch (e) {
-  fail(e instanceof Error ? e.message : String(e));
-}
+/* 2. The session of the check account, from the same answer. */
+const session = created.body.session;
+if (!session?.cookie) fail('POST /api/admin/accounts answered no session: the server is older than this script');
 
 /* 3. The browser: open Overview signed in, read the plate. */
 const browser = await chromium.launch({ channel: channel === 'bundled' ? undefined : channel });

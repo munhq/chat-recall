@@ -115,11 +115,10 @@ export async function ensureTrial(
   }
 
   // No trial until an address is confirmed. This is the anti-abuse gate, and it
-  // sits HERE rather than on sign-in: better-auth's requireEmailVerification
-  // blocks the first login, so a single flaky SMTP send locks a new user out of
-  // an account they just made. Blocking the trial instead costs an unconfirmed
-  // visitor nothing they can see — they can sign in and look around — while
-  // withholding the only thing that spends money: ingest, embeddings, summaries.
+  // holds for the sessions that sign-in does not stop: an account that signed in
+  // before the server asked for a confirmed address, and a server with no SMTP
+  // (authOptions in auth/better-auth.ts). It withholds the only thing that
+  // spends money: ingest, embeddings, summaries.
   //
   // Only ever gates a NEW grant. An existing trial is returned above untouched,
   // so this can never revoke one already running.

@@ -2,6 +2,7 @@ import { useState, useEffect } from 'react';
 import { useDocumentScroll } from '../hooks/useDocumentScroll';
 import { signInEmail, signUpEmail, requestPasswordReset, resetPassword, socialProviders, signInSocial, verifyTotp, verifyBackupCode } from '../services/auth'
 import { verifyEmailWithOtp, resendVerificationEmail } from '../services/auth';
+import { useCaptcha } from './Turnstile';
 
 /**
  * Provider marks, inline so the page needs no icon dependency and no network
@@ -88,6 +89,11 @@ export default function AuthPage({ onSuccess, initialMode = 'signin' }: {
   const [twoFa, setTwoFa] = useState('');
   const [useBackup, setUseBackup] = useState(false);
 
+  // The routes of these four modes ask for a Turnstile token. On the code screen only "Send another code" needs it.
+  const captcha = useCaptcha();
+  const captchaMode = mode === 'signin' || signup || forgot || verifying;
+  const waitsForCaptcha = captchaMode && !verifying && !captcha.ready;
+
   const go = (m: Mode) => { setMode(m); setError(null); setNotice(null); };
 
   useDocumentScroll();
@@ -109,13 +115,13 @@ export default function AuthPage({ onSuccess, initialMode = 'signin' }: {
 
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (busy) return;
+    if (busy || waitsForCaptcha) return;
     setBusy(true);
     setError(null);
     setNotice(null);
 
     if (forgot) {
-      const r = await requestPasswordReset(email.trim());
+      const r = await requestPasswordReset(email.trim(), captcha.take());
       setBusy(false);
       // Deliberately the same message whether or not the account exists — see
       // requestPasswordReset() on why this must not confirm an address.
@@ -157,8 +163,8 @@ export default function AuthPage({ onSuccess, initialMode = 'signin' }: {
     }
 
     const r = signup
-      ? await signUpEmail(name.trim() || email.split('@')[0], email.trim(), password)
-      : await signInEmail(email.trim(), password);
+      ? await signUpEmail(name.trim() || email.split('@')[0], email.trim(), password, captcha.take())
+      : await signInEmail(email.trim(), password, captcha.take());
     setBusy(false);
     if (!r.ok) {
       // The password was right and a second factor is owed. Not an error: show
@@ -168,6 +174,14 @@ export default function AuthPage({ onSuccess, initialMode = 'signin' }: {
         setTwoFa('');
         setUseBackup(false);
         go('twofactor');
+        return;
+      }
+      // The address was never confirmed. The server sent a new code with this
+      // answer, and the code signs the person in.
+      if ('needsConfirmation' in r && r.needsConfirmation) {
+        setOtp('');
+        go('verify');
+        setNotice('Confirm your address first. We sent a new 6-digit code to it.');
         return;
       }
       setError(r.error);
@@ -195,9 +209,9 @@ export default function AuthPage({ onSuccess, initialMode = 'signin' }: {
 
   /** Send another code. The first one can land in spam or simply fail to send. */
   const resend = async () => {
-    if (busy) return;
+    if (busy || !captcha.ready) return;
     setBusy(true); setError(null); setNotice(null);
-    const r = await resendVerificationEmail(email.trim());
+    const r = await resendVerificationEmail(email.trim(), captcha.take());
     setBusy(false);
     if (r.ok) setNotice('A new code is on its way.');
     else setError(r.error);
@@ -289,12 +303,13 @@ export default function AuthPage({ onSuccess, initialMode = 'signin' }: {
           )}
           {error && <div className="au-error">{error}</div>}
           {notice && <div className="au-notice">{notice}</div>}
-          <button className="au-submit" type="submit" disabled={busy}>
+          {captchaMode && captcha.field}
+          <button className="au-submit" type="submit" disabled={busy || waitsForCaptcha}>
             {busy ? <span className="au-spin" aria-label="Working" /> : cta}
           </button>
         </form>
         {verifying && (
-          <button className="au-toggle" onClick={resend} disabled={busy}>
+          <button className="au-toggle" onClick={resend} disabled={busy || !captcha.ready}>
             Didn't get it? Send another code
           </button>
         )}

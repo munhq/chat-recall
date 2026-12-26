@@ -16,6 +16,7 @@ import {
 } from '../services/api';
 import { Button } from './primitives';
 import { isCloud, logout, resendVerificationEmail, verifyEmailWithOtp } from '../services/auth';
+import { useCaptcha } from './Turnstile';
 import { completedCheckoutSessionId } from '../utils/checkout';
 
 /** Days remaining at which the plan picker stops waiting to be asked. */
@@ -465,12 +466,13 @@ export function ConfirmEmailScreen() {
   const [sent, setSent] = useState(false);
   const [err, setErr] = useState('');
   const [busy, setBusy] = useState(false);
+  const captcha = useCaptcha();
   useEffect(() => { getMe().then((me) => setEmail(me.user.email ?? null)).catch(() => {}); }, []);
 
   async function resend() {
-    if (!email) return;
+    if (!email || !captcha.ready) return;
     setBusy(true); setErr(''); setSent(false);
-    const r = await resendVerificationEmail(email);
+    const r = await resendVerificationEmail(email, captcha.take());
     setBusy(false);
     if (r.ok) setSent(true); else setErr(r.error || 'could not resend');
   }
@@ -526,8 +528,9 @@ export function ConfirmEmailScreen() {
         <p className="muted" style={{ marginTop: 14 }}>
           Not there? It can take a minute, and it is worth checking spam.
         </p>
+        {captcha.field}
         <div className="acct-actions" style={{ marginTop: 12 }}>
-          <Button variant="ghost" disabled={busy || !email} onClick={resend} data-testid="resend-verification">
+          <Button variant="ghost" disabled={busy || !email || !captcha.ready} onClick={resend} data-testid="resend-verification">
             Send a new code
           </Button>
         </div>

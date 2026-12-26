@@ -24,9 +24,14 @@ because a seeding job holds the key and no browser session. The operator
 surfaces that act on accounts (`/api/admin/accounts`, `/api/admin/metrics`) keep
 the session on a user provider: an env var is not a person.
 
-The two scripts below take either shape, from `ADMIN_KEY`, or from
-`OPERATOR_EMAIL` and `OPERATOR_PASSWORD`. They sign in with the second pair and
-send the session token on every admin call.
+The two scripts below take either shape, from `ADMIN_KEY`, from `OPERATOR_TOKEN`
+(a live session token of an operator), or from `OPERATOR_EMAIL` and
+`OPERATOR_PASSWORD`. They send the session token on every admin call.
+
+A hosted server with the Turnstile keys asks for a browser check on the password
+sign-in. There, a script with no `ADMIN_KEY` and no `OPERATOR_TOKEN` starts the
+device sign-in of the CLI: it prints a link, the operator approves it in a
+browser, and the script goes on.
 
 ## 1. Is the live build the landing?
 
@@ -51,8 +56,8 @@ Exit code 0 means the live pods run the cloud image of that landing.
 
 The sign-up form sends a 6-digit code by email, so a check cannot walk it. The
 operator route `POST /api/admin/accounts` makes an account that is already
-verified, with a workspace and a live plan, and sends no mail. Then the script
-signs that account in, opens Overview and reads the plate.
+verified, with a workspace and a live plan, and sends no mail. With
+`session: true` it also answers a session of that account. The script then opens Overview and reads the plate.
 
 ```bash
 ADMIN_KEY=… node scripts/first-run-live.mjs
@@ -62,7 +67,7 @@ OPERATOR_EMAIL=… OPERATOR_PASSWORD=… node scripts/first-run-live.mjs --shot 
 The script:
 
 1. creates the account (address `check-<time>@example.com` unless `--email`),
-2. signs in with the password it set,
+2. gives the session cookie of the answer to the browser,
 3. opens `/app?view=home` and waits for `#first-run-checklist`,
 4. asserts the title and that the four items are `open`,
 5. writes a screenshot (`--shot`, default `first-run-live.png`).

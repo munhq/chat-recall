@@ -213,12 +213,11 @@ export interface ControlPlane {
   /**
    * Does this team have at least one member whose email address is confirmed?
    *
-   * Gates the no-card trial. Sign-up and sign-in stay open to an unconfirmed
-   * address — better-auth's own requireEmailVerification would block the FIRST
-   * login, so one flaky SMTP send locks a new user out of an account they just
-   * created. What an unconfirmed address must not do is spend money: the trial
-   * is what grants ingest, embeddings and summaries, so it waits for a confirmed
-   * address instead.
+   * Gates the no-card trial. A server that sends mail gives a new account no
+   * session before its address is confirmed; a session from before that rule, and
+   * a server with no SMTP, can still hold an unconfirmed address. Such an address
+   * must not spend money: the trial is what grants ingest, embeddings and
+   * summaries, so it waits for a confirmed address.
    *
    * Social sign-ins arrive verified from the provider, so they are unaffected.
    * Self-host has no auth provider to ask, and returns true.

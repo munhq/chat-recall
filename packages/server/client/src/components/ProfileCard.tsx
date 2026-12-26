@@ -14,6 +14,7 @@
  */
 import { useEffect, useState } from 'react';
 import { Button, Input } from './primitives';
+import { useCaptcha } from './Turnstile';
 import {
   getSessionUser, updateDisplayName, changePassword, resendVerificationEmail,
   type SessionUser,
@@ -44,6 +45,7 @@ export default function ProfileCard({ onError }: { onError: (s: string) => void 
   const [pwBusy, setPwBusy] = useState(false);
 
   const [resent, setResent] = useState(false);
+  const captcha = useCaptcha();
 
   useEffect(() => {
     void getSessionUser().then((u) => { if (u) { setUser(u); setName(u.name); } });
@@ -105,11 +107,12 @@ export default function ProfileCard({ onError }: { onError: (s: string) => void 
             Your trial does not start until this address is confirmed. Check your inbox for the
             six-digit code, or send another.
           </p>
+          {!resent && captcha.field}
           <Button
             variant="secondary"
-            disabled={resent}
+            disabled={resent || !captcha.ready}
             onClick={async () => {
-              const r = await resendVerificationEmail(user.email);
+              const r = await resendVerificationEmail(user.email, captcha.take());
               if (!r.ok) return onError(r.error);
               setResent(true); setMsg('Sent. It expires in 15 minutes.');
             }}
