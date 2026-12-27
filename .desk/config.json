@@ -29,6 +29,12 @@
       "path": ".desk/workflows/buck-node",
       "at": 727,
       "subpath": "workflows/buck-node"
+    },
+    {
+      "repo": "munhq/desk",
+      "path": ".desk/workflows/request-budget",
+      "at": 1123,
+      "subpath": "workflows/request-budget"
     }
   ],
   "images": [
