@@ -17,18 +17,19 @@
 // in the ledger. Those rows are left alone: the new files are idempotent, so
 // re-running them there is a no-op, and rewriting history to match a renamed file
 // would be worse than a stale row.
-import pg from 'pg';
+import { connectPool } from '@munhq/data-kit/pg';
 import { readFileSync } from 'fs';
 
 const url = process.env.MIGRATE_DATABASE_URL || process.env.DATABASE_URL;
 if (!url) { console.error('MIGRATE_DATABASE_URL required'); process.exit(1); }
-const c = new pg.Client({ connectionString: url });
+// One connection for the whole run: the files set session state, and the notices come on it.
+const pool = connectPool(url, 1, 0, {}, 'chat-recall-migrate', { migration: true });
+const c = await pool.connect();
 // Surface RAISE NOTICE. A repair written as a DO block reports no rowCount, so
 // the "N row(s) affected" line below prints 0 however much it changed — and this
 // runner's whole warning is that a silent no-op is indistinguishable from
 // success. node-postgres drops notices unless something listens.
 c.on('notice', (n) => { if (n?.message) console.log(`  notice: ${n.message}`); });
-await c.connect();
 
 await c.query(`CREATE TABLE IF NOT EXISTS schema_migrations (
   name TEXT PRIMARY KEY,
@@ -142,5 +143,6 @@ for (const f of FILES) {
 // without a separate app_user. We deliberately do NOT ALTER app_user's password
 // here: in PG16 that needs ADMIN OPTION on the role, which a CREATEROLE migrator
 // doesn't reliably hold, and it's unnecessary.
-await c.end();
+c.release();
+await pool.end();
 console.log('migration complete');

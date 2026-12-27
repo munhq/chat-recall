@@ -482,6 +482,20 @@ docker/                  Dockerfile + entrypoint for the server image
 e2e/                     Playwright tests for the dashboard
 ```
 
+### Where the server keeps each kind of data
+
+| Kind of data | Store | Without that store |
+|---|---|---|
+| Records: sessions, conversations, summaries, findings, tasks, accounts, settings, the audit trail | PostgreSQL | The server does not start |
+| Large bodies: the session archives and the conversation bodies | An S3 bucket, with the key in PostgreSQL | PostgreSQL |
+| Rate limits, summary leases and the vectors of recent searches | Redis or Dragonfly (`REDIS_URL`) | The process, and locks of PostgreSQL for the leases |
+| The cost of the requests and the state of the connections | Prometheus, from `GET /metrics` | The newest samples in the process |
+| The reports of the collectors (`client_events`) | PostgreSQL now. They are events, and munhq/chat-recall#77 moves them to NATS and ClickHouse | |
+
+Diffs, outcomes and commits are records too: the CLI makes them from the files and the git history of your machine, and the server cannot make them again.
+
+The comment of each table names its class. The check `sh scripts/data-policy.sh` makes the tables in an empty database and compares each class with the stores that it can use. `data-policy.json` holds the open exceptions.
+
 Two extension points, both registry-driven:
 
 - **Adding a new content type** (e.g. another file format to index) — implement `MemorySource` (`discover` → `parse` → `extractLinks`) and register it in the `SourceRegistry`.

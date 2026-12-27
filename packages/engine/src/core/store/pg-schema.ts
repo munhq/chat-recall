@@ -8,6 +8,8 @@
  * generated `tsv tsvector` column + GIN index (Postgres full-text search).
  * Vectors (pgvector) are added by PgVectorStore separately.
  */
+import { STORE_TABLE_CLASSES, tableCommentsSql } from './table-classes.js';
+
 export const PG_SCHEMA = /* sql */ `
 -- This whole string is ONE implicit transaction, so SET LOCAL covers every
 -- statement below it and cannot be separated from them.
@@ -307,22 +309,6 @@ ALTER TABLE session_metadata ADD COLUMN IF NOT EXISTS user_title TEXT;
 -- Native title assigned by the originating tool (Claude ai-title, OpenCode
 -- session.title, …), synced from the collector. Written only by setToolTitle.
 ALTER TABLE session_metadata ADD COLUMN IF NOT EXISTS tool_title TEXT;
--- Summary work-queue LEASE — a SEPARATE table, deliberately NOT a column on the
--- hot session_metadata. The worker claims a batch in a short tx, writes a lease
--- row here, runs the LLM OUTSIDE any transaction, then writes the summary +
--- deletes the lease in a second short tx. A crashed worker's lease just expires
--- (claimed_at < now - SUMMARY_LEASE_MS) and another worker re-claims — nothing
--- strands. Kept out of session_metadata on purpose: ALTER-ing that continuously
--- written table needs an ACCESS EXCLUSIVE lock that fights sync ingest + the old
--- workers' long txns during a rollout (lock-timeout crash-on-boot). A brand-new
--- table has zero such contention. summary_leases only ever holds rows for the
--- few IN-FLIGHT claims (deleted on completion), so it stays tiny.
-CREATE TABLE IF NOT EXISTS summary_leases (
-  tenant      TEXT NOT NULL,
-  session_id  TEXT NOT NULL,
-  claimed_at  BIGINT NOT NULL,
-  PRIMARY KEY (tenant, session_id)
-);
 -- Work-queue index for the summary backfill (summary-worker SKIP-LOCKED claim).
 -- The claim scans only un-summarised rows; this keeps it O(pending) instead of
 -- O(all sessions) as the table grows. summary is NOT NULL DEFAULT empty-string,
@@ -1038,7 +1024,7 @@ BEGIN
   FOREACH t IN ARRAY ARRAY[
     'memory_metadata','memory_links','content_cache','kv_store','memory_chunks',
     'secret_findings','secret_rules','secret_dismissals','alerted_secrets','session_metadata',
-    'summary_errors','summary_leases','compute_cache','session_outcome_cache','kg_entities','kg_triples',
+    'summary_errors','compute_cache','session_outcome_cache','kg_entities','kg_triples',
     'wal_log','diary_entries','sync_intents','raw_sessions',
     'code_projects','code_findings','code_hotspots','code_actions',
     'client_events','team_tasks','team_task_comments','live_sessions','session_messages',
@@ -1050,7 +1036,7 @@ BEGIN
     -- session_metadata), which during a rollout deadlocks against sync ingest +
     -- the old workers' long transactions → lock_timeout → crash-on-boot. Skipping
     -- already-configured tables means steady-state boots take NO locks; only a
-    -- brand-new table (summary_leases) is ever touched, and it has no contention.
+    -- brand-new table is ever touched, and it has no contention.
     IF NOT EXISTS (SELECT 1 FROM pg_policies WHERE tablename = t AND policyname = 'tenant_isolation') THEN
       EXECUTE format('ALTER TABLE %I ENABLE ROW LEVEL SECURITY', t);
       EXECUTE format('ALTER TABLE %I FORCE ROW LEVEL SECURITY', t);
@@ -1413,4 +1399,7 @@ CREATE TABLE IF NOT EXISTS schema_bootstrap (
   schema_hash TEXT NOT NULL,
   applied_at  TIMESTAMPTZ NOT NULL
 );
+
+-- The class of the data of each table, for the check data-policy.
+${tableCommentsSql(STORE_TABLE_CLASSES)}
 `;

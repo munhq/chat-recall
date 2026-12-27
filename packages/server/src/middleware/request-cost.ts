@@ -1,27 +1,25 @@
 /**
- * Per-request cost instrumentation + telemetry sink (rate-limit policy input #1+#2).
+ * Per-request cost instrumentation (rate-limit policy input).
  *
  * Rate limits can only be set from DATA, not guesses: you need (a) what each
  * request class actually COSTS, and (b) how real tenants actually USE it. This
  * module captures both, with negligible overhead and zero risk to the request
  * path (everything here is best-effort and fails open).
  *
- * #1 Cost — for every request we record wall time, the Postgres time + query
- *    count it caused (attributed via a patched pg Client.query + AsyncLocalStorage),
- *    the response status, and its rate-limit class + tenant.
- * #2 Sink — samples are buffered and batch-inserted into `request_cost`; a
- *    background sampler records pg pool saturation (`pool_stats`) — the direct
- *    brownout signal. Percentiles per class/tenant are then a SQL query away
- *    (see queryCostSummary), which is what later turns observation into limits.
+ * Cost: for every request we record wall time, the Postgres time + query count
+ * it caused (attributed via a patched pg Client.query + AsyncLocalStorage), the
+ * response status, and its rate-limit class + tenant.
  *
- * NB: this writes to the same DB it measures. Writes are batched (one multi-row
- * insert per few seconds), sampled (REQUEST_COST_SAMPLE_RATE), pruned, and run
- * OUTSIDE any request's async context, so they never recurse into the counters
- * and never dominate load.
+ * Two readers, and no row in the database that it measures:
+ *   - Prometheus reads histograms per class (metrics/registry.ts). It holds the
+ *     history and adds the replicas together.
+ *   - GET /metrics/rl-cost reads the newest samples of this process
+ *     (queryCostSummary), with the tenants, which are no label of a metric.
  */
 import type { Request, Response, NextFunction } from 'express';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { openPgPool } from '@chat-recall/engine/core/store/pg-pool.js';
+import { requestCostDbSeconds, requestCostQueries, requestCostSeconds } from '../metrics/registry.js';
 
 export interface CostCtx { dbMs: number; dbQueries: number; }
 const costALS = new AsyncLocalStorage<CostCtx>();
@@ -58,97 +56,59 @@ export async function instrumentPgOnce(): Promise<void> {
   }
 }
 
-// ── sample buffer + batched flush ──
-interface Sample { tenant: string; rlClass: string; route: string; status: number; wallMs: number; dbMs: number; dbQueries: number; }
-const buffer: Sample[] = [];
-const MAX_BUFFER = 5000;                                  // hard cap → drop rather than OOM
+// ── the newest samples of this process ──
+export interface CostSample { at: number; tenant: string; rlClass: string; wallMs: number; dbMs: number; dbQueries: number; }
+export interface PoolSample { at: number; total: number; idle: number; waiting: number; }
+
+/** Keeps the newest `size` values. A new value takes the place of the oldest one. */
+class Ring<T extends { at: number }> {
+  private readonly items: T[] = [];
+  private next = 0;
+  constructor(private readonly size: number) {}
+  push(item: T): void {
+    if (this.items.length < this.size) this.items.push(item);
+    else this.items[this.next] = item;
+    this.next = (this.next + 1) % this.size;
+  }
+  since(at: number): T[] { return this.items.filter((i) => i.at >= at); }
+  clear(): void { this.items.length = 0; this.next = 0; }
+}
+
+const samples = new Ring<CostSample>(20_000);
+const poolSamples = new Ring<PoolSample>(1_000);
 const SAMPLE_RATE = (() => { const v = Number(process.env.REQUEST_COST_SAMPLE_RATE); return Number.isFinite(v) && v >= 0 && v <= 1 ? v : 1; })();
-let schemaReady: Promise<void> | null = null;
 
-const SCHEMA = `
-CREATE TABLE IF NOT EXISTS request_cost (
-  ts          timestamptz NOT NULL DEFAULT now(),
-  tenant      text,
-  rl_class    text,
-  route       text,
-  status      int,
-  wall_ms     double precision,
-  db_ms       double precision,
-  db_queries  int
-);
-CREATE INDEX IF NOT EXISTS request_cost_class_ts ON request_cost (rl_class, ts);
-CREATE INDEX IF NOT EXISTS request_cost_tenant_ts ON request_cost (tenant, ts);
-CREATE TABLE IF NOT EXISTS pool_stats (
-  ts      timestamptz NOT NULL DEFAULT now(),
-  total   int,
-  idle    int,
-  waiting int
-);
-CREATE INDEX IF NOT EXISTS pool_stats_ts ON pool_stats (ts);
-`;
-
-async function ensureSchema(): Promise<void> {
-  if (!schemaReady) {
-    schemaReady = (async () => { const pool = await openPgPool(); await pool.query(SCHEMA); })();
-    schemaReady.catch(() => { schemaReady = null; });
-  }
-  return schemaReady;
+export function recordCost(sample: CostSample): void {
+  samples.push(sample);
+  requestCostSeconds.labels(sample.rlClass).observe(sample.wallMs / 1000);
+  requestCostDbSeconds.labels(sample.rlClass).observe(sample.dbMs / 1000);
+  requestCostQueries.labels(sample.rlClass).observe(sample.dbQueries);
 }
+export function recordPool(sample: PoolSample): void { poolSamples.push(sample); lastPool = sample; }
 
-async function flush(): Promise<void> {
-  if (buffer.length === 0) return;
-  const batch = buffer.splice(0, buffer.length);
-  try {
-    await ensureSchema();
-    const pool = await openPgPool();
-    const cols = 7;
-    const values: unknown[] = [];
-    const tuples = batch.map((s, i) => {
-      const b = i * cols;
-      values.push(s.tenant, s.rlClass, s.route, s.status, s.wallMs, s.dbMs, s.dbQueries);
-      return `($${b + 1},$${b + 2},$${b + 3},$${b + 4},$${b + 5},$${b + 6},$${b + 7})`;
-    });
-    await pool.query(
-      `INSERT INTO request_cost (tenant, rl_class, route, status, wall_ms, db_ms, db_queries) VALUES ${tuples.join(',')}`,
-      values,
-    );
-  } catch {
-    /* telemetry is best-effort — drop the batch rather than retry-storm the DB */
-  }
-}
+/** TESTS ONLY: drop the samples. */
+export function __clearCostSamples(): void { samples.clear(); poolSamples.clear(); }
 
 let started = false;
-/** Start background flush + pool sampler + retention prune. Idempotent. */
+/** Start the pool sampler. Idempotent. */
 export function startCostTelemetry(): void {
   if (started) return;
   started = true;
   void instrumentPgOnce();
-  setInterval(() => { void flush(); }, 5000).unref();
   // Pool saturation: the direct DB-pressure signal. waiting>0 ⇒ at the ceiling.
   setInterval(() => { void samplePool(); }, 10_000).unref();
-  // Retention: keep a week of samples; prune hourly.
-  setInterval(() => { void prune(); }, 3_600_000).unref();
 }
 
 let lastPool = { total: 0, idle: 0, waiting: 0 };
 async function samplePool(): Promise<void> {
   try {
     const pool: any = await openPgPool();
-    lastPool = { total: pool.totalCount ?? 0, idle: pool.idleCount ?? 0, waiting: pool.waitingCount ?? 0 };
-    await ensureSchema();
-    await pool.query('INSERT INTO pool_stats (total, idle, waiting) VALUES ($1,$2,$3)', [lastPool.total, lastPool.idle, lastPool.waiting]);
+    recordPool({ at: Date.now(), total: pool.totalCount ?? 0, idle: pool.idleCount ?? 0, waiting: pool.waitingCount ?? 0 });
   } catch { /* best-effort */ }
 }
 /** Latest pool gauge for the Prometheus endpoint. */
-export function latestPoolStats(): { total: number; idle: number; waiting: number } { return lastPool; }
-
-async function prune(): Promise<void> {
-  try {
-    const pool = await openPgPool();
-    const days = Number(process.env.REQUEST_COST_RETENTION_DAYS) || 7;
-    await pool.query(`DELETE FROM request_cost WHERE ts < now() - ($1 || ' days')::interval`, [String(days)]);
-    await pool.query(`DELETE FROM pool_stats   WHERE ts < now() - ($1 || ' days')::interval`, [String(days)]);
-  } catch { /* best-effort */ }
+export function latestPoolStats(): { total: number; idle: number; waiting: number } {
+  return { total: lastPool.total, idle: lastPool.idle, waiting: lastPool.waiting };
 }
 
 // ── the middleware ──
@@ -160,14 +120,10 @@ export function costMiddleware(req: Request, res: Response, next: NextFunction):
     res.on('finish', () => {
       try {
         if (SAMPLE_RATE < 1 && Math.random() > SAMPLE_RATE) return;
-        if (buffer.length >= MAX_BUFFER) return;   // shed telemetry under extreme load
-        buffer.push({
+        recordCost({
+          at: Date.now(),
           tenant: ((req as any).tenant as string) || req.ip || 'anon',
           rlClass: ((req as any).rlClass as string) || 'unclassified',
-          // Coarse route (template if available, else mount path) — never the
-          // full URL, to avoid unbounded cardinality / leaking ids.
-          route: (req.baseUrl || '') + ((req.route && req.route.path) || ''),
-          status: res.statusCode,
           wallMs: performance.now() - t0,
           dbMs: ctx.dbMs,
           dbQueries: ctx.dbQueries,
@@ -178,47 +134,61 @@ export function costMiddleware(req: Request, res: Response, next: NextFunction):
   });
 }
 
-/**
- * Percentile summary per class (and optionally per tenant) over a window —
- * the query that turns collected samples into the numbers limits are set from.
- * `windowMinutes` default 60.
- */
-export async function queryCostSummary(windowMinutes = 60): Promise<{
+/** The value at `p` (0 to 1) of sorted numbers, with a linear step between two of them, as percentile_cont of SQL. */
+function percentile(sorted: number[], p: number): number {
+  if (sorted.length === 0) return 0;
+  const at = (sorted.length - 1) * p;
+  const low = Math.floor(at);
+  const high = Math.ceil(at);
+  return sorted[low] + (sorted[high] - sorted[low]) * (at - low);
+}
+
+const mean = (values: number[]): number => values.reduce((a, b) => a + b, 0) / Math.max(1, values.length);
+
+function groupBy(list: CostSample[], key: (s: CostSample) => string): CostSample[][] {
+  const groups = new Map<string, CostSample[]>();
+  for (const s of list) {
+    const k = key(s);
+    const g = groups.get(k);
+    if (g) g.push(s); else groups.set(k, [s]);
+  }
+  return [...groups.values()].sort((a, b) => b.length - a.length);
+}
+
+export interface CostSummary {
+  /** The time of the oldest sample in the answer, in ms, or null with no sample. */
+  since: number | null;
   byClass: Array<{ rl_class: string; n: number; rps: number; p50: number; p95: number; p99: number; avg_db_ms: number; avg_queries: number }>;
   topTenants: Array<{ tenant: string; rl_class: string; n: number; rps: number; p99: number }>;
   pool: { total: number; idle: number; waiting: number; max_waiting_window: number };
-}> {
-  const pool = await openPgPool();
-  await ensureSchema();
-  const w = Math.max(1, Math.floor(windowMinutes));
-  const secs = w * 60;
-  const byClass = (await pool.query(
-    `SELECT rl_class,
-        count(*)                                                  AS n,
-        count(*)::float / $1                                      AS rps,
-        percentile_cont(0.5)  WITHIN GROUP (ORDER BY wall_ms)     AS p50,
-        percentile_cont(0.95) WITHIN GROUP (ORDER BY wall_ms)     AS p95,
-        percentile_cont(0.99) WITHIN GROUP (ORDER BY wall_ms)     AS p99,
-        avg(db_ms)                                                AS avg_db_ms,
-        avg(db_queries)                                           AS avg_queries
-     FROM request_cost WHERE ts > now() - ($2 || ' minutes')::interval
-     GROUP BY rl_class ORDER BY n DESC`,
-    [secs, String(w)],
-  )).rows;
-  const topTenants = (await pool.query(
-    `SELECT tenant, rl_class, count(*) AS n, count(*)::float / $1 AS rps,
-        percentile_cont(0.99) WITHIN GROUP (ORDER BY wall_ms) AS p99
-     FROM request_cost WHERE ts > now() - ($2 || ' minutes')::interval
-     GROUP BY tenant, rl_class ORDER BY n DESC LIMIT 20`,
-    [secs, String(w)],
-  )).rows;
-  const ps = (await pool.query(
-    `SELECT coalesce(max(waiting),0) AS max_waiting FROM pool_stats WHERE ts > now() - ($1 || ' minutes')::interval`,
-    [String(w)],
-  )).rows[0];
+}
+
+/**
+ * Percentile summary per class and for the 20 busiest tenants, over the samples
+ * of THIS process in the window. The process keeps the newest 20,000 samples, so
+ * a busy server can hold less than the window: `since` tells the real start, and
+ * the rates use it.
+ */
+export function queryCostSummary(windowMinutes = 60, now = Date.now()): CostSummary {
+  const windowMs = Math.max(1, Math.floor(windowMinutes)) * 60_000;
+  const from = now - windowMs;
+  const list = samples.since(from);
+  const since = list.length ? list.reduce((min, s) => Math.min(min, s.at), now) : null;
+  const seconds = since === null ? windowMs / 1000 : Math.max(1, (now - since) / 1000);
+  const wall = (g: CostSample[]) => g.map((s) => s.wallMs).sort((a, b) => a - b);
   return {
-    byClass: byClass.map((r: any) => ({ rl_class: r.rl_class, n: Number(r.n), rps: Number(r.rps), p50: Number(r.p50), p95: Number(r.p95), p99: Number(r.p99), avg_db_ms: Number(r.avg_db_ms), avg_queries: Number(r.avg_queries) })),
-    topTenants: topTenants.map((r: any) => ({ tenant: r.tenant, rl_class: r.rl_class, n: Number(r.n), rps: Number(r.rps), p99: Number(r.p99) })),
-    pool: { ...latestPoolStats(), max_waiting_window: Number(ps?.max_waiting ?? 0) },
+    since,
+    byClass: groupBy(list, (s) => s.rlClass).map((g) => {
+      const w = wall(g);
+      return {
+        rl_class: g[0].rlClass, n: g.length, rps: g.length / seconds,
+        p50: percentile(w, 0.5), p95: percentile(w, 0.95), p99: percentile(w, 0.99),
+        avg_db_ms: mean(g.map((s) => s.dbMs)), avg_queries: mean(g.map((s) => s.dbQueries)),
+      };
+    }),
+    topTenants: groupBy(list, (s) => JSON.stringify([s.tenant, s.rlClass])).slice(0, 20).map((g) => ({
+      tenant: g[0].tenant, rl_class: g[0].rlClass, n: g.length, rps: g.length / seconds, p99: percentile(wall(g), 0.99),
+    })),
+    pool: { ...latestPoolStats(), max_waiting_window: poolSamples.since(from).reduce((m, p) => Math.max(m, p.waiting), 0) },
   };
 }

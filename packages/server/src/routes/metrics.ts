@@ -568,14 +568,16 @@ router.get('/', async (req, res) => {
 });
 
 // Rate-limit cost telemetry summary (JSON): per-class latency percentiles +
-// request rate, the noisiest tenants, and pool saturation over a window.
+// request rate, the noisiest tenants, and pool saturation over a window, from
+// the samples of the replica that answers. `since` is the oldest sample.
+// Prometheus has the history of all replicas (chatrecall_request_cost_*).
 // Gated by the same METRICS_TOKEN. ?window=<minutes> (default 60).
 router.get('/rl-cost', async (req, res) => {
   const access = metricsAccess(req);
   if (!access.ok) return res.status(access.status).json({ error: access.message });
   try {
     const windowMinutes = Math.max(1, Math.min(Number(req.query.window) || 60, 10080));
-    const summary = await queryCostSummary(windowMinutes);
+    const summary = queryCostSummary(windowMinutes);
     res.json({ windowMinutes, ...summary });
   } catch (e) {
     res.status(500).json({ error: e instanceof Error ? e.message : String(e) });

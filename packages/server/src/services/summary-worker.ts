@@ -43,12 +43,26 @@ import { createLogger } from '@chat-recall/engine/core/logger.js';
 import { readCachedBody } from '@chat-recall/engine/core/store/object-store.js';
 import { isServerMode } from '../util/mode.js';
 import { tenantLimits } from '../util/billing.js';
+import { redis } from '../data/clients.js';
+import { PgLockLeases } from '../data/pg-lock-leases.js';
+import { RedisLeases, type Leases } from '../data/shared-counters.js';
 
 const log = createLogger('summary-worker');
 
 const POOL_ENDED_RE = /cannot use a pool after calling end/i;
 function isPoolEndedError(err: unknown): boolean {
   return err instanceof Error && POOL_ENDED_RE.test(err.message);
+}
+
+let pgLeases: PgLockLeases | null = null;
+/** The sessions that a worker of any replica summarizes now: in Redis, or as locks of Postgres when there is no Redis. */
+function summaryLeases(): Leases {
+  const shared = redis();
+  if (shared) return new RedisLeases(shared, 'summary');
+  // The direct address when the deployment has one: a lock belongs to one session.
+  const url = process.env.CHAT_RECALL_DDL_DATABASE_URL || process.env.MIGRATE_DATABASE_URL
+    || process.env.DATABASE_URL || process.env.CHAT_RECALL_DATABASE_URL || '';
+  return (pgLeases ??= new PgLockLeases(url, 'summary'));
 }
 
 /** Warn once, not once-per-session, when a CLI provider is refused on a server. */
@@ -266,6 +280,8 @@ export interface GenerateMissingOptions {
   maxReal?: number;
   /** Cooperative cancellation signal (e.g. server graceful shutdown). */
   signal?: AbortSignal;
+  /** The leases of the replicas. Default: Redis, or locks of Postgres when there is no Redis. */
+  leases?: Leases;
 }
 
 /**
@@ -344,12 +360,12 @@ export async function generateMissingSummaries(
   // LEASE-BASED WORK QUEUE — the worker NEVER holds a DB transaction or row lock
   // across the (multi-second) LLM call. Per tick:
   //   (1) CLAIM in a SHORT tx: pull pending rows (SKIP LOCKED), resolve trivial
-  //       sessions to first_prompt INLINE (free, no LLM), and stamp a LEASE
-  //       (claimed_at) on the real ones — then COMMIT (locks released in ms).
+  //       sessions to first_prompt INLINE (free, no LLM), and take a
+  //       LEASE on the real ones — then COMMIT (locks released in ms).
   //   (2) Run the LLM for the leased rows OUTSIDE any transaction, bounded by a
   //       FIXED concurrency semaphore (no AIMD — provider-sized, predictable).
-  //   (3) Write each summary in its OWN short tx, clearing the lease.
-  // A crashed worker's lease simply expires (claimed_at < now - SUMMARY_LEASE_MS)
+  //   (3) Write each summary in its OWN short tx, then release the lease.
+  // A crashed worker's lease simply expires after SUMMARY_LEASE_MS
   // and another worker re-claims the row — nothing strands. Safe across N
   // replicas (SKIP LOCKED + lease). Provider-agnostic: the LLM is just
   // summarizeBounded; swapping OVMS ↔ Ollama Cloud ↔ OpenAI changes nothing here.
@@ -365,7 +381,7 @@ export async function generateMissingSummaries(
   // Lease length: long enough for the slowest summary (LLM timeout + margin),
   // short enough that a crashed worker's rows are retried promptly.
   const LEASE_MS = Math.max(60_000, Number(process.env.SUMMARY_LEASE_MS) || 5 * 60_000);
-  const leaseFloor = now - LEASE_MS;
+  const leases = opts.leases ?? summaryLeases();
   // Generic size triage: a session with very few turns has nothing to compress —
   // its first prompt already captures intent. Resolve those to first_prompt
   // WITHOUT an LLM call. Turn count alone is NOT enough: a session with one
@@ -400,16 +416,13 @@ export async function generateMissingSummaries(
         await c.query(
           `UPDATE session_metadata SET summary=$3, summary_source=$4, indexed_at=$5 WHERE tenant=$1 AND session_id=$2`,
           [tenant, o.id, o.summary, o.source, Date.now()]);
-        await c.query(`DELETE FROM summary_leases WHERE tenant=$1 AND session_id=$2`, [tenant, o.id]);
         await c.query(`DELETE FROM summary_errors WHERE tenant=$1 AND session_id=$2`, [tenant, o.id]);
       });
       generated++;
     } else {
       await tenantTx(pool, tenant, async (c: any) => {
-        // Release the lease so the row is re-claimable; the claim query defers
-        // it until the per-attempt backoff elapses (and parks it for
-        // RETRY_WINDOW once attempt_count reaches MAX).
-        await c.query(`DELETE FROM summary_leases WHERE tenant=$1 AND session_id=$2`, [tenant, o.id]);
+        // The claim query defers the row until the per-attempt backoff elapses
+        // (and parks it for RETRY_WINDOW once attempt_count reaches MAX).
         await c.query(
           `INSERT INTO summary_errors (tenant,session_id,error,attempt_count,first_failed_at,last_failed_at)
                 VALUES ($1,$2,$3,1,$4,$4)
@@ -422,11 +435,30 @@ export async function generateMissingSummaries(
       log.warn({ tenant, sessionId: o.id, err: String(o.err).slice(0, 300) }, 'summary generation failed');
       failed++;
     }
+    // After the commit, so another worker never claims the row before its result
+    // is there. A lease that stays because Redis gave no answer expires.
+    await leases.release(tenant, [o.id]).catch((err) => {
+      log.warn({ tenant, sessionId: o.id, err: err instanceof Error ? err.message : String(err) }, 'summary lease not released, it expires');
+    });
   };
 
+  // The sessions that another replica holds, found in this sweep. The next claim
+  // leaves them out, so it reads the sessions behind them.
+  const elsewhere = new Set<string>();
   while (totalSeen < TICK_CAP && !budgetExhausted && !stopped && !opts.signal?.aborted) {
     // (1) CLAIM (short tx) — resolve trivial inline, lease the real ones.
     let claim: { real: string[]; seen: number };
+    // With no answer from the leases, another replica can hold a session, so this
+    // sweep claims nothing and the next one tries again.
+    let held: string[];
+    try {
+      held = await leases.held(tenant);
+    } catch (err) {
+      log.warn({ tenant, err: err instanceof Error ? err.message : String(err) }, 'summary worker: no answer from the leases, stopping pass');
+      stopped = true;
+      break;
+    }
+    let taken: string[] = [];
     try {
       claim = await tenantTx(pool, tenant, async (client: any) => {
         // Claim (a) unsummarized sessions, and (b) sessions a PREVIOUS triage
@@ -442,14 +474,12 @@ export async function generateMissingSummaries(
              LEFT JOIN memory_metadata mm
                ON mm.tenant = sm.tenant AND mm.id = sm.session_id
                   AND mm.source_type = 'session' AND mm.extra_json LIKE '{%'
-             LEFT JOIN summary_leases sl
-               ON sl.tenant = sm.tenant AND sl.session_id = sm.session_id
             WHERE sm.tenant = $1
               AND (sm.summary = ''
                 OR (sm.summary_source = 'too_short'
                     AND (COALESCE(NULLIF(mm.extra_json::jsonb ->> 'messageCount', '')::int, 999) > $7
                       OR COALESCE(NULLIF(mm.extra_json::jsonb ->> 'outputTokens', '')::bigint, 0) >= $8)))
-              AND (sl.claimed_at IS NULL OR sl.claimed_at < $5)
+              AND sm.session_id <> ALL($5::text[])
               AND NOT EXISTS (
                 SELECT 1 FROM summary_errors e
                  WHERE e.tenant = sm.tenant AND e.session_id = sm.session_id
@@ -458,7 +488,7 @@ export async function generateMissingSummaries(
             ORDER BY sm.mtime DESC
             LIMIT $2
             FOR UPDATE OF sm SKIP LOCKED`,
-          [tenant, CLAIM_BATCH, MAX_SUMMARY_ATTEMPTS, retryFloor, leaseFloor, backoffFloor, SHORT_TURN_MAX, TRIVIAL_MAX_OUT])).rows;
+          [tenant, CLAIM_BATCH, MAX_SUMMARY_ATTEMPTS, retryFloor, [...held, ...elsewhere], backoffFloor, SHORT_TURN_MAX, TRIVIAL_MAX_OUT])).rows;
         if (rows.length === 0) return { real: [] as string[], seen: 0 };
 
         let budget = maxReal - realGenerated;
@@ -486,18 +516,19 @@ export async function generateMissingSummaries(
             [tenant, trivialIds, Date.now()]);
           generated += trivialIds.length;
         }
-        // Real → write the LEASE rows (separate table, no hot-table lock); the LLM
-        // runs OUTSIDE this tx (step 3). ON CONFLICT refreshes an expired lease.
-        if (realIds.length) {
-          await client.query(
-            `INSERT INTO summary_leases (tenant, session_id, claimed_at)
-             SELECT $1, unnest($2::text[]), $3
-             ON CONFLICT (tenant, session_id) DO UPDATE SET claimed_at = excluded.claimed_at`,
-            [tenant, realIds, Date.now()]);
-        }
-        return { real: realIds, seen: rows.length };
+        // Real → take the leases while this tx holds the row locks; the LLM runs
+        // OUTSIDE this tx (step 2). A session that another worker took since
+        // `held` was read is not in `taken`, and stays with that worker.
+        taken = await leases.claim(tenant, realIds, LEASE_MS);
+        const mine = new Set(taken);
+        for (const id of realIds) if (!mine.has(id)) elsewhere.add(id);
+        return { real: taken, seen: rows.length };
       });
     } catch (err) {
+      // The transaction rolled back, so nobody works on the sessions it took.
+      await leases.release(tenant, taken).catch((e: unknown) => {
+        log.warn({ tenant, err: e instanceof Error ? e.message : String(e) }, 'summary worker: the leases of a failed claim stay until they expire');
+      });
       if (isPoolEndedError(err)) {
         stopForPoolEnd('claim');
         break;

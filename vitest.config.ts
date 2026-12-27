@@ -29,7 +29,7 @@ export default defineConfig({
     // The e2e suites against the twins of @munhq/twins run in their own check, `e2e` (vitest.e2e.config.ts).
     exclude: [...configDefaults.exclude, '**/*.e2e.test.ts'],
     // Postgres runs connect as a role that RLS applies to; see the file.
-    globalSetup: ['./vitest.global-setup.ts'],
+    globalSetup: ['./test/pg-global-setup.ts'],
     setupFiles: ['./vitest.setup.ts'],
     environment: 'node',
     isolate: true,

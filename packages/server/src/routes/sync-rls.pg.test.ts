@@ -8,7 +8,7 @@
  *
  * The route writes one batch in one transaction, as the device's named author.
  * The store tests could not see the fault, because they connected as the
- * bootstrap superuser and PostgreSQL skips RLS for it. vitest.global-setup.ts
+ * bootstrap superuser and PostgreSQL skips RLS for it. test/pg-global-setup.ts
  * now points DATABASE_URL at a role without SUPERUSER or BYPASSRLS that owns
  * the tables, which is the production shape.
  *

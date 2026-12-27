@@ -68,6 +68,9 @@ Set on the **server** container, not the CLI. See the quick-start header of
 |---|---|
 | `CHAT_RECALL_STORAGE` | `postgres` (product) — required; the server fails closed rather than guessing a backend. (`sqlite` exists for unit tests only, not a user-facing mode.) |
 | `CHAT_RECALL_DATABASE_URL` / `..._URL_RO` | Postgres connection string(s) for bring-your-own-Postgres. |
+| `CHAT_RECALL_DDL_DATABASE_URL` | The address that reaches Postgres directly, with no transaction pooler. The index builds use it, and so do the locks of the summary workers when `REDIS_URL` is not set. Unset means the normal address. |
+| `REDIS_URL` | A Redis or a Dragonfly that all replicas share. It holds the rate limits, the limits of the sign-in routes, the summary leases and the vectors of recent searches. Unset is correct for one replica: the process holds the limits and the vectors, and the summary leases are locks of Postgres. With two or more replicas and no `REDIS_URL`, each replica permits the full limit. |
+| `RATE_LIMIT_STORE` | `shared` (default) uses `REDIS_URL`, or the process when it is unset. `memory` always uses the process. `off` stops the limits. |
 | `OIDC_ISSUER` | The server's OIDC issuer — advertised to CLIs via `/api/capabilities` for SSO login. |
 | `ADMIN_KEY`, `AUTH_PROVIDER` | Admin key and auth mode (`none` for a single-tenant local box). The key also opens `GET /health` `build` (the revision stamp of the running image) and the operator account route below. |
 | `DEMO_EMAIL` | The address of the read-only demo account. Unset means the demo is off: `GET /demo` answers `404`, and the write guard does nothing. When it is set, `GET /demo` starts a 2-hour session for that account and answers `302` to `/?view=home`. That session may read, may search and may sign out. Every other write answers `403` with `{"demo":true}`. |
@@ -108,6 +111,7 @@ behavior; consult the server source before setting them.
 | Variable | Default | What it does |
 |---|---|---|
 | `METRICS_TOKEN` | unset | Bearer token for `GET /metrics` (and `/metrics/rl-cost`). Unset exposes the endpoint to anyone who can reach the port; set it in any deployment a stranger can reach. |
+| `REQUEST_COST_SAMPLE_RATE` | `1` | The part of the requests, from 0 to 1, that `GET /metrics/rl-cost` and the `chatrecall_request_cost_*` histograms count. `/metrics/rl-cost` reads the newest 20,000 samples of the replica that answers, and `since` is the time of the oldest one. Prometheus holds the history of all replicas. |
 | `DASHBOARD_REFRESH_MS` | `60000` | How often the background refresher recomputes the per-tenant capacity counts (sessions, chunks, raw sessions, secret findings) and fleet health. A scrape serves the last snapshot and runs no COUNT, so this is the ONLY place those counts run — lower it and every API pod runs one count pass per tenant at that rate, over the read pool. Minimum 5000. |
 | `BACKLOG_REFRESH_MS` | `120000` | How often the pending-vector and pending-summary backlog counts are recomputed for the scraper. A scrape serves the last value. Minimum 5000. |
 | `PENDING_VECTORS_CAP` | `20000` | Per-tenant ceiling on the pending-vector count. The count stops at this many index entries, so the backlog check stays timed and bounded however large the queue grows; the gauge is exact below the ceiling and the `chatrecall_pending_vectors_capped` gauge reads 1 when it hit it. Minimum 100. |

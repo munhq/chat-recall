@@ -11,14 +11,14 @@
  *  - `MemoryStore`  — per-process Map. Exact at one replica; at N replicas the
  *    effective limit is N× (each replica has its own buckets). Fine for the
  *    coarse caps and single-replica deploys.
- *  - `PgStore`      — shared via a `rl_buckets` table + atomic `rl_consume`
- *    SQL function (row-locked refill+decrement). Correct across replicas, so
- *    per-tenant fairness holds when the server scales out. This is the one to
- *    use the moment replicaCount > 1.
+ *  - `RedisStore`   — shared in Redis (Dragonfly) through one Lua script for
+ *    each request. Correct across replicas, so per-tenant fairness holds when
+ *    the server scales out. This is the one to use the moment replicaCount > 1.
  *
- * Both fail OPEN: any backend error resolves to "allowed" — a rate limiter
- * must never be the thing that takes the API down.
+ * A limiter must never stop the API. When Redis gives no answer, RedisStore
+ * uses the buckets of the process for 5 seconds before it asks Redis again.
  */
+import { takeTokens, type ScriptRunner } from '../data/shared-counters.js';
 
 export interface ConsumeResult {
   allowed: boolean;
@@ -32,7 +32,7 @@ export interface RateLimitStore {
   consume(key: string, cost: number, capacity: number, refillPerSec: number): Promise<ConsumeResult>;
 }
 
-/** Pure token-bucket math, shared by both backends. */
+/** Pure token-bucket math of the in-memory backend. */
 function refill(tokens: number, lastMs: number, nowMs: number, capacity: number, refillPerSec: number): number {
   const elapsedSec = Math.max(0, (nowMs - lastMs) / 1000);
   return Math.min(capacity, tokens + elapsedSec * refillPerSec);
@@ -72,65 +72,31 @@ export class MemoryStore implements RateLimitStore {
 }
 
 // ─────────────────────────────────────────────────────────────────────────
-// Postgres backend (shared across replicas)
+// Redis backend (shared across replicas)
 // ─────────────────────────────────────────────────────────────────────────
 
-const RL_SCHEMA = `
-CREATE TABLE IF NOT EXISTS rl_buckets (
-  k       text PRIMARY KEY,
-  tokens  double precision NOT NULL,
-  ts      timestamptz NOT NULL DEFAULT now()
-);
-CREATE OR REPLACE FUNCTION rl_consume(p_key text, p_cap double precision, p_refill double precision, p_cost double precision)
-RETURNS TABLE(allowed boolean, remaining double precision) AS $$
-DECLARE
-  cur_tokens double precision;
-  cur_ts     timestamptz;
-  refilled   double precision;
-BEGIN
-  SELECT tokens, ts INTO cur_tokens, cur_ts FROM rl_buckets WHERE k = p_key FOR UPDATE;
-  IF NOT FOUND THEN
-    refilled := p_cap;                                   -- new key starts full
-  ELSE
-    refilled := LEAST(p_cap, cur_tokens + EXTRACT(EPOCH FROM (now() - cur_ts)) * p_refill);
-  END IF;
-  IF refilled >= p_cost THEN
-    refilled := refilled - p_cost;
-    allowed  := true;
-  ELSE
-    allowed  := false;                                   -- denied: do NOT consume
-  END IF;
-  INSERT INTO rl_buckets(k, tokens, ts) VALUES (p_key, refilled, now())
-    ON CONFLICT (k) DO UPDATE SET tokens = EXCLUDED.tokens, ts = EXCLUDED.ts;
-  remaining := refilled;
-  RETURN NEXT;
-END;
-$$ LANGUAGE plpgsql;
-`;
+/** How long the process counts alone after Redis gave no answer. */
+export const REDIS_PAUSE_MS = 5000;
 
-export class PgStore implements RateLimitStore {
-  private ready: Promise<void> | null = null;
-  constructor(private getPool: () => Promise<any>) {}
-
-  private ensure(): Promise<void> {
-    if (!this.ready) {
-      this.ready = (async () => {
-        const pool = await this.getPool();
-        await pool.query(RL_SCHEMA);
-      })();
-      // A failed bootstrap must not poison forever — retry next call.
-      this.ready.catch(() => { this.ready = null; });
-    }
-    return this.ready;
-  }
+export class RedisStore implements RateLimitStore {
+  private readonly local = new MemoryStore();
+  private pausedUntil = 0;
+  constructor(private readonly redis: ScriptRunner) {}
 
   async consume(key: string, cost: number, capacity: number, refillPerSec: number): Promise<ConsumeResult> {
-    await this.ensure();
-    const pool = await this.getPool();
-    const r = await pool.query('SELECT allowed, remaining FROM rl_consume($1,$2,$3,$4)', [key, capacity, refillPerSec, cost]);
-    const row = r.rows[0] as { allowed: boolean; remaining: number };
-    if (row.allowed) return { allowed: true, remaining: row.remaining, retryAfterMs: 0 };
-    return { allowed: false, remaining: row.remaining, retryAfterMs: Math.ceil(((cost - row.remaining) / refillPerSec) * 1000) };
+    if (Date.now() >= this.pausedUntil) {
+      try {
+        const r = await takeTokens(this.redis, key, capacity, refillPerSec, cost);
+        return {
+          allowed: r.allowed,
+          remaining: r.tokens,
+          retryAfterMs: r.allowed ? 0 : Math.ceil(((cost - r.tokens) / refillPerSec) * 1000),
+        };
+      } catch {
+        this.pausedUntil = Date.now() + REDIS_PAUSE_MS;
+      }
+    }
+    return this.local.consume(key, cost, capacity, refillPerSec);
   }
 }
 

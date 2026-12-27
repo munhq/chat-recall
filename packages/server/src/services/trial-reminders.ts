@@ -71,6 +71,8 @@
 import type { Lifecycle, LifecyclePool, LifecycleStep } from '@munhq/product-kit/lifecycle';
 import { createControlPlane } from '../imports.js';
 import { createLogger } from '@chat-recall/engine/core/logger.js';
+import { applyTableClasses } from '@chat-recall/engine/core/store/table-classes.js';
+import { MAIL_TABLE_CLASSES } from '../data/table-classes.js';
 import { renderMail, mailFrom, type Mail } from '../auth/mailer.js';
 import { mailkit } from '../auth/mail-kit.js';
 import { loadProductKit, lifecycleKit } from '../util/product-kit.js';
@@ -464,6 +466,13 @@ export async function trialReminders(opts: TrialReminderOptions = {}): Promise<L
     }
     const { openPgPool } = await import('@chat-recall/engine/core/store/pg-pool.js');
     pool = (await openPgPool()) as LifecyclePool;
+  }
+  // The scheduler makes the table again at its first sweep if this fails.
+  try {
+    await kit.ensureLifecycleTable(pool);
+    await applyTableClasses(pool, MAIL_TABLE_CLASSES);
+  } catch (err) {
+    log.warn({ err: err instanceof Error ? err.message : String(err) }, 'trial reminders: the class of lifecycle_mail is not written');
   }
   const loadUsage = opts.loadUsage ?? loadTrialUsage;
   return kit.lifecycle<TrialSubject>({

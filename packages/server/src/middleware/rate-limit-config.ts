@@ -107,5 +107,6 @@ export function advertisedLimits(): {
 /** Enforce (return 429) vs report-only (log + allow). Default: report-only. */
 export const ENFORCE = process.env.RATE_LIMIT_ENFORCE === '1' || process.env.RATE_LIMIT_ENFORCE === 'true';
 
-/** Store backend: 'pg' (shared, scale-safe) | 'memory' | 'off'. Default pg. */
-export const STORE_KIND = (process.env.RATE_LIMIT_STORE || 'pg').toLowerCase();
+/** Where the buckets are: 'shared' (Redis, or the process when REDIS_URL is not
+ *  set) | 'memory' | 'off'. Any other value, such as the old 'pg', is 'shared'. */
+export const STORE_KIND = (process.env.RATE_LIMIT_STORE || 'shared').toLowerCase();

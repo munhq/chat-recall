@@ -5,6 +5,8 @@
 // MUST be first. An instrumentation only patches a module that is required AFTER
 // it registers, so tracing comes before express, pg and everything they reach.
 import './otel-start.js';
+// Second: it registers the clients of Postgres and Redis, before a file below can open a store.
+import './data/clients.js';
 import { captureError } from '@munhq/otel-kit/errors';
 import express from 'express';
 import cors from 'cors';
@@ -336,7 +338,7 @@ app.use(httpObservability);
 // for every /api request and record a sample on finish. This is the DATA the
 // rate-limit policy is derived from (see middleware/request-cost.ts). Mounted
 // before the limiters so it measures the true cost of served requests; the
-// background flush/pool-sampler is started once here.
+// pool sampler is started once here.
 app.use('/api', costMiddleware);
 startCostTelemetry();
 

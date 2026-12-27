@@ -1,5 +1,5 @@
 /**
- * The two Postgres URLs a test can use. vitest.global-setup.ts explains why
+ * The two Postgres URLs a test can use. test/pg-global-setup.ts explains why
  * there are two.
  *
  * pgTestUrl() connects as the role row-level security applies to. Run the code

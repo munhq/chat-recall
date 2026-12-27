@@ -124,4 +124,32 @@ const FIRST_PROMPT = 'I dont fully understand - so what is sound?';
     expect(llmCalls).toBe(0);
     expect((await summaryRow(id)).summary).toBe(FIRST_PROMPT);
   });
+
+  test('two workers at the same time summarize each session one time', async () => {
+    const { generateMissingSummaries } = await import('./summary-worker.js');
+    const { PgLockLeases } = await import('../data/pg-lock-leases.js');
+    const ids = ['twice-1', 'twice-2', 'twice-3', 'twice-4'];
+    for (const id of ids) await seed(id, { msgs: 20, outTokens: 9000 });
+
+    let llmCalls = 0;
+    const summarize = async () => { llmCalls++; await new Promise((r) => setTimeout(r, 150)); return 'LLM SUMMARY'; };
+    const workers = [new PgLockLeases(PG_URL!, tenant), new PgLockLeases(PG_URL!, tenant)];
+    try {
+      const done = await Promise.all(workers.map((leases) => generateMissingSummaries({ tenant, summarize, leases, concurrency: 4 })));
+      expect(done.reduce((n, r) => n + r.generated, 0)).toBe(ids.length);
+      expect(llmCalls).toBe(ids.length);
+    } finally { await Promise.all(workers.map((w) => w.close())); }
+  });
+
+  test('with no answer from the leases a worker claims nothing', async () => {
+    const { generateMissingSummaries } = await import('./summary-worker.js');
+    await seed('no-lease-1', { msgs: 20, outTokens: 9000 });
+    let llmCalls = 0;
+    const down = async () => { throw new Error('down'); };
+    const r = await generateMissingSummaries({
+      tenant, summarize: async () => { llmCalls++; return 'x'; }, leases: { held: down, claim: down, release: down },
+    });
+    expect(r).toMatchObject({ generated: 0, stopped: true });
+    expect(llmCalls).toBe(0);
+  });
 });

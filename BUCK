@@ -51,7 +51,7 @@ SOURCES = glob(["**", "**/.*", "**/.*/**"], exclude = ["**/.git/**", "**/.desk-w
 # so the cache serves the shard (AGENTS.md, "Keep a check under 60 s", rule 3).
 # The tsconfig and the package.json of every package: the root tsconfig references them all, and vitest reads them.
 ROOT_FILES = glob(["*.json", "*.ts", "*.md", ".npmrc", "packages/*/tsconfig*.json", "packages/*/package.json", "packages/server/client/tsconfig*.json"], exclude = ["package-lock.json"]) + ["package-lock.json"]
-SHARED_DIR_NAMES = ["plugin", "skills", "hooks", "scripts", ".claude-plugin", ".cursor-plugin", "chatgpt-plugin", "docs", "docker"]
+SHARED_DIR_NAMES = ["test", "plugin", "skills", "hooks", "scripts", ".claude-plugin", ".cursor-plugin", "chatgpt-plugin", "docs", "docker"]
 SHARED_DIRS = glob([d + "/**" for d in SHARED_DIR_NAMES] + [d + "/**/.*" for d in SHARED_DIR_NAMES] + [d + "/.*/**" for d in SHARED_DIR_NAMES] + [d + "/.*" for d in SHARED_DIR_NAMES])
 PACKAGE_EXCLUDE = ["**/node_modules/**", "**/dist/**", "**/*.tsbuildinfo"]
 

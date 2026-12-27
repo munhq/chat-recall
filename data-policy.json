@@ -1,0 +1,18 @@
+{
+  "schema": [
+    {
+      "sql": "scripts/data-policy-extensions.sql"
+    },
+    {
+      "command": "npx tsx --tsconfig scripts/data-policy.tsconfig.json scripts/data-policy-schema.ts"
+    }
+  ],
+  "exceptions": [
+    {
+      "rule": "table-store",
+      "table": "client_events",
+      "reason": "The pods have no address of NATS and ClickHouse yet, and the device page and the cockpit read the table",
+      "issue": "munhq/chat-recall#77"
+    }
+  ]
+}

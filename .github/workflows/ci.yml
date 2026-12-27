@@ -102,7 +102,7 @@ jobs:
   #
   # which no test in the repository was capable of reproducing.
   #
-  # vitest.global-setup.ts sees that DATABASE_URL names a superuser, creates a
+  # test/pg-global-setup.ts sees that DATABASE_URL names a superuser, creates a
   # role with neither SUPERUSER nor BYPASSRLS, and points every Postgres test at
   # it. The superuser URL reaches the tests only for privileged setup. So RLS
   # applies to every test in this job, as it does in production.
@@ -149,7 +149,15 @@ jobs:
       HAS_PACKAGES_TOKEN: ${{ secrets.PACKAGES_READ_TOKEN != '' }}
       NODE_AUTH_TOKEN: ${{ secrets.PACKAGES_READ_TOKEN }}
       DATABASE_URL: postgres://chat_recall:ci_only_password@127.0.0.1:5432/chat_recall
+      # The scripts of packages/server/src/data/shared-counters.ts run in a real Redis.
+      TEST_REDIS_URL: redis://127.0.0.1:6379
     services:
+      redis:
+        image: redis:7-alpine
+        ports: ['6379:6379']
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s --health-timeout 5s --health-retries 20
       postgres:
         image: pgvector/pgvector:pg18
         env:

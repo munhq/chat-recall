@@ -41,7 +41,7 @@ const PROJ = 'git:h/o/shared-repo';
     // Member of the owner role so the store's idempotent ensurePgSchema (ALTER
     // TABLE ...) is permitted; membership does NOT transfer the owner's BYPASSRLS
     // attribute, so RLS still applies (the gated-read test below is the guard).
-    // The role in DATABASE_URL owns the schema; vitest.global-setup.ts made it so.
+    // The role in DATABASE_URL owns the schema; test/pg-global-setup.ts made it so.
     const owner = decodeURIComponent(new URL(PG_URL!).username);
     await sudo.query(`GRANT "${owner}" TO ${RLS_ROLE}`);
     await sudo.query(`GRANT USAGE ON SCHEMA public TO ${RLS_ROLE}`);

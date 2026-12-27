@@ -153,7 +153,7 @@
         "tsconfig.json",
         "vitest.config.ts",
         "vitest.setup.ts",
-        "vitest.global-setup.ts",
+        "test/**",
         "scripts/**",
         "BUCK",
         ".buckconfig",
@@ -171,7 +171,7 @@
         "tsconfig.json",
         "vitest.config.ts",
         "vitest.setup.ts",
-        "vitest.global-setup.ts",
+        "test/**",
         "scripts/**",
         "BUCK",
         ".buckconfig",
@@ -196,10 +196,30 @@
         "tsconfig.json",
         "vitest.config.ts",
         "vitest.setup.ts",
-        "vitest.global-setup.ts",
+        "test/**",
         "scripts/**",
         "BUCK",
         ".buckconfig",
+        ".desk/config.json"
+      ]
+    },
+    {
+      "name": "data-policy",
+      "command": "sh scripts/ci-install.sh --ignore-scripts --include-workspace-root -w packages/engine -w packages/server && DESK_TRY=1 sh scripts/data-policy.sh",
+      "secrets": {
+        "NODE_AUTH_TOKEN": "npmtoken"
+      },
+      "timeoutMinutes": 10,
+      "paths": [
+        "data-policy.json",
+        "package.json",
+        "package-lock.json",
+        "packages/*/package.json",
+        "packages/engine/src/**",
+        "packages/server/src/**",
+        "packages/server/cloud/**",
+        "packages/server/scripts/**",
+        "scripts/**",
         ".desk/config.json"
       ]
     },

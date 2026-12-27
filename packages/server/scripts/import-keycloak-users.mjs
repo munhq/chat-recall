@@ -20,7 +20,7 @@
  * boot the server once with AUTH_PROVIDER=better-auth first (its migrator
  * creates them).
  */
-import pg from 'pg';
+import { connectPool } from '@munhq/data-kit/pg';
 import { randomUUID } from 'node:crypto';
 import { hashPassword } from 'better-auth/crypto';
 
@@ -44,7 +44,7 @@ if (password.length < 8) {
   process.exit(1);
 }
 
-const pool = new pg.Pool({ connectionString: dbUrl, max: 1 });
+const pool = connectPool(dbUrl, 1, 0, {}, 'chat-recall-import', { migration: true });
 try {
   const existing = await pool.query('SELECT id, email FROM "user" WHERE id = $1 OR email = $2', [id, email]);
   if (existing.rowCount > 0) {

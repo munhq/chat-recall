@@ -22,6 +22,8 @@ import { resolveBackend, type CreateStoreOptions } from './index.js';
 import { resolveProjectId } from '../project-resolver.js';
 import type { MemorySearchResult } from '../../types/memory.js';
 import { createLogger } from '../logger.js';
+import { sharedRedis } from './clients.js';
+import { tableCommentsSql, VECTOR_TABLE_CLASSES } from './table-classes.js';
 
 const log = createLogger('vector');
 
@@ -51,35 +53,11 @@ function queryEmbedCachePut(key: string, v: number[]): void {
 
 // Optional SHARED L2 (Redis/Dragonfly). The Map above is L1 — per-pod, so with N
 // replicas a query embedded on one pod is still a miss on the other N-1. When
-// REDIS_URL is set we add a shared L2 so an embed by ANY pod is free for ALL of
-// them (the self-host/CLI path leaves REDIS_URL unset → L1-only, no dependency
-// loaded). Lazy + fail-safe: any Redis error degrades to L1, never breaks search.
-let redisClient: any = null;
-let redisInit = false;
-async function getRedis(): Promise<any | null> {
-  if (redisInit) return redisClient;
-  redisInit = true;
-  const url = process.env.REDIS_URL;
-  if (!url || QUERY_EMBED_CACHE_MAX === 0) return null;
-  let client: any = null;
-  try {
-    // ioredis ships CJS (`export =`); the constructable class lands on .default
-    // under NodeNext but can vary by interop — resolve defensively.
-    const mod: any = await import('ioredis');
-    const Redis = mod.default ?? mod.Redis ?? mod;
-    // lazyConnect + an explicit awaited connect(): establish the socket ONCE
-    // here so the first get/set runs on a ready client (the earlier
-    // enableOfflineQueue:false raced the connection — "Stream isn't writeable").
-    // commandTimeout bounds every op so a later Redis hiccup degrades to a fresh
-    // embed instead of hanging the search; a failed initial connect → disconnect
-    // the client (so it stops reconnecting) and fall back to L1. Background
-    // 'error' events are swallowed; the get/put try/catch + commandTimeout guard.
-    client = new Redis(url, { lazyConnect: true, maxRetriesPerRequest: 1, commandTimeout: 1000, connectTimeout: 1500 });
-    client.on('error', () => {});
-    await client.connect();
-    redisClient = client;
-  } catch { try { client?.disconnect(); } catch { /* ignore */ } redisClient = null; }
-  return redisClient;
+// the process has a shared Redis client (clients.ts) we add a shared L2 so an
+// embed by ANY pod is free for ALL of them (self-host without Redis and the CLI
+// have L1 only). Fail-safe: any Redis error degrades to L1, never breaks search.
+function getRedis(): any | null {
+  return QUERY_EMBED_CACHE_MAX === 0 ? null : sharedRedis();
 }
 const REDIS_EMBED_TTL = Math.max(60, Number(process.env.QUERY_EMBED_TTL) || 86400);
 // L1 → L2 read-through. Populates L1 on an L2 hit so the next same-pod repeat is
@@ -87,7 +65,7 @@ const REDIS_EMBED_TTL = Math.max(60, Number(process.env.QUERY_EMBED_TTL) || 8640
 async function queryEmbedGet(key: string): Promise<number[] | undefined> {
   const l1 = queryEmbedCacheGet(key);
   if (l1) return l1;
-  const r = await getRedis();
+  const r = getRedis();
   if (!r) return undefined;
   try {
     const s = await r.get(`cr:qembed:${key}`);
@@ -101,7 +79,7 @@ async function queryEmbedGet(key: string): Promise<number[] | undefined> {
 function queryEmbedPut(key: string, v: number[]): void {
   queryEmbedCachePut(key, v);
   void (async () => {
-    const r = await getRedis();
+    const r = getRedis();
     if (!r) return;
     try { await r.set(`cr:qembed:${key}`, JSON.stringify(v), 'EX', REDIS_EMBED_TTL); } catch { /* ignore */ }
   })();
@@ -266,6 +244,7 @@ export class PgVectorStore implements VectorStore {
           await client.query(`ROLLBACK TO SAVEPOINT bin_idx`).catch(() => {});
           console.warn(`[vector] could not create binary HNSW index (semantic search will sequential-scan): ${e instanceof Error ? e.message : String(e)}`);
         }
+        await client.query(tableCommentsSql(VECTOR_TABLE_CLASSES));
         // RLS: memory_vectors lives outside pg-schema.ts, so wall it here too.
         await client.query(`ALTER TABLE memory_vectors ENABLE ROW LEVEL SECURITY`);
         await client.query(`ALTER TABLE memory_vectors FORCE ROW LEVEL SECURITY`);

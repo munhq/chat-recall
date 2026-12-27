@@ -48,7 +48,7 @@
  * truncates the trailing dead TOAST pages of this table once every row has been
  * rewritten (the production table went from 1,015 MB to 32 MB on its own).
  */
-import pg from 'pg';
+import { connectPool } from '@munhq/data-kit/pg';
 import { getObjectStore, contentObjectKey, contentDigest, gzipText, gunzipText } from '../packages/engine/src/core/store/object-store.js';
 
 const DRY = process.argv.includes('--dry-run');
@@ -66,7 +66,7 @@ if (!objects) {
   process.exit(1);
 }
 
-const pool = new pg.Pool({ connectionString: url });
+const pool = connectPool(url, 10, 0, {}, 'chat-recall-backfill', { migration: true });
 
 // The control plane knows every tenant; content_cache cannot list them itself
 // because RLS hides every row until app.tenant is set.
@@ -109,11 +109,12 @@ for (const tenant of tenants) {
       // time cost 12,327 index scans that each walked past every moved row.
       // (`object_key = ''` alone is the set that has not moved; a row in the
       // column always carries the body, and the column default is ''.)
-      const { rows } = await client.query(
+      const page: { rows: Array<{ id: string; source_type: string; content_json: string }> } = await client.query( // desk: allow Q-PERF-5 one query reads one page of rows
         `SELECT id, source_type, content_json FROM content_cache
           WHERE tenant=$1 AND object_key = ''
             AND ($2::text IS NULL OR (id, source_type) > ($2, $3))
           ORDER BY id, source_type LIMIT $4`, [tenant, lastId, lastType, BATCH]);
+      const rows = page.rows;
       if (!rows.length) break;
       for (const { id, source_type: sourceType, content_json: body } of rows) {
         lastId = id; lastType = sourceType;

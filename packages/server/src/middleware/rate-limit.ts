@@ -69,8 +69,8 @@ export const syncLimiter = rateLimit({
 // ─────────────────────────────────────────────────────────────────────────
 import type { Request, Response, NextFunction } from 'express';
 import { CLASSES, ENFORCE, STORE_KIND, type RlClass, type ClassConfig } from './rate-limit-config.js';
-import { MemoryStore, PgStore, NoopStore, type RateLimitStore } from './rate-limit-store.js';
-import { openPgPool } from '@chat-recall/engine/core/store/pg-pool.js';
+import { MemoryStore, RedisStore, NoopStore, type RateLimitStore } from './rate-limit-store.js';
+import { redis } from '../data/clients.js';
 import { createLogger } from '@chat-recall/engine/core/logger.js';
 import { tenantLimits } from '../util/billing.js';
 import { TenantTtlCache } from '../util/tenant-cache.js';
@@ -137,9 +137,10 @@ const scaleConcurrency = (cap: number, mult: number): number => Math.max(1, Math
 let _store: RateLimitStore | null = null;
 function store(): RateLimitStore {
   if (_store) return _store;
+  const shared = STORE_KIND === 'off' || STORE_KIND === 'memory' ? null : redis();
   _store = STORE_KIND === 'off' ? new NoopStore()
-    : STORE_KIND === 'memory' ? new MemoryStore()
-    : new PgStore(() => openPgPool());
+    : shared ? new RedisStore(shared)
+    : new MemoryStore();
   return _store;
 }
 

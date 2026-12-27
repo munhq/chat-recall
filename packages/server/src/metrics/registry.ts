@@ -47,6 +47,31 @@ export const httpRequestsInFlight = new Gauge({
   registers: [registry],
 });
 
+/* The cost of a request by rate-limit class, from middleware/request-cost.ts.
+ * The limits of a class are set from these. A tenant is no label, because the
+ * number of tenants has no bound. */
+export const requestCostSeconds = new Histogram({
+  name: 'chatrecall_request_cost_seconds',
+  help: 'Wall time of an API request, by rate-limit class',
+  labelNames: ['rl_class'] as const,
+  buckets: [0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10],
+  registers: [registry],
+});
+export const requestCostDbSeconds = new Histogram({
+  name: 'chatrecall_request_cost_db_seconds',
+  help: 'Postgres time of an API request, by rate-limit class',
+  labelNames: ['rl_class'] as const,
+  buckets: [0.001, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5],
+  registers: [registry],
+});
+export const requestCostQueries = new Histogram({
+  name: 'chatrecall_request_cost_db_queries',
+  help: 'Postgres queries of an API request, by rate-limit class',
+  labelNames: ['rl_class'] as const,
+  buckets: [0, 1, 2, 5, 10, 20, 50, 100, 200],
+  registers: [registry],
+});
+
 // ── 2. Workers ───────────────────────────────────────────────────────────────
 export const summarySweepsTotal = new Counter({
   name: 'chatrecall_summary_sweeps_total',

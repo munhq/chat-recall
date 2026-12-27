@@ -33,7 +33,7 @@
  * `super=false bypassrls=false`, which is where every one of these surfaced.
  *
  * So this file creates its own NON-SUPERUSER role and connects as that.
- * vitest.global-setup.ts now does the same for every Postgres test.
+ * test/pg-global-setup.ts now does the same for every Postgres test.
  */
 import { describe, test, expect, beforeAll, afterAll } from 'vitest';
 
@@ -87,7 +87,7 @@ beforeAll(async () => {
   // in the owner role confers ownership privileges WITHOUT conferring SUPERUSER
   // or BYPASSRLS — those are role ATTRIBUTES and are never inherited through
   // membership, which is the property that keeps this probe honest. The role
-  // in DATABASE_URL is that owner: vitest.global-setup.ts made it so.
+  // in DATABASE_URL is that owner: test/pg-global-setup.ts made it so.
   const owner = decodeURIComponent(new URL(PG_URL).username);
   await admin.query(`GRANT "${owner}" TO ${PROBE_ROLE}`);
   probeUrl = withRole(PG_URL, PROBE_ROLE, PROBE_PASSWORD);

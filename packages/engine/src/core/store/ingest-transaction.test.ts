@@ -8,7 +8,7 @@
  *
  * The object store is an in-memory double: these cases are about the order of
  * the object operations against COMMIT, which the double records exactly.
- * The store connects as the role in DATABASE_URL, which vitest.global-setup.ts
+ * The store connects as the role in DATABASE_URL, which test/pg-global-setup.ts
  * makes a role that RLS applies to: the archive writes are elevated past a
  * RESTRICTIVE policy, and a superuser skips RLS. Writes and purges run
  * as a named author, as a device-token sync does, on sessions whose metadata

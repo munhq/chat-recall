@@ -36,8 +36,11 @@ import { cimd, type CimdOptions } from '@better-auth/cimd';
 import { fetchClientMetadataResource } from '@better-auth/cimd/node';
 import type { IncomingHttpHeaders, IncomingMessage, ServerResponse } from 'node:http';
 import { createHash, randomUUID } from 'node:crypto';
-import pg from 'pg';
-import { connectPool } from '@munhq/data-kit/pg';
+import type pg from 'pg';
+import { applyTableClasses } from '@chat-recall/engine/core/store/table-classes.js';
+import { pgPool, redis } from '../data/clients.js';
+import { authRateLimitStorage } from '../data/auth-rate-limit.js';
+import { AUTH_TABLE_CLASSES } from '../data/table-classes.js';
 import { mailerConfigured, sendMail, resetPasswordMail, verifyOtpMail } from './mailer.js';
 import { funnelKit } from '../util/product-kit.js';
 import { authKit, mcpKit } from '../util/auth-kit.js';
@@ -139,6 +142,7 @@ function trustedOrigins(): string[] {
 export function authOptions(database: pg.Pool) {
   const a = authKit();
   const m = mcpKit();
+  const shared = redis();
   const core: BetterAuthOptions = a.fleetAuth({
       appName: 'chat-recall',
       database,
@@ -154,8 +158,8 @@ export function authOptions(database: pg.Pool) {
     // A server that sends mail gives no session before the address is confirmed: the sign-up and the sign-in send a
     // 6-digit code, and the code signs the person in. A self-host server with no SMTP sends no code, so it asks for none.
     emailAndPassword: { ...core.emailAndPassword, enabled: true, requireEmailVerification: mailerConfigured() },
-    // Counted in the database, so the replicas share one limit.
-    rateLimit: a.fleetRateLimit('database'),
+    // Counted in Redis, so the replicas share one limit. A server with no Redis is one process and counts in it.
+    rateLimit: { ...a.fleetRateLimit('memory'), ...(shared ? { customStorage: authRateLimitStorage(shared) } : {}) },
     plugins: [
       bearer(),
       // Every auth step as a funnel event (@munhq/product-kit). Absent on a build without the kit.
@@ -190,12 +194,10 @@ function createAuth() {
   }
   // Own small pool, separate from the engine's pg-pool: the auth surface must
   // never compete with the data plane for the engine pool's connections. It
-  // comes from the fleet kit like every other pool; 0 = no statement timeout,
-  // which is what this pool had (the database sets 30s itself).
-  const pool = connectPool(
+  // comes from data/clients.ts like every other pool.
+  const pool = pgPool(
     process.env.DATABASE_URL || process.env.CHAT_RECALL_DATABASE_URL || '',
-    Number(process.env.AUTH_PG_POOL_MAX) || 5,
-    0,
+    { max: Number(process.env.AUTH_PG_POOL_MAX) || 5 },
   );
   return betterAuth(authOptions(pool));
 }
@@ -514,5 +516,6 @@ export async function runAuthMigrations(): Promise<{ clients: number; refreshTok
   const { getMigrations } = await import('better-auth/db/migration');
   const { runMigrations } = await getMigrations(auth.options);
   await runMigrations();
+  await applyTableClasses(authPool(), AUTH_TABLE_CLASSES);
   return copy16Grants(authPool(), mcpResourceUrl());
 }

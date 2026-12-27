@@ -1,0 +1,11 @@
+{
+  "extends": "../tsconfig.base.json",
+  "compilerOptions": {
+    "composite": false,
+    "noEmit": true,
+    "paths": {
+      "@chat-recall/engine": ["../packages/engine/src/index.ts"],
+      "@chat-recall/engine/*.js": ["../packages/engine/src/*.ts"]
+    }
+  }
+}

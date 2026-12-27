@@ -2,8 +2,8 @@
  * Shared Postgres pool helper for all Pg* drivers.
  *
  * Two SEPARATE concerns, deliberately decoupled:
- *   1. `openPgPool(url)` — open (and cache) a connection pool. PURE: it sets the
- *      int8 type parser and creates the pool, and runs NO DDL. Safe against ANY
+ *   1. `openPgPool(url)` — open (and cache) a connection pool. PURE: it creates
+ *      the pool with the registered client (clients.ts), and runs NO DDL. Safe against ANY
  *      database role, including a read-only replica.
  *   2. `ensurePgSchema(url)` — run the idempotent schema bootstrap. A WRITE
  *      operation, so it must only ever target the PRIMARY. Memoized per URL.
@@ -24,8 +24,8 @@
 import { EMBEDDABLE_CHUNK_INDEX_PREDICATE } from './embed-policy.js';
 import { createHash } from 'node:crypto';
 import { currentViewer } from './tenant-context.js';
+import { pgPoolBuilder } from './clients.js';
 
-let int8ParserSet = false;
 const POOLS = new Map<string, Promise<any>>();
 const SCHEMA_READY = new Map<string, Promise<void>>();
 
@@ -99,21 +99,13 @@ export async function openPgPool(databaseUrl?: string): Promise<any> {
   let pooled = POOLS.get(url);
   if (!pooled) {
     pooled = (async () => {
-      const pg = (await import('pg')).default;
-      if (!int8ParserSet) {
-        pg.types.setTypeParser(20, (v: string | null) => (v === null ? null : parseInt(v, 10)));
-        int8ParserSet = true;
-      }
       // Pool size: the per-process concurrency ceiling against Postgres. 8 was
       // far too small (a single 1500-query ingest could pin most of it). Bump
       // to 20 (env-tunable). Keep replicas × PG_POOL_MAX comfortably under the
       // server's max_connections (~100) — past that is where a pooler/PgBouncer
       // earns its place.
       const poolMax = Math.max(2, Number(process.env.PG_POOL_MAX) || 20);
-      // 0 = no statement timeout, which is what this pool had: the database
-      // sets 30s itself, and node-postgres omits a falsy timeout from the
-      // startup packet.
-      return new pg.Pool({ connectionString: url, max: poolMax, statement_timeout: 0 });
+      return pgPoolBuilder()(url, { max: poolMax });
     })();
     POOLS.set(url, pooled);
     // A failed open (bad URL) must not poison the cache forever.
@@ -271,14 +263,21 @@ const CONCURRENT_INDEXES: ReadonlyArray<{ name: string; create: string; drops: r
  */
 async function withDdlConnection<T>(poolUrl: string, fn: (c: any) => Promise<T>): Promise<T> {
   const direct = process.env.CHAT_RECALL_DDL_DATABASE_URL || process.env.MIGRATE_DATABASE_URL;
-  const pg = (await import('pg')).default;
-  const client = new pg.Client({ connectionString: direct || poolUrl });
-  await client.connect();
+  // A pool of one connection that this call owns. The end of the pool closes the
+  // connection, so its session settings and its locks go with it.
+  const pool = await pgPoolBuilder()(direct || poolUrl, { max: 1 });
   try {
-    await client.query('SET statement_timeout = 0');
-    return await fn(client);
+    const client = await pool.connect();
+    try {
+      await client.query('SET statement_timeout = 0');
+      return await fn(client);
+    } finally {
+      client.release(true);
+    }
   } finally {
-    await client.end().catch(() => {});
+    await pool.end().catch((e: unknown) => {
+      console.warn(`[schema] the pool of the index build did not close (${e instanceof Error ? e.message : String(e)})`);
+    });
   }
 }
 

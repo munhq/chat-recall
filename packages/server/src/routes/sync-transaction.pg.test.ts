@@ -9,7 +9,7 @@
  * row lock that the ingest transaction held until COMMIT, which came only after
  * the title was written.
  *
- * The route connects as the role in DATABASE_URL, which vitest.global-setup.ts
+ * The route connects as the role in DATABASE_URL, which test/pg-global-setup.ts
  * makes a role that row-level security applies to, as in production. The
  * admin connection only reads rows back past RLS. Postgres-gated: skipped when
  * DATABASE_URL is not set.

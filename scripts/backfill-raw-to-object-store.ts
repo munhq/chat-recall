@@ -37,7 +37,7 @@
  * table is rewritten. Do that separately, once this has run clean and the
  * archive reads correctly from the bucket.
  */
-import pg from 'pg';
+import { connectPool } from '@munhq/data-kit/pg';
 import { getObjectStore, rawObjectKey } from '../packages/engine/src/core/store/object-store.js';
 
 const DRY = process.argv.includes('--dry-run');
@@ -53,7 +53,7 @@ if (!objects) {
   process.exit(1);
 }
 
-const pool = new pg.Pool({ connectionString: url });
+const pool = connectPool(url, 10, 0, {}, 'chat-recall-backfill', { migration: true });
 
 const { rows: [todo] } = await pool.query(
   `SELECT count(*)::int AS n, COALESCE(sum(length(gz)), 0)::bigint AS bytes
