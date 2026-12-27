@@ -10,7 +10,7 @@
 import { afterAll, beforeAll, describe, expect, test } from 'vitest';
 import pg from 'pg';
 import { pgAdminUrl } from '../../test-support/pg-urls.js';
-import { FTS_RANK_CAP } from './fts-terms.js';
+import { FTS_RANK_CAP, searchUsesIndex } from './fts-terms.js';
 import { orPrefixTsQuery } from './pg.js';
 
 const PG_URL = process.env.DATABASE_URL || process.env.CHAT_RECALL_DATABASE_URL;
@@ -61,6 +61,19 @@ const DAY = 24 * 60 * 60 * 1000;
       const got = await plain.searchFTS(QUERY, { topK: 10 });
       expect(got.slice(0, 4).map((r: any) => r.itemId).sort()).toEqual(['old1', 'old2', 'old3', 'old4']);
     } finally { await plain.close(); }
+  }, 60_000);
+
+  test('the index check follows the LEAKPROOF flag of the database', async () => {
+    const MATCH = 'pg_catalog.ts_match_vq(tsvector, tsquery)';
+    const flag = async () => (await sudo.query(`SELECT proleakproof AS flag FROM pg_proc WHERE oid = '${MATCH}'::regprocedure`)).rows[0].flag;
+    const ask = () => searchUsesIndex((sql, params) => store.qr(sql, params));
+    const before = await flag();
+    try {
+      await sudo.query(`ALTER FUNCTION ${MATCH} NOT LEAKPROOF`);
+      expect(await ask()).toBe(false);
+      await sudo.query(`ALTER FUNCTION ${MATCH} LEAKPROOF`);
+      expect(await ask()).toBe(true);
+    } finally { await sudo.query(`ALTER FUNCTION ${MATCH} ${before ? '' : 'NOT '}LEAKPROOF`); }
   }, 60_000);
 
   test('ts_rank gets a bounded number of rows', async () => {

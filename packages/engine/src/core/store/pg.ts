@@ -32,7 +32,7 @@ import { SERVER_DETECTOR } from '../secret-detectors.js';
 import { currentAuthor, runUnrestricted } from './tenant-context.js';
 import { getObjectStore, rawObjectKey, contentObjectKey, contentDigest, gzipText, readCachedBody } from './object-store.js';
 import { TAIL_SOURCE_TYPE, TAIL_INLINE_MAX_BYTES, TAIL_COMPACT_MAX_SEGMENTS, TAIL_COMPACT_MAX_BYTES, TAIL_COMPACT_IDLE_MS, TAIL_SEGMENT_TARGET_BYTES, tailRowId, parseTailRowId, tailStateOf, mergeEnvelopeWithTails, pageEnvelope, peekEnvelopeTail, markerTail, planPageRead, rebuildTailId, splitInRowRebuild, scanEnvelopeText, INGEST_PARSE_MAX_BYTES, splitIntoPages, TAIL_REPAGE_MIN_BASE_BYTES, type EnvelopePage, type TailBody, type TailState } from './session-tails.js';
-import { cachedSample, FTS_RANK_CAP, sampleWords, selectiveTerms, type WordSample } from './fts-terms.js';
+import { cachedSample, FTS_RANK_CAP, sampleWords, searchUsesIndex, selectiveTerms, type WordSample } from './fts-terms.js';
 import { embedPolicy, trivialSessionPredicateSql } from './embed-policy.js';
 
 type Args<M extends keyof MemoryStore> = MemoryStore[M] extends (...a: infer A) => any ? A : never;
@@ -83,6 +83,9 @@ const TRGM_CANDIDATE_CAP = 2000;
  * not a quality knob.
  */
 const FTS_CANDIDATE_CAP = 500;
+
+/** The databases whose search index this process has checked. */
+const INDEX_CHECKED = new Set<string>();
 
 export class PgStore implements StorageDriver {
   private pool: any;
@@ -2214,7 +2217,17 @@ export class PgStore implements StorageDriver {
   private async wordSample(): Promise<WordSample | null> {
     try {
       return await cachedSample(JSON.stringify([this.databaseUrl, this.t, viewerGuc()]),
-        () => sampleWords((sql, params) => this.qr(sql, params), this.t));
+        async () => {
+          const query = (sql: string, params: unknown[]) => this.qr(sql, params);
+          if (!INDEX_CHECKED.has(this.databaseUrl)) {
+            INDEX_CHECKED.add(this.databaseUrl);
+            if (!(await searchUsesIndex(query))) {
+              const { createLogger } = await import('../logger.js');
+              createLogger('pg').warn('search reads every chunk of the tenant: ts_match_vq is not LEAKPROOF. Run leakproof-search-operators.sql as a superuser');
+            }
+          }
+          return sampleWords(query, this.t);
+        });
     } catch (e) {
       const { createLogger } = await import('../logger.js');
       createLogger('pg').warn({ err: e }, 'word sample failed — the search ranks every match');

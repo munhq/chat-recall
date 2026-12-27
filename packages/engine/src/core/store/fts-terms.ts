@@ -53,6 +53,21 @@ export async function sampleWords(query: Query, tenant: string): Promise<WordSam
   };
 }
 
+/**
+ * True when a search can use the index of `tsv`.
+ *
+ * Under row security, Postgres puts only a LEAKPROOF operator into an index
+ * condition. `@@` becomes one with `leakproof-search-operators.sql`, which a
+ * superuser runs once for each database. A new database starts without it, and
+ * each search then reads every chunk of the tenant.
+ */
+export async function searchUsesIndex(query: Query): Promise<boolean> {
+  const [row] = await query(
+    `SELECT p.proleakproof OR NOT row_security_active('memory_chunks') AS ok
+       FROM pg_proc p WHERE p.oid = 'pg_catalog.ts_match_vq(tsvector,tsquery)'::regprocedure`, []);
+  return row?.ok === true;
+}
+
 const samples = new Map<string, { at: number; value: Promise<WordSample> }>();
 
 /**

@@ -44,7 +44,8 @@ match, every match is ranked.
 
 On a server with row security, Postgres uses the search index only after a
 superuser runs `packages/server/cloud/migrations/operator/leakproof-search-operators.sql`
-once for the database. Without it, each search reads every chunk of the tenant.
+once for the database. Without it, each search reads every chunk of the tenant,
+and the server logs a warning that names the script.
 
 Each chunk carries `has_vector`, a flag the embedder sets when it stores a
 vector for the chunk and clears when it removes one. The pending-vector count
