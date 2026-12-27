@@ -1,5 +1,5 @@
 import { randomBytes } from 'crypto';
-import { tenantQuery, tenantTx, bulkInsert, tenantQueryRo, withViewerOn } from './pg-pool.js';
+import { tenantQuery, tenantTx, bulkInsert, tenantQueryRo, viewerGuc, withViewerOn } from './pg-pool.js';
 import { writeSessionMetaRows, readStaleMarkers, writeComputeRows, writeToolTitleRows, writeOutcomeRows } from './caches.js';
 import { upsertKgEntities, importKgTriples } from './knowledge-graph.js';
 import { isEmptyBatch, emptyCounts, type IngestBatch, type IngestCounts } from './ingest-batch.js';
@@ -32,6 +32,7 @@ import { SERVER_DETECTOR } from '../secret-detectors.js';
 import { currentAuthor, runUnrestricted } from './tenant-context.js';
 import { getObjectStore, rawObjectKey, contentObjectKey, contentDigest, gzipText, readCachedBody } from './object-store.js';
 import { TAIL_SOURCE_TYPE, TAIL_INLINE_MAX_BYTES, TAIL_COMPACT_MAX_SEGMENTS, TAIL_COMPACT_MAX_BYTES, TAIL_COMPACT_IDLE_MS, TAIL_SEGMENT_TARGET_BYTES, tailRowId, parseTailRowId, tailStateOf, mergeEnvelopeWithTails, pageEnvelope, peekEnvelopeTail, markerTail, planPageRead, rebuildTailId, splitInRowRebuild, scanEnvelopeText, INGEST_PARSE_MAX_BYTES, splitIntoPages, TAIL_REPAGE_MIN_BASE_BYTES, type EnvelopePage, type TailBody, type TailState } from './session-tails.js';
+import { cachedSample, FTS_RANK_CAP, sampleWords, selectiveTerms, type WordSample } from './fts-terms.js';
 import { embedPolicy, trivialSessionPredicateSql } from './embed-policy.js';
 
 type Args<M extends keyof MemoryStore> = MemoryStore[M] extends (...a: infer A) => any ? A : never;
@@ -2016,8 +2017,8 @@ export class PgStore implements StorageDriver {
     // R7: precision-first — for short queries try requiring ALL terms (AND);
     // fall back to OR below if that returns too few hits (see re-run at end).
     const andTsq = andPrefixTsQuery(query);
-    const tsq = andTsq || orTsq;
-    const params: unknown[] = [this.t, tsq];
+    // $2 selects the matches and $3 ranks them.
+    const params: unknown[] = [this.t, orTsq, orTsq];
     let where = `tenant=$1 AND tsv @@ to_tsquery('english',$2)`;
     if (sourceTypes && sourceTypes.length > 0) { params.push(sourceTypes); where += ` AND source_type = ANY($${params.length})`; }
     // `-p`/projectFilter is a cleartext PATH SUBSTRING (e.g. "acme-monorepo"),
@@ -2060,9 +2061,15 @@ export class PgStore implements StorageDriver {
     // column. `c` is the same table and the same tenant, so RLS and the
     // visible-set semantics are unchanged.
     //
+    // The innermost query bounds the rows that `ts_rank` reads (#60): it keeps
+    // the newest FTS_RANK_CAP matches. The bound needs the word sample of
+    // `fts-terms.ts`; without it the search ranks every match.
+    //
     // The importance term (the classifier tags decisions/milestones as
     // ':imp4'/':imp5' in chunk_type) is a small bounded boost above
     // equal-keyword chatter (imp5 → +0.10, untagged → +0.02).
+    const sample = await this.wordSample();
+    const newest = sample ? `ORDER BY mtime DESC, chunk_id LIMIT ${FTS_RANK_CAP}` : '';
     const sql = `SELECT c.chunk_id, c.item_id, c.source_type, c.title, c.text, c.chunk_type, c.project_path, c.file_path, c.mtime, s.rank
                  FROM (
                    SELECT chunk_id, rank, mtime,
@@ -2073,8 +2080,12 @@ export class PgStore implements StorageDriver {
                           + 0.15 * exp(-LEAST(GREATEST($${nowParam}::double precision - COALESCE(mtime, 0), 0) / (14.0 * 86400000), 60))
                           + 0.10 * (COALESCE(NULLIF(substring(chunk_type from 'imp([0-9])'), '')::int, 1) / 5.0) AS score
                    FROM (
-                     SELECT chunk_id, chunk_type, mtime, ts_rank(tsv, to_tsquery('english',$2), 1) AS rank
-                     FROM memory_chunks WHERE ${where}
+                     SELECT chunk_id, chunk_type, mtime, ts_rank(tsv, to_tsquery('english',$3), 1) AS rank
+                     FROM (
+                       SELECT chunk_id, chunk_type, mtime, tsv
+                       FROM memory_chunks WHERE ${where}
+                       ${newest}
+                     ) newest
                      ORDER BY rank DESC
                      LIMIT $${capParam}
                    ) cand
@@ -2084,13 +2095,23 @@ export class PgStore implements StorageDriver {
                  LIMIT $${limitParam}`;
     let rows: any[];
     try {
-      rows = await this.qr(sql, params);
-      // R7 fallback: if the strict AND attempt found too little, widen to OR.
-      // (params[1] is the $2 tsquery arg.) Preserves recall while giving the
-      // precision of an all-terms match whenever that match is substantial.
-      if (andTsq && andTsq !== orTsq && rows.length < 3) {
-        params[1] = orTsq;
-        rows = await this.qr(sql, params);
+      const run = (select: string, rank: string) => {
+        params[1] = select;
+        params[2] = rank;
+        return this.qr(sql, params);
+      };
+      // Each attempt is wider than the one before it. The next one runs when
+      // fewer than 3 rows came back:
+      //   1. all the terms (R7), for a query of 2 to 4 words;
+      //   2. any of the selective terms (#60);
+      //   3. any term.
+      // An OR attempt ranks by every term, so a chunk that also holds the
+      // common words of the query keeps the rank that those words give.
+      rows = andTsq ? await run(andTsq, andTsq) : [];
+      if (rows.length < 3) {
+        const narrowTsq = sample ? await this.selectiveTsQuery(orTsq, sample) : orTsq;
+        rows = await run(narrowTsq, orTsq);
+        if (narrowTsq !== orTsq && rows.length < 3) rows = await run(orTsq, orTsq);
       }
       // Typo tolerance: keyword FTS found nothing → fall back to a pg_trgm
       // word-similarity match so a misspelling ("revenucat", "postgress") still
@@ -2187,6 +2208,27 @@ export class PgStore implements StorageDriver {
       } catch { namedRows = []; }
     }
     return groupChunks([...namedRows, ...rows], topK);
+  }
+
+  /** The word frequencies of the chunks this viewer can search, or null when the read failed. */
+  private async wordSample(): Promise<WordSample | null> {
+    try {
+      return await cachedSample(JSON.stringify([this.databaseUrl, this.t, viewerGuc()]),
+        () => sampleWords((sql, params) => this.qr(sql, params), this.t));
+    } catch (e) {
+      const { createLogger } = await import('../logger.js');
+      createLogger('pg').warn({ err: e }, 'word sample failed — the search ranks every match');
+      return null;
+    }
+  }
+
+  /** The OR query with its selective terms only (`#60`). */
+  private async selectiveTsQuery(orTsq: string, sample: WordSample): Promise<string> {
+    const terms = orTsq.split(' | ');
+    if (terms.length < 2) return orTsq;
+    const rows = await this.qr(
+      `SELECT to_tsquery('english', t)::text AS q FROM unnest($1::text[]) WITH ORDINALITY AS u(t, i) ORDER BY i`, [terms]);
+    return selectiveTerms(terms.map((term, i) => ({ term, tsquery: rows[i].q })), sample).join(' | ') || orTsq;
   }
 
   async topImportantChunks(opts: Args<'topImportantChunks'>[0] = {}): Promise<MemorySearchResult[]> {
