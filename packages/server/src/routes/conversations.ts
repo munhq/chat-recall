@@ -162,16 +162,6 @@ router.param('id', (req, res, next, id) => {
     .catch(() => next()); // never block a request on the expansion probe
 });
 
-// Genuinely FS-dependent endpoints only exist in local mode: live file scans
-// and raw transcript serving read the on-disk JSONL directly. Everything
-// else — diff, commits, outcome (+badges), markers, turns, regenerate-summary
-// — serves from / writes to the synced store rows in server mode (the CLI
-// computes diffs/outcomes; regenerate-summary rebuilds SessionContent from the
-// synced envelope and summarizes with the server-configured provider).
-router.use([
-  '/:id/raw',
-], requireLocalMode);
-
 // DELETE /api/conversations/:id — purge a session everywhere and tombstone it
 // so the next sync from any device can't resurrect it. The thin collector's
 // `chat-recall delete` calls this directly (deletion is a server operation,
@@ -1773,7 +1763,12 @@ router.get('/:id', async (req, res) => {
 });
 
 // GET /api/conversations/:id/raw
-router.get('/:id/raw', async (req, res) => {
+//
+// Local mode only: it reads the JSONL on disk. Every other route of this file
+// serves the synced store rows. The guard is on the route, so a refused request
+// has a route template; inside a path mount, req.baseUrl holds the real id, and
+// the id went into the metric label and the span name.
+router.get('/:id/raw', requireLocalMode, async (req, res) => {
   try {
     const { id } = req.params;
 

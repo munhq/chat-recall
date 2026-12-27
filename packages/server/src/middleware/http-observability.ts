@@ -7,14 +7,17 @@
  *     gauge, labelled by method / route-template / status (RED metrics), and
  *   - emits one structured log line at a level derived from the status
  *     (5xx→error, 4xx→warn, else info), carrying the reqId/tenant from the
- *     request context automatically.
+ *     request context automatically, and
+ *   - names the server span `<method> <route template>`, with the label of the
+ *     metric, so a slow route shows in the traces.
  *
  * `/health` and `/metrics` are skipped: probes and scrapes fire constantly and
  * would drown the logs and bloat metric cardinality with self-referential series.
  */
 import type { Request, Response, NextFunction } from 'express';
 import { createLogger } from '@chat-recall/engine/core/logger.js';
-import { trace } from '@opentelemetry/api';
+import { context, trace, type Span } from '@opentelemetry/api';
+import { core } from '@opentelemetry/sdk-node';
 import {
   httpRequestDuration, httpRequestsTotal, httpRequestsInFlight,
 } from '../metrics/registry.js';
@@ -38,11 +41,31 @@ function routeLabel(req: Request): string {
   return label || 'unmatched';
 }
 
+/**
+ * Returns a function that names the server span of the current request.
+ *
+ * The HTTP instrumentation keeps the server span in the RPC metadata of the
+ * context. When the response closes, it writes `metadata.route` to `http.route`
+ * and to the name of the span, so the route goes into the metadata and onto the
+ * span, and both writers give one name.
+ */
+function serverSpanNamer(method: string): (route: string) => void {
+  const active = context.active();
+  const metadata = core.getRPCMetadata(active);
+  const span: Span | undefined = metadata?.span ?? trace.getSpan(active);
+  return (route) => {
+    if (metadata) metadata.route = route;
+    span?.setAttribute('http.route', route);
+    span?.updateName(`${method} ${route}`);
+  };
+}
+
 export function httpObservability(req: Request, res: Response, next: NextFunction): void {
   if (isSkipped(req.path)) return next();
 
   const start = process.hrtime.bigint();
   httpRequestsInFlight.inc();
+  const nameServerSpan = serverSpanNamer(req.method);
 
   let done = false;
   const finalize = () => {
@@ -55,6 +78,7 @@ export function httpObservability(req: Request, res: Response, next: NextFunctio
     httpRequestsInFlight.dec();
     httpRequestDuration.observe(labels, durSec);
     httpRequestsTotal.inc(labels);
+    nameServerSpan(labels.route);
 
     /* trace_id, spelled exactly that way.
      *
@@ -86,6 +110,9 @@ export function httpObservability(req: Request, res: Response, next: NextFunctio
 
   // `finish` = response fully flushed; `close` = client hung up mid-flight.
   res.on('finish', finalize);
-  res.on('close', finalize);
+  // The HTTP instrumentation ends the span in its own `close` listener, which it
+  // registers before this middleware runs. A name has no effect on an ended span,
+  // so this listener goes to the front.
+  res.prependListener('close', finalize);
   next();
 }
