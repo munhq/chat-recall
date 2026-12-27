@@ -211,7 +211,8 @@
     },
     {
       "name": "data-policy",
-      "command": "sh scripts/ci-install.sh --ignore-scripts --include-workspace-root -w packages/engine -w packages/server && DESK_TRY=1 sh scripts/data-policy.sh",
+      "command": "sh scripts/ci-install.sh --ignore-scripts --include-workspace-root -w packages/engine -w packages/server && sh scripts/data-policy.sh",
+      "deskToken": "read",
       "secrets": {
         "NODE_AUTH_TOKEN": "npmtoken"
       },
