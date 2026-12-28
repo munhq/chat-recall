@@ -97,18 +97,24 @@ description: React tips
     expect(items).toHaveLength(0);
   });
 
-  test('inventories aux subdirs (scripts, references)', async () => {
+  test('inventories aux subdirs (scripts, references) and bundles text files for cross-device sync', async () => {
     writeSkill('.claude/skills', 'rich-skill', `---
 name: rich-skill
 description: x
 ---`);
     mkdirSync(join(tmpHome, '.claude/skills/rich-skill/scripts'), { recursive: true });
     mkdirSync(join(tmpHome, '.claude/skills/rich-skill/references'), { recursive: true });
-    writeFileSync(join(tmpHome, '.claude/skills/rich-skill/scripts/a.sh'), 'echo');
+    writeFileSync(join(tmpHome, '.claude/skills/rich-skill/scripts/a.sh'), '#!/bin/sh\necho ok\n');
+    writeFileSync(join(tmpHome, '.claude/skills/rich-skill/references/guide.md'), '# Guide\nUse this.');
+    writeFileSync(join(tmpHome, '.claude/skills/rich-skill/scripts/bin.dat'), Buffer.from([0x00, 0x01, 0x02]));
     const items = await collect();
     const subdirs = items[0].extra.subdirs as Record<string, number>;
-    expect(subdirs.scripts).toBe(1);
-    expect(subdirs.references).toBe(0);
+    expect(subdirs.scripts).toBe(2);
+    expect(subdirs.references).toBe(1);
+    const files = items[0].extra.files as Record<string, string>;
+    expect(files['scripts/a.sh']).toContain('echo ok');
+    expect(files['references/guide.md']).toContain('Use this.');
+    expect(files['scripts/bin.dat']).toBeUndefined();
   });
 
   test('parse() returns a chunk with full SKILL.md content', async () => {

@@ -29,8 +29,9 @@
  * use, far from the cause.
  */
 
-import { existsSync, mkdirSync, statSync, writeFileSync } from 'node:fs';
-import { dirname, join, basename, isAbsolute } from 'node:path';
+import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { dirname, join, basename, isAbsolute, resolve, relative } from 'node:path';
 
 // ONE PATH LOOKUP FOR THE WHOLE PRODUCT. This file had its own, and it was the
 // wrong one — see the comment above `onPath` below.
@@ -41,7 +42,50 @@ import { SOURCE_PRECEDENCE, SUPPORTED_TARGETS, readMcpEntry, writeMcpEntry, skil
 // in ITS SOURCE TOOL's encoding (markdown+frontmatter or TOML), and writing it
 // verbatim into a tool expecting the other one produces a file that tool
 // silently ignores. Normalise, then emit what the target actually wants.
-import { emit, encodingFor, parseAgentText, parseCommandText, type CodecType, type Encoding, type ToolId } from './artifact-codec.js';
+import { emit, instructionsFilename, instructionsPath, parseAgentText, parseCommandText, type CodecType, type Encoding, type ToolId } from './artifact-codec.js';
+import { claudeBackend as CLAUDE } from './backends/claude.js';
+import { agyBackend as AGY } from './backends/agy.js';
+import { codexBackend as CODEX } from './backends/codex.js';
+import { hermesBackend as HERMES } from './backends/hermes.js';
+import { piBackend as PI } from './backends/pi.js';
+import { cursorHomeDir } from './tool-paths.js';
+
+const ALL_TOOLS: TargetTool[] = ['claude', 'agy', 'opencode', 'codex', 'cursor', 'hermes', 'pi'];
+
+/**
+ * Tools actually present on THIS machine, so a cross-device pull does not
+ * create ~/.hermes or ~/.pi directories on a laptop that never installed them.
+ * Falls back to ['claude'] when no tool directory exists yet.
+ */
+export function installedTargetTools(candidates: TargetTool[] = ALL_TOOLS): TargetTool[] {
+  const home = homedir();
+  const present = (tool: TargetTool): boolean => {
+    switch (tool) {
+      case 'claude':   return existsSync(CLAUDE.homeDir()) || existsSync(join(home, '.mcp.json'));
+      case 'agy':      return existsSync(AGY.homeDir()) || existsSync(AGY.sharedRootDir());
+      case 'codex':    return existsSync(CODEX.homeDir());
+      case 'opencode': return existsSync(join(home, '.config', 'opencode')) || existsSync(join(home, '.opencode'));
+      case 'cursor':   return existsSync(cursorHomeDir());
+      case 'hermes':   return existsSync(HERMES.homeDir());
+      case 'pi':       return existsSync(PI.homeDir());
+    }
+  };
+  const found = candidates.filter(present);
+  if (found.length > 0) return found;
+  return candidates.includes('claude') ? ['claude'] : candidates.slice(0, 1);
+}
+
+/** Resolve a relative path strictly inside `rootDir`, refusing traversal or absolute paths. */
+function safeChildPath(rootDir: string, relPath: string): string | null {
+  if (!relPath || relPath.includes('\0') || isAbsolute(relPath)) return null;
+  const segments = relPath.split(/[\\/]+/);
+  if (segments.some(s => s === '..' || s === '.')) return null;
+  const root = resolve(rootDir);
+  const full = resolve(root, ...segments);
+  const rel = relative(root, full);
+  if (!rel || rel.startsWith('..') || isAbsolute(rel)) return null;
+  return full;
+}
 
 /** Is `p` an executable file that exists here? */
 function isExecutableFile(p: string): boolean {
@@ -177,8 +221,40 @@ function parseExtra(row: RemoteArtifactRow): Record<string, unknown> {
   catch { return {}; }
 }
 
+export interface PlanPullOptions {
+  thisDeviceId?: string;
+  /** Restrict rows to those uploaded by one source device (e.g. 'adi-pc'). */
+  fromDevice?: string;
+  types?: SyncType[];
+  /** Explicit target tool subset. Overrides `installedOnly`. */
+  tools?: TargetTool[];
+  /** When true (and `tools` is omitted), target only tools present on this machine. */
+  installedOnly?: boolean;
+}
+
+export interface PlannedInstruction {
+  name: string;
+  tool: TargetTool;
+  path: string;
+  body: string;
+  redacted: boolean;
+}
+
+function parseAuxFiles(raw: unknown): Record<string, string> | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const out: Record<string, string> = {};
+  let count = 0;
+  for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+    if (typeof v === 'string') {
+      out[k] = v;
+      count++;
+    }
+  }
+  return count > 0 ? out : undefined;
+}
+
 /**
- * Materialise every MCP the server knows about into every tool that lacks it.
+ * Materialise every artifact the server knows about into every tool that lacks it.
  *
  * `thisDeviceId` skips rows this machine itself uploaded — not for correctness
  * (an existing entry is detected anyway) but so the report reads as "nothing to
@@ -186,32 +262,51 @@ function parseExtra(row: RemoteArtifactRow): Record<string, unknown> {
  */
 export function planPull(
   rows: RemoteArtifactRow[],
-  opts: { thisDeviceId?: string; types?: SyncType[] } = {},
+  opts: PlanPullOptions = {},
 ): {
   /** `platforms`: every platform a row of this name was uploaded from; empty
    *  when no row recorded one (a client before the platform field). */
   mcps: Array<{ name: string; spec: McpSpec; tools: TargetTool[]; platforms: string[] }>;
-  skills: Array<{ name: string; body: string; truncated: boolean; redacted: boolean; tools: TargetTool[] }>;
+  skills: Array<{ name: string; body: string; files?: Record<string, string>; truncated: boolean; redacted: boolean; tools: TargetTool[] }>;
   codecs: Array<{ type: 'agent' | 'command'; name: string; body: string; format: Encoding; redacted: boolean; tools: TargetTool[] }>;
+  instructions: PlannedInstruction[];
   unsupported: PullReport['unsupported'];
 } {
   const wanted = opts.types;
+  const allowedTools = opts.tools?.length
+    ? new Set<TargetTool>(opts.tools)
+    : (opts.installedOnly ? new Set<TargetTool>(installedTargetTools()) : null);
+  const targetsFor = (t: SyncType): TargetTool[] =>
+    allowedTools ? SUPPORTED_TARGETS[t].filter((x) => allowedTools.has(x)) : SUPPORTED_TARGETS[t];
+
   const seenUnsupported = new Map<string, number>();
   // One entry per MCP NAME. The same server is registered in several tools, so
   // the rows collide by name — the richest spec wins, because an older client
   // may have uploaded a row without one.
   const byName = new Map<string, McpSpec>();
   const platformsByName = new Map<string, Set<string>>();
-  const skillsByName = new Map<string, { body: string; rank: number; truncated: boolean; redacted: boolean }>();
+  const skillsByName = new Map<string, { body: string; files?: Record<string, string>; rank: number; truncated: boolean; redacted: boolean }>();
   type CodecEntry = { body: string; rank: number; format: Encoding; redacted: boolean };
   const agentsByName = new Map<string, CodecEntry>();
   const commandsByName = new Map<string, CodecEntry>();
+  type InstructionEntry = { filename: string; body: string; rank: number; redacted: boolean };
+  const userInstrByTool = new Map<string, InstructionEntry>();
+  const instrRankByTool = new Map<string, number>(
+    SOURCE_PRECEDENCE.instructions.map((t, idx) => [t, idx]),
+  );
+  let userGeminiMd: { body: string; redacted: boolean } | null = null;
+  let bestFallbackInstr: InstructionEntry | null = null;
 
   for (const row of rows) {
     const type = row.source_type;
+    const extra = parseExtra(row);
+    if (opts.fromDevice && String(extra.syncedDeviceId || '') !== opts.fromDevice) {
+      continue;
+    }
+
     if (type === 'skill') {
       if (wanted && !wanted.includes('skill')) continue;
-      const extra = parseExtra(row);
+      if (extra.readonly === true) continue;
       const name = (extra.skillName as string) || row.title;
       const body = extra.body;
       // A row without a body predates the full-body upload. Refusing is
@@ -230,9 +325,12 @@ export function planPull(
       const tool = String(extra.tool || '');
       const rank = SOURCE_PRECEDENCE.skill.indexOf(tool as TargetTool);
       const prev = skillsByName.get(name);
-      if (!prev || (rank >= 0 && (prev.rank < 0 || rank < prev.rank))) {
+      const files = parseAuxFiles(extra.files);
+      if (!prev || (rank >= 0 && (prev.rank < 0 || rank < prev.rank)) || (rank === prev.rank && files && !prev.files)) {
         skillsByName.set(name, {
-          body, rank,
+          body,
+          files,
+          rank,
           truncated: extra.bodyTruncated === true,
           redacted: extra.bodySecretsRedacted === true,
         });
@@ -241,7 +339,7 @@ export function planPull(
     }
     if (type === 'agent' || type === 'command') {
       if (wanted && !wanted.includes(type)) continue;
-      const extra = parseExtra(row);
+      if (extra.readonly === true) continue;
       const name = (extra[type === 'agent' ? 'agentName' : 'commandName'] as string) || row.title;
       const body = extra.body;
       if (!name || typeof body !== 'string' || !body.trim() || extra.bodyTruncated === true) {
@@ -261,12 +359,35 @@ export function planPull(
       }
       continue;
     }
+    if (type === 'instructions' || type === 'claude_md') {
+      if (wanted && !wanted.includes('instructions')) continue;
+      const body = extra.body;
+      const isUser = extra.scope === 'user';
+      if (!isUser || typeof body !== 'string' || !body.trim() || extra.bodyTruncated === true) {
+        seenUnsupported.set('instructions', (seenUnsupported.get('instructions') || 0) + 1);
+        continue;
+      }
+      const tool = String(extra.tool || 'claude');
+      const filename = String(extra.filename || row.title || 'CLAUDE.md');
+      const redacted = extra.bodySecretsRedacted === true;
+      const rank = instrRankByTool.get(tool) ?? -1;
+      const entry: InstructionEntry = { filename, body, rank, redacted };
+
+      if (filename === 'GEMINI.md' && !userGeminiMd) {
+        userGeminiMd = { body, redacted };
+      } else if (!userInstrByTool.has(tool)) {
+        userInstrByTool.set(tool, entry);
+      }
+      if (!bestFallbackInstr || (rank >= 0 && (bestFallbackInstr.rank < 0 || rank < bestFallbackInstr.rank))) {
+        bestFallbackInstr = entry;
+      }
+      continue;
+    }
     if (type !== 'mcp') {
       if (NOT_REBUILDABLE[type]) seenUnsupported.set(type, (seenUnsupported.get(type) || 0) + 1);
       continue;
     }
     if (wanted && !wanted.includes('mcp')) continue;
-    const extra = parseExtra(row);
     const name = (extra.mcpName as string) || row.title;
     if (!name) continue;
     if (typeof extra.platform === 'string' && extra.platform) {
@@ -281,13 +402,54 @@ export function planPull(
     if (!prev || score(spec) > score(prev)) byName.set(name, spec);
   }
 
-  const targets = SUPPORTED_TARGETS.mcp;
+  const mcpTargets = targetsFor('mcp');
+  const skillTargets = targetsFor('skill');
+  const agentTargets = targetsFor('agent');
+  const commandTargets = targetsFor('command');
+  const instrTargets = targetsFor('instructions');
+
   const mcps = [...byName.entries()].map(([name, spec]) => ({
-    name, spec, tools: targets, platforms: [...(platformsByName.get(name) ?? [])].sort(),
+    name, spec, tools: mcpTargets, platforms: [...(platformsByName.get(name) ?? [])].sort(),
   }));
   const skills = [...skillsByName.entries()].map(([name, v]) => ({
-    name, body: v.body, truncated: v.truncated, redacted: v.redacted, tools: SUPPORTED_TARGETS.skill,
+    name, body: v.body, files: v.files, truncated: v.truncated, redacted: v.redacted, tools: skillTargets,
   }));
+  const instructions: PlannedInstruction[] = [];
+  if (userGeminiMd || userInstrByTool.size > 0 || bestFallbackInstr) {
+    for (const tool of instrTargets) {
+      if (tool === 'agy') {
+        if (userGeminiMd) {
+          instructions.push({
+            name: 'GEMINI.md',
+            tool: 'agy',
+            path: join(AGY.sharedRootDir(), 'GEMINI.md'),
+            body: userGeminiMd.body,
+            redacted: userGeminiMd.redacted,
+          });
+        }
+        const agyAgents = userInstrByTool.get('agy') ?? (!userGeminiMd ? bestFallbackInstr : null);
+        if (agyAgents) {
+          instructions.push({
+            name: instructionsFilename('agy'),
+            tool: 'agy',
+            path: instructionsPath('agy'),
+            body: agyAgents.body,
+            redacted: agyAgents.redacted,
+          });
+        }
+        continue;
+      }
+      const chosen = userInstrByTool.get(tool) ?? bestFallbackInstr;
+      if (!chosen) continue;
+      instructions.push({
+        name: instructionsFilename(tool),
+        tool,
+        path: instructionsPath(tool),
+        body: chosen.body,
+        redacted: chosen.redacted,
+      });
+    }
+  }
   const unsupported = [...seenUnsupported.entries()].map(([type, count]) => ({
     type,
     rows: count,
@@ -295,10 +457,10 @@ export function planPull(
       ?? 'the stored rows carry no full body — re-index on the device that has them',
   }));
   const codecs = [
-    ...[...agentsByName.entries()].map(([name, v]) => ({ type: 'agent' as const, name, body: v.body, format: v.format, redacted: v.redacted, tools: SUPPORTED_TARGETS.agent })),
-    ...[...commandsByName.entries()].map(([name, v]) => ({ type: 'command' as const, name, body: v.body, format: v.format, redacted: v.redacted, tools: SUPPORTED_TARGETS.command })),
+    ...[...agentsByName.entries()].map(([name, v]) => ({ type: 'agent' as const, name, body: v.body, format: v.format, redacted: v.redacted, tools: agentTargets })),
+    ...[...commandsByName.entries()].map(([name, v]) => ({ type: 'command' as const, name, body: v.body, format: v.format, redacted: v.redacted, tools: commandTargets })),
   ];
-  return { mcps, skills, codecs, unsupported };
+  return { mcps, skills, codecs, instructions, unsupported };
 }
 
 /**
@@ -330,34 +492,73 @@ export function platformRefusal(
  *  platform of the device that registered them. */
 export function executePull(
   rows: RemoteArtifactRow[],
-  opts: { thisDeviceId?: string; types?: SyncType[]; dryRun?: boolean; explicit?: string[]; platform?: string } = {},
+  opts: PlanPullOptions & { dryRun?: boolean; explicit?: string[]; platform?: string } = {},
 ): PullReport {
   const here = opts.platform ?? process.platform;
   const explicit = new Set(opts.explicit ?? []);
-  const { mcps, skills, codecs, unsupported } = planPull(rows, opts);
+  const { mcps, skills, codecs, instructions, unsupported } = planPull(rows, opts);
   const outcomes: PullOutcome[] = [];
+  const sharedSkillsRoot = join(homedir(), '.agents', 'skills');
 
-  for (const { name, body, truncated, redacted, tools } of skills) {
+  for (const { name, body, files, truncated, redacted, tools } of skills) {
+    const sharedExists = existsSync(join(sharedSkillsRoot, name, 'SKILL.md'));
     for (const tool of tools) {
       const dir = join(skillsDirFor(tool), name);
       const file = join(dir, 'SKILL.md');
+      const agySharedExists = tool === 'agy' && existsSync(join(AGY.sharedSkillsDir(), name, 'SKILL.md'));
       // NEVER overwrite. The local copy may be edited, and a skill the user
       // changed here is more valuable than the account's version of it.
-      if (existsSync(file)) { outcomes.push({ type: 'skill', name, tool, status: 'present' }); continue; }
+      if (existsSync(file) || agySharedExists || sharedExists) {
+        outcomes.push({ type: 'skill', name, tool, status: 'present' });
+        continue;
+      }
       if (truncated) {
         outcomes.push({ type: 'skill', name, tool, status: 'skipped', reason: 'the stored body was truncated — installing it would write a corrupted skill' });
         continue;
       }
-      if (opts.dryRun) { outcomes.push({ type: 'skill', name, tool, status: 'written', reason: 'dry run', redactedContent: redacted }); continue; }
+      if (opts.dryRun) { outcomes.push({ type: 'skill', name, tool, status: 'written', reason: 'dry run', path: file, redactedContent: redacted }); continue; }
       try {
         mkdirSync(dir, { recursive: true });
         writeFileSync(file, body);
+        if (files) {
+          for (const [relPath, fileContent] of Object.entries(files)) {
+            const dest = safeChildPath(dir, relPath);
+            if (!dest) continue;
+            mkdirSync(dirname(dest), { recursive: true });
+            writeFileSync(dest, fileContent);
+          }
+        }
         // Flagged, not hidden: a placeholder sits where the credential was, so
         // the skill needs an edit before its example commands will run.
         outcomes.push({ type: 'skill', name, tool, status: 'written', path: file, redactedContent: redacted });
       } catch (e) {
         outcomes.push({ type: 'skill', name, tool, status: 'failed', reason: e instanceof Error ? e.message : 'write failed' });
       }
+    }
+  }
+
+  // User-global instruction files (CLAUDE.md, GEMINI.md, AGENTS.md).
+  // Never overwrite a non-empty local file; an empty/whitespace placeholder
+  // (like an untouched 0-byte ~/.gemini/GEMINI.md) is treated as absent.
+  for (const { name, tool, path, body, redacted } of instructions) {
+    let existingNonEmpty = false;
+    if (existsSync(path)) {
+      try { existingNonEmpty = readFileSync(path, 'utf-8').trim().length > 0; } catch { existingNonEmpty = true; }
+    }
+    if (existingNonEmpty) {
+      outcomes.push({ type: 'instructions', name, tool, status: 'present', path });
+      continue;
+    }
+    if (opts.dryRun) {
+      outcomes.push({ type: 'instructions', name, tool, status: 'written', reason: 'dry run', path, redactedContent: redacted });
+      continue;
+    }
+    try {
+      mkdirSync(dirname(path), { recursive: true });
+      writeFileSync(path, body.endsWith('\n') ? body : body + '\n');
+      outcomes.push({ type: 'instructions', name, tool, status: 'written', path, redactedContent: redacted });
+    } catch (e) {
+      outcomes.push({ type: 'instructions', name, tool, status: 'failed', reason: e instanceof Error ? e.message : 'write failed' });
     }
   }
 

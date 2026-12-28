@@ -98,6 +98,26 @@ let indexRunner: IndexRunner | null = null;
  *  server deliberately does not. */
 export function setIndexRunner(fn: IndexRunner | null): void { indexRunner = fn; }
 
+export interface ToolkitSyncRequest {
+  scope: 'pull' | 'fan_out';
+  types?: Array<'mcp' | 'skill' | 'command' | 'agent' | 'instructions'>;
+  name?: string;
+  fromDevice?: string;
+  device?: string;
+  tools?: Array<'claude' | 'agy' | 'opencode' | 'codex' | 'cursor' | 'hermes' | 'pi'>;
+  allTools?: boolean;
+  explicitMcps?: string[];
+  dryRun?: boolean;
+}
+
+/** Local toolkit executor supplied by the stdio CLI so `recall_toolkit_sync`
+ *  can execute immediately on this machine (returning null when the request
+ *  targets a DIFFERENT device and should be queued on the server instead). */
+type ToolkitRunner = (req: ToolkitSyncRequest) => Promise<string | null>;
+let toolkitRunner: ToolkitRunner | null = null;
+
+export function setToolkitRunner(fn: ToolkitRunner | null): void { toolkitRunner = fn; }
+
 /**
  * What a local-only tool says when a REMOTE caller reaches it by name.
  *
@@ -1081,6 +1101,7 @@ const RecallSecurityDismissSchema = z.object({
 });
 
 const TOOLKIT_TYPES = ['mcp', 'skill', 'command', 'agent', 'instructions'] as const;
+const TOOLKIT_TOOLS = ['claude', 'agy', 'opencode', 'codex', 'cursor', 'hermes', 'pi'] as const;
 
 const RecallToolkitStatusSchema = z.object({
   type: z.enum(TOOLKIT_TYPES).optional()
@@ -1089,11 +1110,23 @@ const RecallToolkitStatusSchema = z.object({
 
 const RecallToolkitSyncSchema = z.object({
   types: z.array(z.enum(TOOLKIT_TYPES)).optional()
-    .describe('Which artifact types to install. Omit for all of them.'),
+    .describe('Which artifact types to install (mcp, skill, command, agent, instructions). Omit for all of them.'),
   name: z.string().optional()
     .describe('Install ONE named artifact. Requires exactly one entry in `types`.'),
+  from_device: z.string().optional()
+    .describe('Only pull artifacts uploaded by this source device (e.g. "adi-pc"). Omit to pull from every device on the account.'),
   device: z.string().optional()
-    .describe('Hostname of the machine to install on. Omit to target EVERY device on the account.'),
+    .describe('Hostname/device id of the machine to install on. Omit to sync THIS machine immediately (local MCP) or target every device (remote MCP).'),
+  tools: z.array(z.enum(TOOLKIT_TOOLS)).optional()
+    .describe('Target AI tools to write into. Omit to target only tools installed on the target machine.'),
+  all_tools: z.boolean().optional().default(false)
+    .describe('Write into every supported tool even if not installed on the target machine yet.'),
+  explicit_mcps: z.array(z.string()).optional()
+    .describe('MCP server names to install even if registered only on another OS/platform.'),
+  dry_run: z.boolean().optional().default(false)
+    .describe('Preview what would be installed on this machine without writing files.'),
+  now: z.boolean().optional().default(true)
+    .describe('When running locally via stdio MCP for this machine, execute immediately instead of only queuing for the background daemon.'),
   scope: z.enum(['pull', 'fan_out']).optional().default('pull')
     .describe('pull = install what the account has onto the device(s), from the server (cross-device). fan_out = copy what a device already has between its own tools (single-machine).'),
 });
@@ -1244,6 +1277,10 @@ const LEAN_TOOLS = new Set([
   // Claude Code lets a model call only the tools it lists.
   'recall_message_send', 'recall_inbox', 'recall_session_status', 'recall_session_register',
   'recall_session_spawn',
+  // Cross-device and cross-tool toolkit sync (skills, MCPs, commands, agents,
+  // global CLAUDE.md / GEMINI.md / AGENTS.md). Listed in lean so an agent on
+  // a laptop can inspect and pull the user's setup from another PC directly.
+  'recall_toolkit_status', 'recall_toolkit_sync',
 ]);
 
 function toolProfile(): 'lean' | 'full' {
@@ -1286,6 +1323,7 @@ const WRITE_TOOLS = new Set<string>([
   'recall_inbox',              // marks the messages it returns as received
   'recall_session_register',
   'recall_session_spawn',       // starts a Claude session on this machine
+  'recall_toolkit_sync',        // installs/fans out toolkit artifacts or queues a cross-device sync intent
 ]);
 
 /** Writes that OVERWRITE or retire earlier state, rather than only adding to it. */
@@ -1313,6 +1351,7 @@ const IDEMPOTENT_TOOLS = new Set<string>([
   'recall_security_dismiss',
   'recall_reclassify',
   'recall_task_update',
+  'recall_toolkit_sync',
 ]);
 
 /**
@@ -2071,42 +2110,40 @@ secret. The dismissal syncs across devices.`,
       },
       {
         name: 'recall_toolkit_status',
-        description: `Which MCP servers, skills, commands and agents exist, on which AI tool, on which device.
+        description: `Which MCP servers, skills, commands, agents, and instruction files (CLAUDE.md, GEMINI.md, AGENTS.md) exist, on which AI tool, and on which device.
 
-Use it before recall_toolkit_sync to see what is missing where, and after, to
-confirm what landed. Counts are per (type, tool) and rows name the device that
-uploaded them, so you can tell "my laptop has it" from "my desktop has it".
-
-NOTE: the server holds an INVENTORY. MCP registrations carry enough to rebuild
-elsewhere; skills and agents do not (their file content is not uploaded), and
-this tool says which is which.`,
+Use it before recall_toolkit_sync to see what is on another PC (e.g. adi-pc) vs
+this machine, and after, to confirm what landed. Counts are per (type, tool) and
+by device, and report how many rows carry full rebuildable payloads (MCP specs,
+skill bodies + aux files, agent/command bodies, and global user instruction files).`,
         inputSchema: inputSchemaOf(RecallToolkitStatusSchema),
       },
       {
         name: 'recall_toolkit_sync',
-        description: `Install the account's MCP servers / skills / agents onto a device, or fan a device's own artifacts out across its tools.
+        description: `Sync skills, MCP servers, commands, agents, and global instruction files (CLAUDE.md, GEMINI.md, AGENTS.md) from your account / another PC onto this machine, or fan a device's own artifacts out across its tools.
 
-TWO DIFFERENT OPERATIONS — pick with \`scope\`:
+TWO OPERATIONS — pick with \`scope\`:
 
-  scope: 'pull'     Install what the ACCOUNT has onto the target device, sourced
-                    from the server. This is the cross-device one: it is what
-                    sets up a new laptop. Omit \`device\` to target every device.
+  scope: 'pull'     Install what the ACCOUNT (or one \`from_device\`) has onto the
+                    target device, sourced from the server. Cross-device setup:
+                    pulls skills (with scripts/references), MCPs, commands, agents,
+                    and global user instruction files without overwriting non-empty
+                    local files. Targets installed tools by default.
 
   scope: 'fan_out'  Copy what ONE device already has between that device's own
-                    tools (claude → codex → cursor …). Single machine only; it
-                    reads that machine's disk.
+                    tools (claude → agy → codex → opencode …). Single machine only.
 
 Examples:
-  everything, everywhere        { }
-  every MCP, everywhere         { types: ['mcp'] }
-  every MCP on one machine      { types: ['mcp'], device: 'my-laptop' }
-  one artifact                  { types: ['mcp'], name: 'acme-mcp' }
-  fan a machine's own set out   { scope: 'fan_out', device: 'my-laptop' }
+  sync everything from my PC onto this laptop   { from_device: 'adi-pc' }
+  preview what would sync from my PC            { from_device: 'adi-pc', dry_run: true }
+  sync only skills and global instructions      { types: ['skill', 'instructions'], from_device: 'adi-pc' }
+  sync one cross-platform MCP from Linux to Mac { types: ['mcp'], name: 'deckview', explicit_mcps: ['deckview'] }
+  queue a pull on another machine               { device: 'adi-pc', types: ['skill'] }
+  fan this machine's own tools out              { scope: 'fan_out' }
 
-The work is QUEUED, not done inline: the target device performs it on its next
-drain (the watch daemon polls, or run \`chat-recall toolkit drain\`). Only that
-device can write its own config files, so nothing else could do it. Read the
-outcome back with recall_toolkit_status.`,
+On a local stdio MCP server targeting this machine (default), this runs IMMEDIATELY
+and returns the installed/skipped summary. When targeting another device or over
+remote /mcp, it queues an intent drained by that machine's daemon (or \`chat-recall toolkit drain\`).`,
         inputSchema: inputSchemaOf(RecallToolkitSyncSchema),
       },
       {
@@ -5233,15 +5270,12 @@ async function dispatchTool(request: { params: { name: string; arguments?: unkno
         requireRemote();
         const types = params.type ? [params.type] : [...TOOLKIT_TYPES];
 
-        // Types the server cannot rebuild elsewhere. Saying so here stops an
-        // agent queueing a skill sync that can never land, and then reporting
-        // success because the queue accepted it.
         const REBUILDABLE: Record<string, string> = {
           mcp: 'yes — a registration is config, and the whole entry is stored',
-          skill: 'yes — the full file is stored, so it can be written on any machine',
+          skill: 'yes — full SKILL.md and auxiliary files are stored, so it can be written on any machine',
           agent: 'yes — the body is converted to each tool\'s own encoding (markdown or TOML)',
           command: 'yes — same as agents, converted per tool',
-          instructions: 'no, deliberately — a CLAUDE.md belongs to a repo, not to a machine',
+          instructions: 'yes for global user instructions (~/.claude/CLAUDE.md, ~/.gemini/GEMINI.md, ~/.codex/AGENTS.md, etc.); project-scoped repo files stay in their repos',
         };
 
         const lines: string[] = ['# Toolkit inventory', ''];
@@ -5257,6 +5291,7 @@ async function dispatchTool(request: { params: { name: string; arguments?: unkno
           const byTool = new Map<string, number>();
           const byDevice = new Map<string, number>();
           let rebuildable = 0;
+          let globalInstr = 0;
           for (const it of items) {
             let e: Record<string, unknown> = {};
             try { e = JSON.parse(it.extra_json || '{}'); } catch { /* row without extra */ }
@@ -5264,6 +5299,10 @@ async function dispatchTool(request: { params: { name: string; arguments?: unkno
             byDevice.set(String(e.syncedDeviceId || '?'), (byDevice.get(String(e.syncedDeviceId || '?')) || 0) + 1);
             if (type === 'mcp' && e.spec) rebuildable++;
             if ((type === 'skill' || type === 'agent' || type === 'command') && typeof e.body === 'string' && e.body) rebuildable++;
+            if (type === 'instructions' && e.scope === 'user') {
+              globalInstr++;
+              if (typeof e.body === 'string' && e.body.trim()) rebuildable++;
+            }
           }
           lines.push(`## ${type} — ${items.length}`);
           if (byTool.size) lines.push(`- by tool: ${[...byTool].map(([k, v]) => `${k} ${v}`).join(' · ')}`);
@@ -5277,9 +5316,12 @@ async function dispatchTool(request: { params: { name: string; arguments?: unkno
             lines.push(`- carrying a rebuild spec: ${rebuildable}/${items.length}`
               + (rebuildable < items.length ? ' — the rest need a re-index on their source device' : ''));
           }
+          if (type === 'instructions') {
+            lines.push(`- global user instructions carrying a full body: ${rebuildable}/${globalInstr} (project-scoped: ${items.length - globalInstr})`);
+          }
           lines.push('');
         }
-        lines.push('Queue an install with `recall_toolkit_sync`.');
+        lines.push('Sync onto this machine (or queue for another device) with `recall_toolkit_sync` (pass `from_device` to pull from one PC, e.g. `from_device: "adi-pc"`).');
         return { content: [{ type: 'text', text: lines.join('\n') }] };
       }
 
@@ -5290,26 +5332,64 @@ async function dispatchTool(request: { params: { name: string; arguments?: unkno
           // A bare name is ambiguous — a skill and an MCP can share one.
           return { content: [{ type: 'text', text: 'A `name` needs exactly one entry in `types`, so the artifact is unambiguous.' }] };
         }
+
+        // Local stdio MCP can execute directly on THIS machine (and supports dry_run).
+        if (toolkitRunner && (params.now !== false || params.dry_run)) {
+          const localResult = await toolkitRunner({
+            scope: params.scope,
+            types: params.types,
+            name: params.name,
+            fromDevice: params.from_device,
+            device: params.device,
+            tools: params.tools,
+            allTools: params.all_tools,
+            explicitMcps: params.explicit_mcps,
+            dryRun: params.dry_run,
+          });
+          if (localResult !== null) {
+            return { content: [{ type: 'text', text: localResult }] };
+          }
+        }
+
+        if (params.dry_run) {
+          return {
+            content: [{
+              type: 'text',
+              text: '`dry_run` inspects the target machine\'s local files, so it runs only on that machine (via local `chat-recall-mcp` or `chat-recall toolkit pull --dry-run`).',
+            }],
+          };
+        }
+
         if (params.scope === 'fan_out' && !params.device) {
-          // fan_out reads one machine's disk, so "every device" is meaningless.
+          // fan_out reads one machine's disk, so "every device" is meaningless remotely.
           return { content: [{ type: 'text', text: '`fan_out` copies between ONE machine\'s own tools — name the machine with `device`.' }] };
         }
 
         const body = params.scope === 'fan_out'
           ? { kind: 'sync_all', deviceId: params.device }
-          : { kind: 'pull', types: params.types, name: params.name, deviceId: params.device ?? null };
+          : {
+              kind: 'pull',
+              types: params.types,
+              name: params.name,
+              deviceId: params.device ?? null,
+              ...(params.from_device ? { fromDevice: params.from_device } : {}),
+              ...(params.tools?.length ? { tools: params.tools } : {}),
+              ...(params.all_tools ? { allTools: true } : {}),
+              ...(params.explicit_mcps?.length ? { explicit: params.explicit_mcps } : {}),
+            };
         const r = await remotePost<{ ok?: boolean; id?: string; error?: string }>('/api/sync-intents', body);
         if (!r.id) return { content: [{ type: 'text', text: `Queue refused it: ${r.error || 'unknown error'}` }] };
 
         const what = params.name ? `"${params.name}"`
           : params.types?.length ? params.types.join(', ')
           : 'every artifact type';
+        const from = params.from_device ? ` from ${params.from_device}` : '';
         const where = params.device ? `on ${params.device}` : 'on every device on this account';
         return {
           content: [{
             type: 'text',
             text: [
-              `Queued: ${params.scope === 'fan_out' ? 'fan out' : 'install'} ${what} ${where}.`,
+              `Queued: ${params.scope === 'fan_out' ? 'fan out' : 'install'} ${what}${from} ${where}.`,
               `Intent id: ${r.id}`,
               '',
               // The queue accepting is NOT the work happening. Saying so stops

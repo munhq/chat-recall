@@ -142,17 +142,55 @@ export interface DrainResult {
 }
 
 /** Run one intent and return the (status, result-json) to ack with. */
+export interface PullIntentOptions {
+  types?: SyncType[];
+  name?: string;
+  fromDevice?: string;
+  tools?: SyncTargetTool[];
+  allTools?: boolean;
+  explicit?: string[];
+  dryRun?: boolean;
+}
+
+/** Match an artifact row against a single requested name across all toolkit types. */
+export function matchesArtifactName(
+  row: { title: string; extra_json?: string | null },
+  targetName: string,
+): boolean {
+  try {
+    const e = JSON.parse(row.extra_json || '{}') as Record<string, unknown>;
+    const candidate = e.mcpName || e.skillName || e.agentName || e.commandName || e.filename || row.title;
+    return String(candidate) === targetName || row.title === targetName;
+  } catch {
+    return row.title === targetName;
+  }
+}
+
+/** Decode optional pull filters packed into `intent.from_tool` by `/api/sync-intents`. */
+export function parsePullIntentOptions(raw: string | null | undefined): Pick<PullIntentOptions, 'fromDevice' | 'tools' | 'allTools' | 'explicit'> {
+  if (!raw || !raw.trim().startsWith('{')) return {};
+  try {
+    const obj = JSON.parse(raw) as Record<string, unknown>;
+    return {
+      fromDevice: typeof obj.fromDevice === 'string' && obj.fromDevice.trim() ? obj.fromDevice.trim() : undefined,
+      tools: Array.isArray(obj.tools) ? obj.tools.map(String) as SyncTargetTool[] : undefined,
+      allTools: obj.allTools === true,
+      explicit: Array.isArray(obj.explicit) ? obj.explicit.map(String).filter(Boolean) : undefined,
+    };
+  } catch {
+    return {};
+  }
+}
+
 /**
  * Install what the account holds onto THIS machine, from one server.
  *
- * Fetches the toolkit inventory and hands it to the engine's executor. Only an
- * inventory travels, so what can actually be rebuilt is decided there — see
- * toolkit-pull.ts. A type the server cannot reconstruct is reported, never
- * silently dropped.
+ * Fetches the toolkit inventory and hands it to the engine's executor.
+ * A type or item that cannot be rebuilt is reported, never silently dropped.
  */
 async function runPull(
   base: string,
-  opts: { types?: SyncType[]; name?: string },
+  opts: PullIntentOptions,
 ): Promise<{ status: 'done' | 'error'; result: string }> {
   const { executePull } = await import('@chat-recall/engine/core/toolkit-pull.js');
   const { hostname } = await import('node:os');
@@ -170,16 +208,21 @@ async function runPull(
     } catch { /* one type failing must not abort the rest */ }
   }
 
-  const filtered = opts.name
-    ? rows.filter((r) => {
-        try { return (JSON.parse(r.extra_json || '{}').mcpName || r.title) === opts.name; }
-        catch { return r.title === opts.name; }
-      })
-    : rows;
+  const filtered = opts.name ? rows.filter((r) => matchesArtifactName(r, opts.name!)) : rows;
 
-  // An intent that names one server is the user choosing it, so it installs
-  // whatever platform registered it.
-  const report = executePull(filtered, { thisDeviceId: hostname(), types: wanted, explicit: opts.name ? [opts.name] : undefined });
+  const explicit = [
+    ...(opts.explicit ?? []),
+    ...(opts.name ? [opts.name] : []),
+  ];
+  const report = executePull(filtered, {
+    thisDeviceId: hostname(),
+    fromDevice: opts.fromDevice,
+    types: wanted,
+    tools: opts.tools,
+    installedOnly: !opts.allTools && !opts.tools?.length,
+    dryRun: opts.dryRun,
+    explicit: explicit.length ? explicit : undefined,
+  });
   const written = report.outcomes.filter((o) => o.status === 'written');
   const failed = report.outcomes.filter((o) => o.status === 'failed');
   return {
@@ -219,9 +262,11 @@ export async function runIntent(intent: PendingIntent, ctx: { base: string }): P
       // kind that can set up a machine that has nothing yet.
       const types = (intent.artifact_type || '')
         .split(',').map((t) => t.trim()).filter(Boolean) as SyncType[];
+      const extraOpts = parsePullIntentOptions(intent.from_tool);
       const r = await runPull(ctx.base, {
         types: types.length ? types : undefined,
         name: intent.name || undefined,
+        ...extraOpts,
       });
       return r;
     }

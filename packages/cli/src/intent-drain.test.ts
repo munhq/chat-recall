@@ -11,7 +11,7 @@ import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, rmSync
 import { dirname } from 'node:path';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { applyCodeRecommendation, runIntent, type PendingIntent } from './intent-drain.js';
+import { applyCodeRecommendation, matchesArtifactName, parsePullIntentOptions, runIntent, type PendingIntent } from './intent-drain.js';
 import { homeEnvSnapshot, restoreHomeEnv, useHomeDir } from '@chat-recall/engine/test-support/home-env.js';
 
 const RULE = 'Never commit a generated file without re-stamping its hash.';
@@ -108,5 +108,27 @@ describe('a remove intent runs on the device that holds the artifact', () => {
     const out = await runIntent(remove('instructions', 'CLAUDE.md'), { base: 'https://example.invalid' });
     expect(out.status).toBe('error');
     expect(existsSync(file)).toBe(true);
+  });
+});
+
+describe('pull intent helpers', () => {
+  test('matchesArtifactName checks skillName, agentName, commandName, filename and mcpName', () => {
+    expect(matchesArtifactName({ title: 'x', extra_json: JSON.stringify({ skillName: 'intent' }) }, 'intent')).toBe(true);
+    expect(matchesArtifactName({ title: 'x', extra_json: JSON.stringify({ agentName: 'auditor' }) }, 'auditor')).toBe(true);
+    expect(matchesArtifactName({ title: 'x', extra_json: JSON.stringify({ commandName: 'review' }) }, 'review')).toBe(true);
+    expect(matchesArtifactName({ title: 'x', extra_json: JSON.stringify({ filename: 'GEMINI.md' }) }, 'GEMINI.md')).toBe(true);
+    expect(matchesArtifactName({ title: 'x', extra_json: JSON.stringify({ mcpName: 'github' }) }, 'github')).toBe(true);
+    expect(matchesArtifactName({ title: 'x', extra_json: JSON.stringify({ skillName: 'other' }) }, 'intent')).toBe(false);
+  });
+
+  test('parsePullIntentOptions decodes JSON pull options and ignores plain strings', () => {
+    expect(parsePullIntentOptions(null)).toEqual({});
+    expect(parsePullIntentOptions('claude')).toEqual({});
+    expect(parsePullIntentOptions(JSON.stringify({ fromDevice: 'adi-pc', tools: ['claude', 'agy'], allTools: true, explicit: ['deckview'] }))).toEqual({
+      fromDevice: 'adi-pc',
+      tools: ['claude', 'agy'],
+      allTools: true,
+      explicit: ['deckview'],
+    });
   });
 });

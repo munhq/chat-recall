@@ -115,6 +115,11 @@ describe('MCP tool registry consistency', () => {
     expect(neverAutoAllow.filter((t) => !leanListed.includes(t))).toEqual([]);
   });
 
+  test('the toolkit sync tools are LISTED by the default lean profile and annotated as writer', () => {
+    expect(leanListed).toContain('recall_toolkit_status');
+    expect(leanListed).toContain('recall_toolkit_sync');
+  });
+
   test('every lean-listed tool exists', () => {
     expect(leanListed.filter((t) => !defined.includes(t))).toEqual([]);
   });

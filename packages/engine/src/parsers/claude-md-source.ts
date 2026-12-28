@@ -32,11 +32,56 @@ import type {
 import { splitByHeaders } from '../core/utils.js';
 import { claudeBackend as CLAUDE } from '../core/backends/claude.js';
 import { agyBackend as AGY } from '../core/backends/agy.js';
+import { codexBackend as CODEX } from '../core/backends/codex.js';
+import { piBackend as PI } from '../core/backends/pi.js';
+import { cursorHomeDir } from '../core/tool-paths.js';
 import { isSourceEnabled } from '../core/settings.js';
 import { opencodeBackend as OPENCODE } from '../core/backends/opencode.js';
 import { resolveProjectDirName } from '../core/project-dir-name.js';
+import { redactInlineSecrets } from '../core/redact-inline.js';
 
 const MAX_CHUNK_CHARS = 2000;
+const MAX_BODY_CHARS = 512 * 1024;
+
+function rebuildBody(content: string): Record<string, unknown> {
+  const { text, redacted } = redactInlineSecrets(content);
+  const out: Record<string, unknown> = {};
+  if (text.length > MAX_BODY_CHARS) {
+    out.body = text.slice(0, MAX_BODY_CHARS);
+    out.bodyTruncated = true;
+  } else {
+    out.body = text;
+  }
+  if (redacted) out.bodySecretsRedacted = true;
+  return out;
+}
+
+type InstructionTool = 'claude' | 'agy' | 'opencode' | 'codex' | 'cursor' | 'pi';
+
+interface GlobalInstructionCandidate {
+  path: string;
+  filename: string;
+  tool: InstructionTool;
+  idSuffix?: string;
+}
+
+/**
+ * Tool-global user instruction files (machine-level, NOT tied to one git repo).
+ * These are what cross-device toolkit sync replicates between PCs.
+ */
+function globalInstructionFiles(): GlobalInstructionCandidate[] {
+  const home = homedir();
+  return [
+    { path: join(CLAUDE.homeDir(), 'CLAUDE.md'), filename: 'CLAUDE.md', tool: 'claude' },
+    { path: join(AGY.sharedRootDir(), 'GEMINI.md'), filename: 'GEMINI.md', tool: 'agy' },
+    { path: join(AGY.homeDir(), 'GEMINI.md'), filename: 'GEMINI.md', tool: 'agy', idSuffix: 'cli' },
+    { path: join(AGY.homeDir(), 'AGENTS.md'), filename: 'AGENTS.md', tool: 'agy' },
+    { path: join(CODEX.homeDir(), 'AGENTS.md'), filename: 'AGENTS.md', tool: 'codex' },
+    { path: join(home, '.config', 'opencode', 'AGENTS.md'), filename: 'AGENTS.md', tool: 'opencode' },
+    { path: join(cursorHomeDir(), 'AGENTS.md'), filename: 'AGENTS.md', tool: 'cursor' },
+    { path: join(PI.homeDir(), 'AGENTS.md'), filename: 'AGENTS.md', tool: 'pi' },
+  ];
+}
 
 /**
  * The set of agent-instruction filenames we recognize, with the tool they
@@ -155,14 +200,25 @@ export class ClaudeMdSource implements MemorySource {
     const seen = new Set<string>();
     const seenKey = (path: string, tool: string) => `${tool}:${path}`;
 
-    // 1) Global notes in $HOME — only CLAUDE.md is conventional there, but
-    //    look for the others too in case the user has them.
+    // 1) Tool-global user instruction files (~/.claude/CLAUDE.md, ~/.gemini/GEMINI.md,
+    //    ~/.gemini/antigravity-cli/AGENTS.md, ~/.codex/AGENTS.md, ~/.config/opencode/AGENTS.md, ...).
+    //    These are machine/user-scoped (not tied to one repo) and sync across devices.
+    for (const g of globalInstructionFiles()) {
+      const key = seenKey(g.path, g.tool);
+      if (existsSync(g.path) && !seen.has(key)) {
+        seen.add(key);
+        const item = this.fileToItem(g.path, g.filename, g.tool, { scope: 'user', idSuffix: g.idSuffix });
+        if (item) yield item;
+      }
+    }
+
+    // 1b) Global notes directly in $HOME (~/CLAUDE.md, ~/GEMINI.md, ~/AGENTS.md).
     for (const note of NOTE_FILES) {
       const p = join(homedir(), note.filename);
       const key = seenKey(p, note.tool);
       if (existsSync(p) && !seen.has(key)) {
         seen.add(key);
-        const item = this.fileToItem(p, note.filename, note.tool);
+        const item = this.fileToItem(p, note.filename, note.tool, { scope: 'user', idSuffix: 'home' });
         if (item) yield item;
       }
     }
@@ -268,31 +324,37 @@ export class ClaudeMdSource implements MemorySource {
   private fileToItem(
     filePath: string,
     filename: string,
-    tool: 'claude' | 'agy' | 'opencode' | 'codex',
+    tool: InstructionTool,
+    opts?: { scope?: 'user' | 'project'; idSuffix?: string },
   ): MemoryItem | null {
     try {
       const stat = statSync(filePath);
-      const projectDir = dirname(filePath);
-      const projectName = basename(projectDir);
-
-      // Derive project path from filesystem
-      const projectPath = projectDir;
-
+      const scope = opts?.scope ?? 'project';
       const content = readFileSync(filePath, 'utf-8');
+      // A 0-byte or whitespace-only global file (e.g. a placeholder ~/.gemini/GEMINI.md)
+      // has nothing to sync and must not mask a real file on another device.
+      if (scope === 'user' && !content.trim()) return null;
+
+      const projectDir = dirname(filePath);
+      const projectName = scope === 'user' ? 'global' : basename(projectDir);
+      const projectPath = scope === 'user' ? '' : projectDir;
+
       const firstLine = content.split('\n')
         .find(l => l.trim() && !l.startsWith('#'))
         ?.trim()
         ?.slice(0, 200) || `${filename} for ${projectName}`;
 
-      // Preserve historical id for CLAUDE.md (so existing links keep
-      // resolving). Other note types use a tool-suffixed id to avoid
-      // collisions when both files exist in the same project.
-      const id = tool === 'claude' ? projectName : `${projectName}_${tool}`;
+      // Preserve historical id for project CLAUDE.md (so existing links keep
+      // resolving). User-global files use a deterministic `global_<tool>_<file>`
+      // id so they never collide with a repo directory name like `.claude` or `opencode`.
+      const id = scope === 'user'
+        ? `global_${tool}_${filename.toLowerCase().replace(/[^a-z0-9]+/g, '_')}${opts?.idSuffix ? `_${opts.idSuffix}` : ''}`
+        : (tool === 'claude' ? projectName : `${projectName}_${tool}`);
 
       return {
         id,
         sourceType: 'claude_md',
-        title: `${filename} - ${projectName}`,
+        title: scope === 'user' ? filename : `${filename} - ${projectName}`,
         projectPath,
         filePath,
         mtime: stat.mtimeMs,
@@ -300,6 +362,8 @@ export class ClaudeMdSource implements MemorySource {
         extra: {
           tool,
           filename,
+          scope,
+          ...rebuildBody(content),
         },
       };
     } catch {

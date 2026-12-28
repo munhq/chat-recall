@@ -2702,11 +2702,11 @@ async function pushToolkitToServer(): Promise<void> {
 toolkit
   .command('sync')
   .description('Fan every artifact out to every tool that is missing it (runs locally now)')
-  .option('--types <list>', 'comma-separated subset: skill,mcp,command,agent')
+  .option('--types <list>', 'comma-separated subset: skill,mcp,command,agent,instructions')
   .action(async (options: { types?: string }) => {
     const { executeSyncAll } = await import('@chat-recall/engine/core/toolkit-sync.js');
     const types = options.types
-      ? options.types.split(',').map(s => s.trim()).filter(Boolean) as Array<'skill' | 'mcp' | 'command' | 'agent'>
+      ? options.types.split(',').map(s => s.trim()).filter(Boolean) as Array<'skill' | 'mcp' | 'command' | 'agent' | 'instructions'>
       : undefined;
     const r = await executeSyncAll(types);
     for (const c of r.copied) console.log(chalk.green(`  + ${c.type} ${c.name} → ${c.toTool}`) + chalk.dim(`  ${c.path || ''}`));
@@ -2718,12 +2718,15 @@ toolkit
 toolkit
   .command('pull')
   .description('Install artifacts this device is missing, from the server (cross-device setup)')
-  .option('--types <list>', 'comma-separated subset: mcp')
+  .option('--types <list>', 'comma-separated subset: skill,mcp,command,agent,instructions')
+  .option('--from-device <id>', 'pull only artifacts uploaded by this source device (e.g. adi-pc)')
+  .option('--tools <list>', 'comma-separated target tools (defaults to tools installed on this machine)')
+  .option('--all-tools', 'install into every supported tool even if not installed here')
   .option('--dry-run', 'report what would change, write nothing')
   .option('--mcp <names>', 'comma-separated MCP servers to install even if only another platform registered them')
-  .action(async (options: { types?: string; dryRun?: boolean; mcp?: string }) => {
+  .action(async (options: { types?: string; fromDevice?: string; tools?: string; allTools?: boolean; dryRun?: boolean; mcp?: string }) => {
     const { loadAllCredentials } = await import('./sync-client.js');
-    const { executePull } = await import('@chat-recall/engine/core/toolkit-pull.js');
+    const { executePull, installedTargetTools } = await import('@chat-recall/engine/core/toolkit-pull.js');
     const { hostname } = await import('node:os');
 
     const targets = loadAllCredentials();
@@ -2733,7 +2736,7 @@ toolkit
     }
 
     // Every logged-in server, so a self-host target and the hosted one both
-    // contribute. Rows collide by MCP name and the planner keeps the richest.
+    // contribute. Rows collide by name and the planner keeps the richest.
     const rows: RemoteArtifactRow[] = [];
     for (const t of targets) {
       for (const type of ['mcp', 'skill', 'agent', 'command', 'instructions']) {
@@ -2757,8 +2760,24 @@ toolkit
     const types = options.types
       ? options.types.split(',').map(x => x.trim()).filter(Boolean) as Array<'skill' | 'mcp' | 'command' | 'agent' | 'instructions'>
       : undefined;
+    const tools = options.tools
+      ? options.tools.split(',').map(x => x.trim()).filter(Boolean) as Array<'claude' | 'agy' | 'opencode' | 'codex' | 'cursor' | 'hermes' | 'pi'>
+      : undefined;
     const explicit = options.mcp ? options.mcp.split(',').map((x) => x.trim()).filter(Boolean) : undefined;
-    const report = executePull(rows, { thisDeviceId: hostname(), types, dryRun: options.dryRun, explicit });
+    const installedOnly = !options.allTools && !tools?.length;
+    const activeTools = tools?.length ? tools : (installedOnly ? installedTargetTools() : undefined);
+    if (activeTools?.length) {
+      console.log(chalk.dim(`Target tools: ${activeTools.join(', ')}${options.fromDevice ? ` · from device: ${options.fromDevice}` : ''}`));
+    }
+    const report = executePull(rows, {
+      thisDeviceId: hostname(),
+      fromDevice: options.fromDevice,
+      types,
+      tools,
+      installedOnly,
+      dryRun: options.dryRun,
+      explicit,
+    });
 
     const written = report.outcomes.filter(o => o.status === 'written');
     const present = report.outcomes.filter(o => o.status === 'present');
@@ -2782,23 +2801,25 @@ toolkit
       + ` · skipped: ${skipped.length}`,
     ));
 
+    if (!options.dryRun && written.length > 0) await pushToolkitToServer();
+
     // Env values never leave the source machine, so say which ones to set here
     // rather than leaving a registration that fails on first use.
-    const needs = collectEnvNeeds(written);
+    const writtenMcps = written.filter(o => o.type === 'mcp');
+    const needs = collectEnvNeeds(writtenMcps);
     if (needs.length) {
       console.log('');
-      for (const line of renderEnvNeeds(needs, written.length)) console.log(line);
+      for (const line of renderEnvNeeds(needs, writtenMcps.length)) console.log(line);
     }
 
     // NAME what could not travel. A partial sync reported as a success is why
     // nobody checks a sync report twice.
     if (report.unsupported.length) {
       console.log('');
-      console.log(chalk.dim('Not installable from the server yet:'));
+      console.log(chalk.dim('Not pulled:'));
       for (const u of report.unsupported) {
         console.log(chalk.dim(`  ${u.type} (${u.rows} on the server) — ${u.reason}`));
       }
-      console.log(chalk.dim('  Those need artifact content upload; the server holds an inventory only.'));
     }
   });
 

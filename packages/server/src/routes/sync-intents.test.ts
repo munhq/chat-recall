@@ -186,4 +186,26 @@ describe('POST /api/sync-intents (remove)', () => {
     const other = await request(app).get('/api/sync-intents/pending?deviceId=another-device&limit=100');
     expect((other.body.intents as any[]).find(i => i.id === enq.body.id)).toBeUndefined();
   });
+
+  test('a pull intent carries fromDevice, tools, allTools, and explicit options through to pending', async () => {
+    const enq = await request(app).post('/api/sync-intents').send({
+      kind: 'pull',
+      types: ['skill', 'instructions'],
+      deviceId: 'laptop-1',
+      fromDevice: 'adi-pc',
+      tools: ['claude', 'agy'],
+      explicit: ['deckview'],
+    });
+    expect(enq.status).toBe(200);
+    const pending = await request(app).get('/api/sync-intents/pending?deviceId=laptop-1&limit=100');
+    const row = (pending.body.intents as any[]).find(i => i.id === enq.body.id);
+    expect(row).toBeDefined();
+    expect(row.kind).toBe('pull');
+    expect(row.artifact_type).toBe('skill,instructions');
+    expect(JSON.parse(row.from_tool)).toEqual({
+      fromDevice: 'adi-pc',
+      tools: ['claude', 'agy'],
+      explicit: ['deckview'],
+    });
+  });
 });

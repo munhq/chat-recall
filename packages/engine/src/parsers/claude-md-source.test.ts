@@ -61,4 +61,26 @@ describe('ClaudeMdSource', () => {
   test('returns empty for a search dir with nothing in it', async () => {
     expect(await collect(tmp)).toEqual([]);
   });
+
+  test('discovers tool-global user instruction files with full redacted body and skips empty ones', async () => {
+    mkdirSync(join(tmpHome, '.claude'), { recursive: true });
+    mkdirSync(join(tmpHome, '.gemini'), { recursive: true });
+    mkdirSync(join(tmpHome, '.codex'), { recursive: true });
+    writeFileSync(join(tmpHome, '.claude', 'CLAUDE.md'), '# Global Claude Rules\nAlways write tests.');
+    writeFileSync(join(tmpHome, '.gemini', 'GEMINI.md'), '# Global Gemini Rules\nPrefer concise plans.');
+    writeFileSync(join(tmpHome, '.codex', 'AGENTS.md'), '   \n  '); // whitespace-only: must be skipped
+
+    const items = await collect(tmp);
+    const claudeGlobal = items.find(i => i.extra?.tool === 'claude' && i.extra?.scope === 'user');
+    const geminiGlobal = items.find(i => i.extra?.tool === 'agy' && i.extra?.filename === 'GEMINI.md' && i.extra?.scope === 'user');
+    const codexGlobal = items.find(i => i.extra?.tool === 'codex' && i.extra?.scope === 'user');
+
+    expect(claudeGlobal).toBeDefined();
+    expect(claudeGlobal!.extra.body).toContain('Always write tests.');
+    expect(claudeGlobal!.projectPath).toBe('');
+
+    expect(geminiGlobal).toBeDefined();
+    expect(geminiGlobal!.extra.body).toContain('Prefer concise plans.');
+    expect(codexGlobal).toBeUndefined();
+  });
 });

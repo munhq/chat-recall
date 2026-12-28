@@ -9,6 +9,7 @@
  */
 
 import express from 'express';
+import { basename } from 'node:path';
 import { createStore, copyArtifactToTool, rowFromStore, currentTenant, createControlPlane } from '../imports.js';
 import type { SourceType } from '../imports.js';
 import { requireLocalMode } from '../util/mode.js';
@@ -31,6 +32,16 @@ function isToolkitType(t: string): t is ToolkitType {
   return (VALID_TOOLKIT_TYPES as readonly string[]).includes(t);
 }
 
+/**
+ * Map a toolkit API type to its underlying `memory_metadata.source_type`.
+ * Instruction files (CLAUDE.md, GEMINI.md, AGENTS.md) are indexed by
+ * `ClaudeMdSource` under the legacy `claude_md` source_type for back-compat,
+ * while the Toolkit API and UI expose them under `instructions`.
+ */
+function storeTypeFor(t: ToolkitType): SourceType {
+  return (t === 'instructions' ? 'claude_md' : t) as SourceType;
+}
+
 // GET /api/toolkit/status — counts per (type, tool) so the UI can render
 // "skill: 43 claude · 43 opencode · 0 codex" without listing items.
 router.get('/status', async (_req, res) => {
@@ -40,7 +51,7 @@ router.get('/status', async (_req, res) => {
     for (const t of VALID_TOOLKIT_TYPES) {
       out[t] = Object.fromEntries(TARGET_TOOLS.map((tool) => [tool, 0]));
       // Paged (1000-row chunks) with the pre-existing 5k cap — flat memory.
-      const items = await listItemsPaged(store, t as SourceType, { cap: 5000, context: 'toolkit-status' });
+      const items = await listItemsPaged(store, storeTypeFor(t), { cap: 5000, context: 'toolkit-status' });
       for (const it of items) {
         let tool = 'claude';
         try { tool = JSON.parse(it.extra_json || '{}').tool || 'claude'; } catch {}
@@ -66,7 +77,7 @@ router.get('/browse/:type', async (req, res) => {
 
   const store = await createStore();
   try {
-    let items = await store.listItems(type as SourceType, limit + offset + 100, 0);
+    let items = await store.listItems(storeTypeFor(type), limit + offset + 100, 0);
     if (toolFilter && toolFilter !== 'all') {
       items = items.filter(it => {
         try { return (JSON.parse(it.extra_json || '{}').tool || 'claude') === toolFilter; }
@@ -89,7 +100,7 @@ router.get('/item/:type/:id', async (req, res) => {
   }
   const store = await createStore();
   try {
-    const item = await store.getItem(id, type as SourceType);
+    const item = await store.getItem(id, storeTypeFor(type));
     if (!item) return res.status(404).json({ error: 'Not found' });
     res.json(item);
   } catch (error) {
@@ -135,7 +146,7 @@ router.post('/promote', requireLocalMode, express.json(), async (req, res) => {
 
   const store = await createStore();
   try {
-    const item = await store.getItem(sourceId, type as SourceType);
+    const item = await store.getItem(sourceId, storeTypeFor(type));
     if (!item) return res.status(404).json({ error: 'Source item not found' });
 
     let extra: Record<string, unknown> = {};
@@ -230,9 +241,13 @@ router.get('/matrix', async (_req, res) => {
     }
 
     for (const type of types) {
-      // Paged in 1000-row chunks, 20k hard cap (was a single 100k fetch) —
-      // the helper warns when the cap truncates the matrix for a tenant.
-      const rows = await listItemsPaged(store, type as SourceType, { cap: 20_000, context: 'toolkit-matrix' });
+      // For instructions, the cross-device matrix tracks user-global files
+      // (project_id = '' — ~/.claude/CLAUDE.md, ~/.gemini/GEMINI.md, ~/.codex/AGENTS.md, ...),
+      // not hundreds of repo-local worktree CLAUDE.md files. Using listItemsByProjectId
+      // hits idx_mm_project_newest directly and keeps the matrix query bounded.
+      const rows = type === 'instructions'
+        ? await store.listItemsByProjectId('claude_md', '', 500)
+        : await listItemsPaged(store, storeTypeFor(type), { cap: 20_000, context: 'toolkit-matrix' });
       for (const row of rows) {
         let extra: any = {};
         try { extra = JSON.parse(row.extra_json || '{}'); } catch { /* skip */ }
@@ -240,8 +255,11 @@ router.get('/matrix', async (_req, res) => {
         // out of the matrix so the UI never offers to fan them out.
         if (extra.readonly || extra.shared) continue;
         const tool = String(extra.tool || 'claude');
-        const name = String(extra[NAME_FIELD[type]] || row.title);
-        if (!name) continue;
+        const rawName = String(extra[NAME_FIELD[type]] || row.title);
+        if (!rawName) continue;
+        const name = type === 'instructions' && extra.scope !== 'user' && row.project_path
+          ? `${basename(row.project_path)}/${rawName}`
+          : rawName;
         const deviceId = String(extra.syncedDeviceId || 'local');
         deviceSet.add(deviceId);
 
@@ -324,7 +342,7 @@ router.post('/sync-all', requireLocalMode, express.json(), async (req, res) => {
       // Index every (name, tool) → row for this type. Read-only rows
       // (Codex .system, plugin-bundled, shared ~/.agents) never act as a
       // source, so they're skipped entirely. Paged, 20k cap (warns on truncate).
-      const rows = await listItemsPaged(store, type as SourceType, { cap: 20_000, context: 'toolkit-sync-plan' });
+      const rows = await listItemsPaged(store, storeTypeFor(type), { cap: 20_000, context: 'toolkit-sync-plan' });
       const byName = new Map<string, Partial<Record<TargetTool, any>>>();
       for (const row of rows) {
         if (isReadonlyRow(row)) continue;
@@ -356,7 +374,7 @@ router.post('/sync-all', requireLocalMode, express.json(), async (req, res) => {
     const rowsByType = new Map<string, Awaited<ReturnType<typeof listItemsPaged>>>();
     for (const entry of plan) {
       // Same paged bounded scan as the planning pass above (20k cap + warn).
-      if (!rowsByType.has(entry.type)) rowsByType.set(entry.type, await listItemsPaged(store, entry.type as SourceType, { cap: 20_000, context: 'toolkit-sync-exec' }));
+      if (!rowsByType.has(entry.type)) rowsByType.set(entry.type, await listItemsPaged(store, storeTypeFor(entry.type), { cap: 20_000, context: 'toolkit-sync-exec' }));
       const sourceRow = rowsByType.get(entry.type)!
         .find(r => {
           if (isReadonlyRow(r)) return false;

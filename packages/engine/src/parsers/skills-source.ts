@@ -24,9 +24,9 @@
  * carry extra.readonly so the UI never offers to overwrite or promote them.
  */
 
-import { existsSync, readdirSync, readFileSync, statSync } from 'fs';
+import { existsSync, lstatSync, readdirSync, readFileSync, statSync } from 'fs';
 import { homedir } from 'os';
-import { join, basename } from 'path';
+import { join, basename, posix } from 'path';
 
 import type {
   MemorySource,
@@ -58,6 +58,10 @@ const MAX_CHUNK_CHARS = 2000;
  * keeps its cap and the rebuild body is stored whole, redacted.
  */
 const MAX_BODY_CHARS = 512 * 1024;   // the largest real skill measured is 139KB
+const MAX_AUX_TOTAL_CHARS = 256 * 1024;
+const MAX_AUX_FILE_CHARS = 64 * 1024;
+const MAX_AUX_FILES = 40;
+const SKIP_AUX_DIRS = new Set(['.git', 'node_modules', '__pycache__', '.venv']);
 
 function rebuildBody(content: string): Record<string, unknown> {
   const { text, redacted } = redactInlineSecrets(content);
@@ -71,6 +75,60 @@ function rebuildBody(content: string): Record<string, unknown> {
   }
   if (redacted) out.bodySecretsRedacted = true;
   return out;
+}
+
+/**
+ * Collect small UTF-8 text auxiliary files inside a skill directory (references/,
+ * scripts/, templates/, etc.) so cross-device pull restores the complete skill
+ * pack instead of only SKILL.md. Skips symlinks, binary files, and oversized
+ * assets. Every file is redacted before leaving the machine.
+ */
+function collectAuxFiles(skillDir: string): {
+  files: Record<string, string>;
+  redacted: boolean;
+  truncated: boolean;
+} {
+  const files: Record<string, string> = {};
+  let totalChars = 0;
+  let fileCount = 0;
+  let redacted = false;
+  let truncated = false;
+
+  const walk = (absDir: string, relPrefix: string, depth: number) => {
+    if (depth > 4) return;
+    let entries: string[];
+    try { entries = readdirSync(absDir).sort(); } catch { return; }
+    for (const entry of entries) {
+      if (relPrefix === '' && entry === 'SKILL.md') continue;
+      if (SKIP_AUX_DIRS.has(entry) || entry.startsWith('.DS_Store')) continue;
+      const absPath = join(absDir, entry);
+      let lst;
+      try { lst = lstatSync(absPath); } catch { continue; }
+      if (lst.isSymbolicLink()) continue;
+      const rel = relPrefix ? posix.join(relPrefix, entry) : entry;
+      if (lst.isDirectory()) {
+        walk(absPath, rel, depth + 1);
+        continue;
+      }
+      if (!lst.isFile()) continue;
+      if (fileCount >= MAX_AUX_FILES) { truncated = true; continue; }
+      if (lst.size > MAX_AUX_FILE_CHARS) { truncated = true; continue; }
+      let buf: Buffer;
+      try { buf = readFileSync(absPath); } catch { continue; }
+      // Binary guard: skip files with NUL bytes.
+      if (buf.includes(0)) continue;
+      const text = buf.toString('utf-8');
+      const r = redactInlineSecrets(text);
+      if (r.redacted) redacted = true;
+      if (totalChars + r.text.length > MAX_AUX_TOTAL_CHARS) { truncated = true; continue; }
+      files[rel] = r.text;
+      totalChars += r.text.length;
+      fileCount++;
+    }
+  };
+
+  walk(skillDir, '', 0);
+  return { files, redacted, truncated };
 }
 
 // TWO ANTIGRAVITY ROOTS, both read. ~/.gemini/antigravity-cli/skills is its
@@ -208,6 +266,8 @@ export class SkillsSource implements MemorySource {
         }
       } catch {}
 
+      const bodyExtra = rebuildBody(content);
+      const aux = collectAuxFiles(skillDir);
       const extra: Record<string, unknown> = {
         tool: root.tool,
         skillName,
@@ -216,8 +276,13 @@ export class SkillsSource implements MemorySource {
         subdirs,
         // The whole file, so another machine can rebuild this skill. The
         // search chunk below stays capped at 2000 chars; this does not.
-        ...rebuildBody(content),
+        ...bodyExtra,
       };
+      if (Object.keys(aux.files).length > 0) {
+        extra.files = aux.files;
+        if (aux.truncated) extra.filesTruncated = true;
+        if (aux.redacted) extra.bodySecretsRedacted = true;
+      }
       // Bundled/system/plugin skills are read-only: never a sync target and
       // never offered for promotion. Shared skills live in the tool-neutral
       // location every tool already reads.

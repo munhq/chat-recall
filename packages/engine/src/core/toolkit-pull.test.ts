@@ -7,12 +7,15 @@
  * honest about what it cannot rebuild.
  */
 
-import { describe, expect, test } from 'vitest';
+import { describe, expect, test, beforeEach, afterEach } from 'vitest';
 
-import { basename } from 'node:path';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { basename, join } from 'node:path';
 
-import { entryFromSpec, executePull, planPull, platformRefusal, portableCommand, type RemoteArtifactRow } from './toolkit-pull.js';
+import { entryFromSpec, executePull, installedTargetTools, planPull, platformRefusal, portableCommand, type RemoteArtifactRow } from './toolkit-pull.js';
 import { isOnPath } from './which.js';
+import { homeEnvSnapshot, restoreHomeEnv, useHomeDir } from '../test-support/home-env.js';
 
 const row = (type: string, name: string, extra: Record<string, unknown>): RemoteArtifactRow => ({
   id: `${name}-${type}`,
@@ -300,5 +303,116 @@ describe('planPull — agents and commands through the codec', () => {
     const rows = [{ id: 'i', title: 'CLAUDE.md', source_type: 'instructions', extra_json: '{}' }];
     const { unsupported } = planPull(rows);
     expect(unsupported.find(u => u.type === 'instructions')?.reason).toMatch(/repo, not to a machine/);
+  });
+});
+
+describe('cross-device pull: global instructions, skill aux files, fromDevice and installedOnly', () => {
+  let tmpHome: string;
+  const origHome = homeEnvSnapshot();
+  beforeEach(() => {
+    tmpHome = mkdtempSync(join(tmpdir(), 'tkpull-'));
+    useHomeDir(tmpHome);
+  });
+  afterEach(() => {
+    restoreHomeEnv(origHome);
+    rmSync(tmpHome, { recursive: true, force: true });
+  });
+
+  test('pulls global user CLAUDE.md, GEMINI.md, AGENTS.md and fills empty placeholders without overwriting non-empty files', () => {
+    mkdirSync(join(tmpHome, '.claude'), { recursive: true });
+    mkdirSync(join(tmpHome, '.gemini'), { recursive: true });
+    mkdirSync(join(tmpHome, '.codex'), { recursive: true });
+    // Existing non-empty CLAUDE.md must NOT be overwritten; 0-byte GEMINI.md MUST be populated.
+    writeFileSync(join(tmpHome, '.claude', 'CLAUDE.md'), '# Local Laptop Claude Rules\n');
+    writeFileSync(join(tmpHome, '.gemini', 'GEMINI.md'), '');
+
+    const rows: RemoteArtifactRow[] = [
+      row('claude_md', 'CLAUDE.md', {
+        tool: 'claude', filename: 'CLAUDE.md', scope: 'user', syncedDeviceId: 'adi-pc',
+        body: '# PC Claude Rules\nUse desk.',
+      }),
+      row('claude_md', 'GEMINI.md', {
+        tool: 'agy', filename: 'GEMINI.md', scope: 'user', syncedDeviceId: 'adi-pc',
+        body: '# PC Gemini Rules\nPrefer short answers.',
+      }),
+      row('claude_md', 'CLAUDE.md - some-repo', {
+        tool: 'claude', filename: 'CLAUDE.md', scope: 'project', syncedDeviceId: 'adi-pc',
+        body: '# Repo specific rules',
+      }),
+    ];
+
+    const report = executePull(rows, {
+      fromDevice: 'adi-pc',
+      types: ['instructions'],
+      installedOnly: true,
+    });
+
+    // Local non-empty CLAUDE.md kept untouched.
+    expect(readFileSync(join(tmpHome, '.claude', 'CLAUDE.md'), 'utf-8')).toBe('# Local Laptop Claude Rules\n');
+    expect(report.outcomes.find(o => o.tool === 'claude' && o.name === 'CLAUDE.md')?.status).toBe('present');
+
+    // Empty GEMINI.md populated from PC.
+    expect(readFileSync(join(tmpHome, '.gemini', 'GEMINI.md'), 'utf-8')).toContain('Prefer short answers.');
+    expect(report.outcomes.find(o => o.tool === 'agy' && o.name === 'GEMINI.md')?.status).toBe('written');
+
+    // Codex receives fallback global rules in ~/.codex/AGENTS.md.
+    expect(readFileSync(join(tmpHome, '.codex', 'AGENTS.md'), 'utf-8')).toContain('Use desk.');
+    // Uninstalled tools (hermes, pi, cursor, opencode) were NOT created.
+    expect(existsSync(join(tmpHome, '.cursor'))).toBe(false);
+    expect(existsSync(join(tmpHome, '.config', 'opencode'))).toBe(false);
+
+    // Project-scoped row stays reported as repo-scoped.
+    expect(report.unsupported.find(u => u.type === 'instructions')?.rows).toBe(1);
+  });
+
+  test('fromDevice filters rows to only the requested PC and installedOnly skips uninstalled tools', () => {
+    mkdirSync(join(tmpHome, '.claude'), { recursive: true });
+    expect(installedTargetTools()).toEqual(['claude']);
+
+    const rows: RemoteArtifactRow[] = [
+      row('skill', 'from-pc', { skillName: 'from-pc', tool: 'claude', syncedDeviceId: 'adi-pc', body: '# PC Skill' }),
+      row('skill', 'from-other', { skillName: 'from-other', tool: 'claude', syncedDeviceId: 'other-mac', body: '# Other Skill' }),
+    ];
+
+    const report = executePull(rows, { fromDevice: 'adi-pc', types: ['skill'], installedOnly: true });
+    expect(report.outcomes).toHaveLength(1);
+    expect(report.outcomes[0]).toMatchObject({ type: 'skill', name: 'from-pc', tool: 'claude', status: 'written' });
+    expect(existsSync(join(tmpHome, '.claude', 'skills', 'from-pc', 'SKILL.md'))).toBe(true);
+    expect(existsSync(join(tmpHome, '.claude', 'skills', 'from-other', 'SKILL.md'))).toBe(false);
+    expect(existsSync(join(tmpHome, '.hermes'))).toBe(false);
+  });
+
+  test('writes skill auxiliary files and blocks path traversal', () => {
+    mkdirSync(join(tmpHome, '.claude'), { recursive: true });
+    const rows: RemoteArtifactRow[] = [
+      row('skill', 'intent', {
+        skillName: 'intent',
+        tool: 'claude',
+        syncedDeviceId: 'adi-pc',
+        body: '---\nname: intent\n---\nMain body',
+        files: {
+          'references/spec.md': '# Spec details',
+          'scripts/run.sh': '#!/bin/sh\necho hi\n',
+          '../escaped.txt': 'evil',
+          '/abs/bad.txt': 'evil',
+        },
+      }),
+    ];
+    const report = executePull(rows, { types: ['skill'], tools: ['claude'] });
+    expect(report.outcomes[0].status).toBe('written');
+    expect(readFileSync(join(tmpHome, '.claude', 'skills', 'intent', 'references', 'spec.md'), 'utf-8')).toBe('# Spec details');
+    expect(readFileSync(join(tmpHome, '.claude', 'skills', 'intent', 'scripts', 'run.sh'), 'utf-8')).toContain('echo hi');
+    expect(existsSync(join(tmpHome, '.claude', 'skills', 'escaped.txt'))).toBe(false);
+  });
+
+  test('detects agy skills already present in ~/.gemini/skills without duplicating them', () => {
+    mkdirSync(join(tmpHome, '.gemini', 'skills', 'desk-work'), { recursive: true });
+    writeFileSync(join(tmpHome, '.gemini', 'skills', 'desk-work', 'SKILL.md'), '# Existing');
+    const rows: RemoteArtifactRow[] = [
+      row('skill', 'desk-work', { skillName: 'desk-work', tool: 'claude', body: '# Remote copy' }),
+    ];
+    const report = executePull(rows, { types: ['skill'], tools: ['agy'] });
+    expect(report.outcomes).toEqual([{ type: 'skill', name: 'desk-work', tool: 'agy', status: 'present' }]);
+    expect(existsSync(join(tmpHome, '.gemini', 'antigravity-cli', 'skills', 'desk-work', 'SKILL.md'))).toBe(false);
   });
 });

@@ -48,10 +48,11 @@ describe('extractorVersionForItem — a per-tool source bump re-ships that tool 
   // never uploaded and are older than the last sync, so only a version bump
   // ships them, and it must not re-ship every other tool's skills.
   test("codex skills and plugins sit one above other tools' skills and plugins", () => {
-    const base = (id: string, t: string) => extractorVersionForTool(toolOfId(id)) + (t === 'mcp' ? 2 : 1);
+    const base = (id: string, t: string) => extractorVersionForTool(toolOfId(id)) + (t === 'mcp' || t === 'skill' ? 2 : 1);
     expect(extractorVersionForItem('codex_skill_x', 'skill')).toBe(base('codex_skill_x', 'skill') + 1);
     expect(extractorVersionForItem('codex_plugin_x', 'plugin')).toBe(extractorVersionForTool('codex') + 1);
     expect(extractorVersionForItem('claude_skill_x', 'skill')).toBe(base('claude_skill_x', 'skill'));
     expect(extractorVersionForItem('codex_mcp_x', 'mcp')).toBe(base('codex_mcp_x', 'mcp'));
+    expect(extractorVersionForItem('global_claude_claude_md', 'claude_md')).toBe(extractorVersionForTool('claude') + 1);
   });
 });

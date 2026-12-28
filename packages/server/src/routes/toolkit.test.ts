@@ -85,6 +85,35 @@ describe('GET /api/toolkit/browse/:type', () => {
     });
     expect(tools.every(t => t === 'codex' || tools.length === 0)).toBe(true);
   });
+
+  test('browse/instructions maps to claude_md rows stored in the database', async () => {
+    const { createStore } = await import('../imports.js');
+    const store = await createStore();
+    try {
+      await store.setItem({
+        id: 'global_claude_claude_md',
+        sourceType: 'claude_md',
+        title: 'CLAUDE.md',
+        projectPath: '',
+        filePath: '/home/adi/.claude/CLAUDE.md',
+        mtime: Date.now(),
+        contentPreview: 'Global rules',
+        extra: { tool: 'claude', filename: 'CLAUDE.md', scope: 'user', body: '# Global rules', syncedDeviceId: 'adi-pc' },
+      });
+    } finally { await store.close(); }
+
+    const browse = await request(app).get('/api/toolkit/browse/instructions?limit=50');
+    expect(browse.status).toBe(200);
+    expect((browse.body.items as any[]).some(i => i.id === 'global_claude_claude_md')).toBe(true);
+
+    const status = await request(app).get('/api/toolkit/status');
+    expect(status.status).toBe(200);
+    expect(status.body.counts.instructions.claude).toBeGreaterThanOrEqual(1);
+
+    const matrix = await request(app).get('/api/toolkit/matrix');
+    expect(matrix.status).toBe(200);
+    expect(matrix.body.instructions['CLAUDE.md']?.['adi-pc:claude']).toBe('global_claude_claude_md');
+  });
 });
 
 describe('GET /api/toolkit/item/:type/:id', () => {
@@ -122,9 +151,9 @@ describe('POST /api/toolkit/sync-all', () => {
     expect(res.body.dryRun).toBe(true);
     expect(Array.isArray(res.body.plan)).toBe(true);
     expect(typeof res.body.totalToCopy).toBe('number');
-    // Every planned entry is one of the four supported sync types.
+    // Every planned entry is one of the supported sync types.
     for (const p of res.body.plan as any[]) {
-      expect(['skill', 'mcp', 'command', 'agent']).toContain(p.type);
+      expect(['skill', 'mcp', 'command', 'agent', 'instructions']).toContain(p.type);
     }
   });
 

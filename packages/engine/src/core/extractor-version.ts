@@ -83,12 +83,20 @@ const BASE_EXTRACTOR_VERSION = 2;
  *   mcp +2     — `extra.platform` and `extra.arch` of the uploading device. A
  *                pull installs a server only where a device of the same
  *                platform registered it.
+ *   skill +2   — `extra.files`: auxiliary text files inside a skill directory
+ *                (references/, scripts/, etc.) so cross-device pull restores
+ *                multi-file skills whole.
+ *   claude_md +1 — `extra.body`, `extra.scope` ('user' | 'project'), and
+ *                tool-global instruction files (~/.claude/CLAUDE.md,
+ *                ~/.gemini/GEMINI.md, ~/.codex/AGENTS.md, etc.) so user-global
+ *                instruction files sync across devices.
  */
 const ITEM_SOURCE_BUMP: Record<string, number> = {
   mcp: 2,
-  skill: 1,
+  skill: 2,
   agent: 1,
   command: 1,
+  claude_md: 1,
 };
 
 /**

@@ -72,10 +72,29 @@ router.post('/', requireFeature('toolkit'), express.json(), async (req, res) => 
       // A bare name is ambiguous across types — a skill and an MCP can share one.
       return res.status(400).json({ error: 'name requires exactly one entry in types' });
     }
+    const pullOpts: Record<string, unknown> = {};
+    if (typeof b.fromDevice === 'string' && b.fromDevice.trim()) {
+      pullOpts.fromDevice = b.fromDevice.trim();
+    }
+    if (Array.isArray(b.tools) && b.tools.length > 0) {
+      const tools = b.tools.map(String);
+      for (const tool of tools) {
+        if (!VALID_TOOLS.has(tool)) return res.status(400).json({ error: `tools must each be a valid tool (got ${tool})` });
+      }
+      pullOpts.tools = tools;
+    }
+    if (b.allTools === true) pullOpts.allTools = true;
+    if (Array.isArray(b.explicit) && b.explicit.length > 0) {
+      pullOpts.explicit = b.explicit.map(String).filter(Boolean);
+    }
     // Reuses the existing columns rather than migrating the table: the type
-    // list rides in artifact_type, the optional name in name.
+    // list rides in artifact_type, the optional name in name, and optional pull
+    // filters (fromDevice, tools, allTools, explicit) ride in fromTool as JSON.
     input.artifactType = types.length ? types.join(',') : null;
     input.name = b.name || null;
+    if (Object.keys(pullOpts).length > 0) {
+      input.fromTool = JSON.stringify(pullOpts);
+    }
   }
 
   if (kind === 'copy') {

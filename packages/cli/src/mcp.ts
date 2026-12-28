@@ -28,8 +28,10 @@ import { onInputFinished, watchParent } from './session-exit.js';
 import { createSyncSupervisor } from './sync-supervisor.js';
 import { fileURLToPath } from 'node:url';
 import {
-  createMcpServer, setIndexRunner, setEventReporter, setUpdateNotice, setServerVersion,
+  createMcpServer, setIndexRunner, setToolkitRunner, setEventReporter, setUpdateNotice, setServerVersion,
+  type ToolkitSyncRequest,
 } from '@chat-recall/engine/mcp/tools.js';
+import type { RemoteArtifactRow } from '@chat-recall/engine/core/toolkit-pull.js';
 import { setLoginStarter, type LoginPrompt } from '@chat-recall/engine/mcp/login-prompt.js';
 import { openBrowser } from './open-browser.js';
 import { readFileSync } from 'node:fs';
@@ -48,6 +50,7 @@ const CLI_VERSION = (JSON.parse(readFileSync(new URL('../package.json', import.m
 setServerVersion(CLI_VERSION);
 setEventReporter(reportClientEvent);
 setIndexRunner(runIndexChild);
+setToolkitRunner(runLocalToolkitSync);
 setUpdateNotice(updateNotice);
 setLoginStarter(startLoginChild);
 
@@ -206,6 +209,170 @@ const sharedIndexRun = sharedRun((force: boolean) => spawnIndexChild(force));
 /** The `recall_index` runner: it answers within INDEX_REPLY_MS and the index continues after that. */
 function runIndexChild(force: boolean): Promise<string> {
   return answerWithin(sharedIndexRun(force), INDEX_REPLY_MS, INDEX_RUNNING_REPLY);
+}
+
+/**
+ * Execute `recall_toolkit_sync` immediately on THIS machine when running via
+ * local stdio MCP. Returns null when the caller explicitly named a DIFFERENT
+ * device, so `tools.ts` falls through to queuing a server-side sync intent for
+ * that remote machine.
+ */
+async function runLocalToolkitSync(req: ToolkitSyncRequest): Promise<string | null> {
+  const { hostname } = await import('node:os');
+  const localHost = hostname();
+  // If the caller targeted another machine, let the server queue handle it.
+  if (req.device && req.device !== localHost && req.device !== 'local') {
+    // Also tolerate short-hostname vs `.local` macOS Bonjour suffix differences
+    // (e.g. `Adrians-MacBook-Air.local` vs `MacBook-Air.local`) only on exact
+    // match or base match; anything else (e.g. `adi-pc`) queues remotely.
+    const stripLocal = (s: string) => s.replace(/\.local$/i, '').toLowerCase();
+    if (stripLocal(req.device) !== stripLocal(localHost)) {
+      return null;
+    }
+  }
+
+  if (req.scope === 'fan_out') {
+    if (req.dryRun) {
+      const { discoverLocalArtifacts, planSync } = await import('@chat-recall/engine/core/toolkit-sync.js');
+      const rows = await discoverLocalArtifacts();
+      const plan = planSync(rows, req.types);
+      const lines = [`# Toolkit fan-out preview (${localHost})`, '', `Planned copies: ${plan.reduce((n, p) => n + p.copyTo.length, 0)}`];
+      for (const p of plan.slice(0, 40)) {
+        lines.push(`- ${p.type} \`${p.name}\`: ${p.source} → ${p.copyTo.join(', ')}`);
+      }
+      if (plan.length > 40) lines.push(`- …and ${plan.length - 40} more`);
+      return lines.join('\n');
+    }
+    const { executeSyncAll } = await import('@chat-recall/engine/core/toolkit-sync.js');
+    const report = await executeSyncAll(req.types);
+    if (report.copied.length > 0) {
+      try {
+        const { syncIncremental } = await import('./sync-client.js');
+        await syncIncremental({ scope: 'changed' });
+      } catch { /* best-effort */ }
+    }
+    const lines = [
+      `# Toolkit fan-out complete (${localHost})`,
+      '',
+      `Copied: ${report.copied.length} · already present: ${report.skipped.length} · failed: ${report.failed.length}`,
+    ];
+    for (const c of report.copied.slice(0, 40)) lines.push(`- + ${c.type} \`${c.name}\` → ${c.toTool}${c.path ? ` (${c.path})` : ''}`);
+    if (report.copied.length > 40) lines.push(`- …and ${report.copied.length - 40} more`);
+    for (const f of report.failed.slice(0, 20)) lines.push(`- ✗ ${f.type} \`${f.name}\` → ${f.toTool}: ${f.error}`);
+    return lines.join('\n');
+  }
+
+  // scope === 'pull'
+  const { loadAllCredentials, syncIncremental } = await import('./sync-client.js');
+  const { fetchWithTimeout } = await import('./http.js');
+  const { matchesArtifactName } = await import('./intent-drain.js');
+  const { executePull, installedTargetTools } = await import('@chat-recall/engine/core/toolkit-pull.js');
+
+  const targets = loadAllCredentials();
+  if (targets.length === 0) {
+    return 'Not logged in on this machine — run `chat-recall login` first.';
+  }
+
+  const wanted = req.types?.length ? req.types : (['mcp', 'skill', 'command', 'agent', 'instructions'] as const);
+  const rows: RemoteArtifactRow[] = [];
+  for (const t of targets) {
+    const base = t.serverUrl.replace(/\/+$/, '');
+    const headers = t.token ? { authorization: `Bearer ${t.token}` } : {};
+    for (const type of wanted) {
+      try {
+        const res = await fetchWithTimeout(`${base}/api/toolkit/browse/${type}?limit=1000`, { headers });
+        if (!res.ok) continue;
+        const body = (await res.json()) as { items?: RemoteArtifactRow[] };
+        for (const it of body.items || []) rows.push(it);
+      } catch { /* tolerate single-type failure */ }
+    }
+  }
+  if (rows.length === 0) {
+    return 'Nothing on the server to pull. Run `chat-recall index` on the device that has your setup.';
+  }
+
+  const filtered = req.name ? rows.filter((r) => matchesArtifactName(r, req.name!)) : rows;
+  const explicit = [
+    ...(req.explicitMcps ?? []),
+    ...(req.name ? [req.name] : []),
+  ];
+  const installedOnly = !req.allTools && !req.tools?.length;
+  const targetTools = req.tools?.length ? req.tools : (installedOnly ? installedTargetTools() : undefined);
+
+  const report = executePull(filtered, {
+    thisDeviceId: localHost,
+    fromDevice: req.fromDevice,
+    types: [...wanted],
+    tools: req.tools,
+    installedOnly,
+    dryRun: req.dryRun,
+    explicit: explicit.length ? explicit : undefined,
+  });
+
+  const written = report.outcomes.filter((o) => o.status === 'written');
+  const present = report.outcomes.filter((o) => o.status === 'present');
+  const skipped = report.outcomes.filter((o) => o.status === 'skipped');
+  const failed = report.outcomes.filter((o) => o.status === 'failed');
+
+  if (!req.dryRun && written.length > 0) {
+    try { await syncIncremental({ scope: 'changed' }); } catch { /* best-effort */ }
+  }
+
+  const lines: string[] = [
+    `# Toolkit pull ${req.dryRun ? '(dry run) ' : ''}on ${localHost}`,
+    '',
+    `${req.dryRun ? 'Would install' : 'Installed'}: ${written.length} · already present: ${present.length} · skipped: ${skipped.length} · failed: ${failed.length}`,
+  ];
+  if (req.fromDevice) lines.push(`Source device: \`${req.fromDevice}\``);
+  if (targetTools?.length) lines.push(`Target tools: ${targetTools.join(', ')}`);
+
+  // Group counts by type for quick readability
+  const byType = new Map<string, number>();
+  for (const o of written) byType.set(o.type, (byType.get(o.type) || 0) + 1);
+  if (byType.size > 0) {
+    lines.push(`By type: ${[...byType.entries()].map(([t, n]) => `${t} ${n}`).join(' · ')}`);
+  }
+
+  if (written.length > 0) {
+    lines.push('', `## ${req.dryRun ? 'Would install' : 'Installed'}`);
+    for (const o of written.slice(0, 40)) {
+      const note = o.rewrittenCommand ? ` [using ${o.rewrittenCommand}]` : '';
+      lines.push(`- ${o.type} \`${o.name}\` → ${o.tool}${o.path ? ` (${o.path})` : ''}${note}`);
+    }
+    if (written.length > 40) lines.push(`- …and ${written.length - 40} more`);
+  }
+
+  // Deduplicate skips by (type, name, reason) so cross-tool repeats don't flood output.
+  if (skipped.length > 0) {
+    const uniqSkips = new Map<string, { type: string; name: string; reason: string; tools: string[] }>();
+    for (const o of skipped) {
+      const k = `${o.type}:${o.name}:${o.reason || ''}`;
+      const existing = uniqSkips.get(k);
+      if (existing) existing.tools.push(o.tool);
+      else uniqSkips.set(k, { type: o.type, name: o.name, reason: o.reason || 'skipped', tools: [o.tool] });
+    }
+    lines.push('', '## Skipped');
+    for (const s of [...uniqSkips.values()].slice(0, 20)) {
+      lines.push(`- ${s.type} \`${s.name}\` (${s.tools.join(', ')}): ${s.reason}`);
+    }
+  }
+
+  if (failed.length > 0) {
+    lines.push('', '## Failed');
+    for (const f of failed.slice(0, 20)) lines.push(`- ${f.type} \`${f.name}\` → ${f.tool}: ${f.reason}`);
+  }
+
+  const envVars = [...new Set(written.flatMap((o) => o.needsEnv || []))];
+  if (envVars.length > 0) {
+    lines.push('', `## Env vars to set locally`, `Set these in your shell profile and restart your AI tool: ${envVars.join(', ')}`);
+  }
+
+  if (report.unsupported.length > 0) {
+    lines.push('', '## Not pulled');
+    for (const u of report.unsupported) lines.push(`- ${u.type} (${u.rows} rows): ${u.reason}`);
+  }
+
+  return lines.join('\n');
 }
 
 const SYNC_TICK_MS = 3 * 60_000;
