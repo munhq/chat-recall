@@ -24,7 +24,8 @@ import { mkdtempSync, rmSync, mkdirSync, writeFileSync, statSync } from 'node:fs
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pgAdminUrl, pgTestUrl } from '@chat-recall/engine/test-support/pg-urls.js';
-import { readCachedBody } from '@chat-recall/engine/core/store/object-store.js';
+import { runUnrestricted } from '@chat-recall/engine/core/store/tenant-context.js';
+import { TAIL_SOURCE_TYPE } from '@chat-recall/engine/core/store/session-tails.js';
 
 const PG_URL = pgTestUrl();
 const TENANT = `sync_chunked_${process.pid}`;
@@ -54,11 +55,12 @@ const PROJECT = '/home/user/code/example';
   }
 
   async function storedEnvelope(): Promise<{ messages: Array<{ line: number }>; o?: number; rebuild?: unknown }> {
-    const r = await admin.query(
-      `SELECT content_json, object_key FROM content_cache WHERE tenant = $1 AND id = $2 AND source_type = 'session'`, [TENANT, SESSION]);
-    // #11: the body may live in object storage; readCachedBody reads either.
-    const body = await readCachedBody(r.rows[0]);
-    return JSON.parse(body!);
+    // A session is its base row and its tail segments, and the store joins them.
+    const { createStore } = await import('../imports.js');
+    const store = await createStore({ tenant: TENANT } as any);
+    try {
+      return JSON.parse((await runUnrestricted(() => store.getCachedContentStale(SESSION, 'session')))!.content);
+    } finally { await store.close(); }
   }
 
   /** ~10 MB: turns, with a state record after every fifth one, as Claude Code writes them. */
@@ -158,9 +160,10 @@ const PROJECT = '/home/user/code/example';
     // final append replaces the stored copy.
     const gapped = { ...first, messages: [...first.messages.slice(0, 1000), ...first.messages.slice(1029)] };
     await admin.query(
-      `UPDATE content_cache SET content_json = $3, object_key = '', content_hash = '', content_bytes = 0
+      `UPDATE content_cache SET content_json = $3, object_key = '', content_hash = '', content_bytes = 0, msg_count = $4
         WHERE tenant = $1 AND id = $2 AND source_type = 'session'`,
-      [TENANT, SESSION, JSON.stringify(gapped)]);
+      [TENANT, SESSION, JSON.stringify(gapped), gapped.messages.length]);
+    await admin.query('DELETE FROM content_cache WHERE tenant = $1 AND source_type = $2', [TENANT, TAIL_SOURCE_TYPE]);
     const staged = await post({ ...head, chunk_head: true });
     expect(staged.status).toBe(200);
     expect(staged.body.rebuild_staged).toEqual([SESSION]);

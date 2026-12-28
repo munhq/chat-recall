@@ -11,6 +11,8 @@
 # 3. The check of munhq/desk starts the server through test/request-budget/edge.mjs, on the data of seed.mjs.
 #
 # REQUEST_BUDGET_APP names a folder that holds a built app, and the script then builds none.
+# 4. test/request-budget/rules.mjs reads the log of the server and fails on a request that broke a data rule.
+#
 # Exit 0: each one is inside its budget. Exit 1: one is over, or has no test call. Exit 2: the check did not run.
 set -eu
 cd "$(dirname "$0")/.."
@@ -60,5 +62,9 @@ REQUEST_BUDGET_APP="$app" REQUEST_BUDGET_TOOLS="$work" REQUEST_BUDGET_LOG="$work
 if [ "$status" -eq 2 ] && [ -s "$work/server.log" ]; then
   echo "request-budget: the end of the output of the server"
   tail -n 60 "$work/server.log"
+fi
+# The log of the server names each request that broke a data rule of packages/server/src/data/rules.ts.
+if [ "$status" -ne 2 ] && [ -s "$work/server.log" ]; then
+  node test/request-budget/rules.mjs "$work/server.log" || status=1
 fi
 exit "$status"

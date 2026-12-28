@@ -519,8 +519,10 @@ When you add an endpoint, a page or an MCP tool, do these steps:
 2. If the route has a parameter or a needed query, add its path to `PATHS` in `test/request-budget/calls.mjs`. If it is a write, add its body to `BODIES`. If it is an MCP tool, add its arguments to `ARGS`.
 3. If the route reads a new table, add 10,000 rows of that table to `test/request-budget/seed.mjs`.
 4. Run the check. If the route is over a limit, find the query that causes it with `EXPLAIN (ANALYZE, BUFFERS)` and correct it.
-5. If the correction needs its own change, open an issue that names the cause. Then set the limit in `routes.budgets` with a `reason` that names the issue, such as `#123`.
+5. If the correction needs its own change, open an issue that names the cause. Then set the limit in `routes.budgets` with a `reason` that names the issue, such as `#123`. If the line names a data rule, set the limit in `ROUTES` of `packages/server/src/data/rules.ts`, also with its reason.
 6. If the route waits for an event, such as a stream or a long poll, add it to `routes.waits` with the reason.
+
+The data rules of `@munhq/data-kit` are on for each request of the server: 10 queries, 2 times the same statement, 5,000 rows and 100 ms of the database. `packages/server/src/data/rules.ts` holds the limits of the routes over a default. A request that breaks a rule writes the log line `data rule broken`, and `/metrics` counts it in `data_kit_rule_broken_total`. The check reads the log of the server and stops the landing on a broken rule, except `database-time`, which the limit of 150 ms covers. If work runs on a timer or at the boot, put it in `job()` of the same file.
 
 A test call sends no mail and calls no paid service: `test/request-budget/services.mjs` answers for them.
 

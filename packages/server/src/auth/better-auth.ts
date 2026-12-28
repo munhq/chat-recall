@@ -39,6 +39,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import type pg from 'pg';
 import { applyTableClasses } from '@chat-recall/engine/core/store/table-classes.js';
 import { pgPool, redis } from '../data/clients.js';
+import { withMigration } from '../data/rules.js';
 import { authRateLimitStorage } from '../data/auth-rate-limit.js';
 import { AUTH_TABLE_CLASSES } from '../data/table-classes.js';
 import { mailerConfigured, sendMail, resetPasswordMail, verifyOtpMail } from './mailer.js';
@@ -510,7 +511,11 @@ export async function copy16Grants(pool: pg.Pool, resource: string): Promise<{ c
 }
 
 /** Create or upgrade the auth tables at boot, and move the grants of a 1.6 server. */
-export async function runAuthMigrations(): Promise<{ clients: number; refreshTokens: number }> {
+export function runAuthMigrations(): Promise<{ clients: number; refreshTokens: number }> {
+  return withMigration(migrateAuth);
+}
+
+async function migrateAuth(): Promise<{ clients: number; refreshTokens: number }> {
   const auth = getAuth();
   await setAside16Tables(authPool());
   const { getMigrations } = await import('better-auth/db/migration');

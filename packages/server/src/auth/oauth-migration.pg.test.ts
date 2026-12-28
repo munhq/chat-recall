@@ -15,6 +15,7 @@ import { describe, test, expect, beforeAll, afterAll } from 'vitest';
 import { randomUUID } from 'node:crypto';
 import pg from 'pg';
 import { pgAdminUrl, pgTestUrl } from '@chat-recall/engine/test-support/pg-urls.js';
+import { job } from '../data/rules.js';
 import { __setAuthKits } from '../util/auth-kit.js';
 import {
   __auth, __resetAuth, copy16Grants, getSessionUser, mcpResourceUrl, passwordSession, runAuthMigrations, setAside16Tables, storedHash, verifyMcpBearer,
@@ -91,16 +92,16 @@ describe.skipIf(!url)('the 1.6 MCP grants move to the 1.7 tables', () => {
     }
   });
 
-  test('the 1.6 tables that share a name with 1.7 tables are set aside, once', async () => {
+  test('the 1.6 tables that share a name with 1.7 tables are set aside, once', () => job('test', async () => {
     expect(await setAside16Tables(pool)).toBe(true);
     const names = (await pool.query<{ table_name: string }>(
       "SELECT table_name FROM information_schema.tables WHERE table_schema = $1 ORDER BY 1", [schema],
     )).rows.map((r) => r.table_name);
     expect(names).toEqual(['oauthAccessToken_v16', 'oauthApplication', 'oauthConsent_v16']);
     expect(await setAside16Tables(pool)).toBe(false);
-  });
+  }));
 
-  test('the migrator creates the 1.7 tables, and the client and the live refresh token are copied once', async () => {
+  test('the migrator creates the 1.7 tables, and the client and the live refresh token are copied once', () => job('test', async () => {
     const { getMigrations } = await import('better-auth/db/migration');
     const { runMigrations } = await getMigrations(__auth().options);
     await runMigrations();
@@ -124,9 +125,9 @@ describe.skipIf(!url)('the 1.6 MCP grants move to the 1.7 tables', () => {
     expect(JSON.stringify(tokens)).not.toContain(LIVE);
 
     expect(await copy16Grants(pool, mcpResourceUrl())).toEqual({ clients: 0, refreshTokens: 0 });
-  });
+  }));
 
-  test('registration refuses a callback outside the MCP clients and loopback, and stores nothing', async () => {
+  test('registration refuses a callback outside the MCP clients and loopback, and stores nothing', () => job('test', async () => {
     const register = (redirectUri: string) => __auth().handler(new Request(`${BASE}/api/auth/oauth2/register`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
@@ -142,9 +143,9 @@ describe.skipIf(!url)('the 1.6 MCP grants move to the 1.7 tables', () => {
     expect(await refused.json()).toMatchObject({ error: 'invalid_redirect_uri' });
     expect(await count()).toBe(before);
     expect((await register('https://claude.ai/api/mcp/auth_callback')).status).toBe(201);
-  });
+  }));
 
-  test('authorize refuses a stored client with a callback outside the list', async () => {
+  test('authorize refuses a stored client with a callback outside the list', () => job('test', async () => {
     await pool.query(
       `INSERT INTO "oauthClient" (id, "clientId", disabled, "createdAt", "updatedAt", name,
           "redirectUris", "tokenEndpointAuthMethod", "grantTypes", "responseTypes", "requirePKCE", scopes)
@@ -161,9 +162,9 @@ describe.skipIf(!url)('the 1.6 MCP grants move to the 1.7 tables', () => {
     const res = await __auth().handler(new Request(`${BASE}/api/auth/oauth2/authorize?${q}`, { redirect: 'manual' }));
     expect(res.status).toBe(400);
     expect(res.headers.get('location') ?? '').not.toContain('attacker-alpha.example.com');
-  });
+  }));
 
-  test('a 1.6 refresh token gets a 1.7 access token, which verifies as the user', async () => {
+  test('a 1.6 refresh token gets a 1.7 access token, which verifies as the user', () => job('test', async () => {
     const res = await __auth().handler(new Request(`${BASE}/api/auth/oauth2/token`, {
       method: 'POST',
       headers: { 'content-type': 'application/x-www-form-urlencoded' },
@@ -179,13 +180,13 @@ describe.skipIf(!url)('the 1.6 MCP grants move to the 1.7 tables', () => {
     expect(grant?.scopes).toContain('offline_access');
     // Another bearer is not an MCP access token.
     expect(await verifyMcpBearer({ authorization: 'Bearer not-a-jwt' })).toBeNull();
-  });
+  }));
 
-  test('a second boot finds nothing to move', async () => {
+  test('a second boot finds nothing to move', () => job('test', async () => {
     expect(await runAuthMigrations()).toEqual({ clients: 0, refreshTokens: 0 });
-  });
+  }));
 
-  test('with the Turnstile keys, the password sign-in needs a token, and the device flow and the operator route do not', async () => {
+  test('with the Turnstile keys, the password sign-in needs a token, and the device flow and the operator route do not', () => job('test', async () => {
     const keys = { TURNSTILE_SITE_KEY: process.env.TURNSTILE_SITE_KEY, TURNSTILE_SECRET_KEY: process.env.TURNSTILE_SECRET_KEY };
     process.env.TURNSTILE_SITE_KEY = 'test-site';
     process.env.TURNSTILE_SECRET_KEY = 'test-secret';
@@ -211,5 +212,5 @@ describe.skipIf(!url)('the 1.6 MCP grants move to the 1.7 tables', () => {
       for (const [k, v] of Object.entries(keys)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
       await __resetAuth();
     }
-  });
+  }));
 });

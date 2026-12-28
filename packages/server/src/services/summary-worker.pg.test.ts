@@ -13,6 +13,7 @@
  */
 import { describe, test, expect, beforeAll, afterAll } from 'vitest';
 import { createStore, createMetadataCache } from '../imports.js';
+import { job } from '../data/rules.js';
 
 const PG_URL = process.env.DATABASE_URL || process.env.CHAT_RECALL_DATABASE_URL;
 
@@ -75,7 +76,7 @@ const FIRST_PROMPT = 'I dont fully understand - so what is sound?';
     } finally { await cache.close(); }
   }
 
-  test('few turns + little output → first_prompt fallback, no LLM call', async () => {
+  test('few turns + little output → first_prompt fallback, no LLM call', () => job('test', async () => {
     const { generateMissingSummaries } = await import('./summary-worker.js');
     const id = 'triage-trivial-1';
     await seed(id, { msgs: 2, outTokens: 100 });
@@ -87,9 +88,9 @@ const FIRST_PROMPT = 'I dont fully understand - so what is sound?';
     expect(llmCalls).toBe(0);
     const row = await summaryRow(id);
     expect(row.summary).toBe(FIRST_PROMPT);
-  });
+  }));
 
-  test('few turns but heavy output (subagent fan-out) → real LLM summary', async () => {
+  test('few turns but heavy output (subagent fan-out) → real LLM summary', () => job('test', async () => {
     const { generateMissingSummaries } = await import('./summary-worker.js');
     const id = 'triage-fanout-1';
     await seed(id, { msgs: 2, outTokens: 29462 });
@@ -98,9 +99,9 @@ const FIRST_PROMPT = 'I dont fully understand - so what is sound?';
 
     expect(r.generated).toBeGreaterThanOrEqual(1);
     expect((await summaryRow(id)).summary).toBe('LLM SUMMARY');
-  });
+  }));
 
-  test("self-heal: a session mis-stamped 'too_short' by the old rule is re-claimed", async () => {
+  test("self-heal: a session mis-stamped 'too_short' by the old rule is re-claimed", () => job('test', async () => {
     const { generateMissingSummaries } = await import('./summary-worker.js');
     const id = 'triage-heal-1';
     // What prod looks like after the old turn-count-only triage: fallback
@@ -111,9 +112,9 @@ const FIRST_PROMPT = 'I dont fully understand - so what is sound?';
 
     expect(r.generated).toBeGreaterThanOrEqual(1);
     expect((await summaryRow(id)).summary).toBe('LLM SUMMARY');
-  });
+  }));
 
-  test("genuinely trivial 'too_short' rows are NOT re-claimed (no churn)", async () => {
+  test("genuinely trivial 'too_short' rows are NOT re-claimed (no churn)", () => job('test', async () => {
     const { generateMissingSummaries } = await import('./summary-worker.js');
     const id = 'triage-stable-1';
     await seed(id, { msgs: 1, outTokens: 50, summary: FIRST_PROMPT, summarySource: 'too_short' });
@@ -123,9 +124,9 @@ const FIRST_PROMPT = 'I dont fully understand - so what is sound?';
 
     expect(llmCalls).toBe(0);
     expect((await summaryRow(id)).summary).toBe(FIRST_PROMPT);
-  });
+  }));
 
-  test('two workers at the same time summarize each session one time', async () => {
+  test('two workers at the same time summarize each session one time', () => job('test', async () => {
     const { generateMissingSummaries } = await import('./summary-worker.js');
     const { PgLockLeases } = await import('../data/pg-lock-leases.js');
     const ids = ['twice-1', 'twice-2', 'twice-3', 'twice-4'];
@@ -139,9 +140,9 @@ const FIRST_PROMPT = 'I dont fully understand - so what is sound?';
       expect(done.reduce((n, r) => n + r.generated, 0)).toBe(ids.length);
       expect(llmCalls).toBe(ids.length);
     } finally { await Promise.all(workers.map((w) => w.close())); }
-  });
+  }));
 
-  test('with no answer from the leases a worker claims nothing', async () => {
+  test('with no answer from the leases a worker claims nothing', () => job('test', async () => {
     const { generateMissingSummaries } = await import('./summary-worker.js');
     await seed('no-lease-1', { msgs: 20, outTokens: 9000 });
     let llmCalls = 0;
@@ -151,5 +152,5 @@ const FIRST_PROMPT = 'I dont fully understand - so what is sound?';
     });
     expect(r).toMatchObject({ generated: 0, stopped: true });
     expect(llmCalls).toBe(0);
-  });
+  }));
 });

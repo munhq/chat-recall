@@ -72,6 +72,7 @@ import type { Lifecycle, LifecyclePool, LifecycleStep } from '@munhq/product-kit
 import { createControlPlane } from '../imports.js';
 import { createLogger } from '@chat-recall/engine/core/logger.js';
 import { applyTableClasses } from '@chat-recall/engine/core/store/table-classes.js';
+import { job, jobSteps } from '../data/rules.js';
 import { MAIL_TABLE_CLASSES } from '../data/table-classes.js';
 import { renderMail, mailFrom, type Mail } from '../auth/mailer.js';
 import { mailkit } from '../auth/mail-kit.js';
@@ -474,12 +475,13 @@ export async function trialReminders(opts: TrialReminderOptions = {}): Promise<L
   } catch (err) {
     log.warn({ err: err instanceof Error ? err.message : String(err) }, 'trial reminders: the class of lifecycle_mail is not written');
   }
-  const loadUsage = opts.loadUsage ?? loadTrialUsage;
+  const load = opts.loadUsage ?? loadTrialUsage;
+  const loadUsage = (tenant: string) => job('trial-reminders', () => load(tenant));
   return kit.lifecycle<TrialSubject>({
     pool,
     product: 'chat-recall',
     killSwitch: 'TRIAL_REMINDERS',
-    subjects: (now) => trialSubjects(now, loadUsage),
+    subjects: (now) => jobSteps('trial-reminders', trialSubjects(now, loadUsage)),
     steps: trialSteps(),
     logger: {
       info: (o, m) => log.info(o, m),
@@ -491,7 +493,13 @@ export async function trialReminders(opts: TrialReminderOptions = {}): Promise<L
 
 /** Start the hourly sweep, on the role that runs workers. */
 export async function startTrialReminders(): Promise<void> {
-  const scheduler = await trialReminders();
+  const { openPgPool } = await import('@chat-recall/engine/core/store/pg-pool.js');
+  const url = process.env.DATABASE_URL || process.env.CHAT_RECALL_DATABASE_URL;
+  // The scheduler of the kit owns its timer, so each of its queries opens the job.
+  const pool: LifecyclePool | undefined = url
+    ? { query: (text, values) => job('trial-reminders', async () => (await openPgPool()).query(text, values)) }
+    : undefined;
+  const scheduler = await trialReminders({ pool });
   scheduler?.start();
 }
 

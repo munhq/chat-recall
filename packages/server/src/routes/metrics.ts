@@ -26,6 +26,8 @@ import { embedPolicy, embeddableChunkFlagSql } from '@chat-recall/engine/core/st
 import { latestPoolStats, queryCostSummary } from '../middleware/request-cost.js';
 import { edition } from '../util/mode.js';
 import { billingEnabled } from '../util/billing.js';
+import { queryBudgetMetrics } from '@munhq/data-kit/budget';
+import { job } from '../data/rules.js';
 import {
   registry,
   gUp, gSessions, gChunks, gRawSessions, gSecretFindings, gSecretFindingsVerified, gTenants,
@@ -460,9 +462,9 @@ let backlogStarted = false;
 export function startBacklogRefresher(): void {
   if (backlogStarted) return;
   backlogStarted = true;
-  void refreshBacklog();                                   // warm immediately at boot
+  void job('backlog-metrics', refreshBacklog);             // warm immediately at boot
   const ms = backlogRefreshMs();
-  setInterval(() => { void refreshBacklog(); }, ms).unref();
+  setInterval(() => { void job('backlog-metrics', refreshBacklog); }, ms).unref();
 }
 
 // ── Capacity/fleet/business cache (scrape-safe) ─────────────────────────────
@@ -509,9 +511,9 @@ async function refreshDashboard(): Promise<void> {
 export function startDashboardRefresher(): void {
   if (dashboardStarted) return;
   dashboardStarted = true;
-  void refreshDashboard();
+  void job('dashboard-metrics', refreshDashboard);
   const ms = dashboardRefreshMs();
-  setInterval(() => { void refreshDashboard(); }, ms).unref();
+  setInterval(() => { void job('dashboard-metrics', refreshDashboard); }, ms).unref();
 }
 
 // ── GET /metrics ─────────────────────────────────────────────────────────────
@@ -564,7 +566,8 @@ router.get('/', async (req, res) => {
   }
 
   res.set('Content-Type', registry.contentType);
-  res.send(await registry.metrics());
+  // The kit keeps the counts of its data rules in its own registry.
+  res.send(`${await registry.metrics()}\n${queryBudgetMetrics()}`);
 });
 
 // Rate-limit cost telemetry summary (JSON): per-class latency percentiles +

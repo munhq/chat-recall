@@ -1,28 +1,26 @@
 /**
  * The clients of Postgres and Redis of this server, from the data module of the
  * platform (`@munhq/data-kit`). It is the one file that builds a client.
- *
- * The import registers the clients for the stores of the engine, so server.ts
- * imports this file before each file that can open a store.
+ * register.ts gives the clients to the stores of the engine.
  */
 import pg from 'pg';
 import { connectPool } from '@munhq/data-kit/pg';
 import { createRedis } from '@munhq/data-kit/redis';
-import { setStoreClients } from '@chat-recall/engine/core/store/clients.js';
 
 let int8Parsed = false;
 
 /**
- * One pool. The boot, the workers and the requests share it, so its queries can
- * run outside a request. The database sets the statement timeout, so the pool
- * sets none.
+ * One pool. The boot, the workers and the requests share it. Each query counts in
+ * the budget that is open: the request, or a job or a migration of rules.ts. A
+ * query with none writes a log line. The database sets the statement timeout, so
+ * the pool sets none.
  */
 export function pgPool(url: string, options: { max: number }): pg.Pool {
   if (!int8Parsed) {
     pg.types.setTypeParser(20, (v) => (v === null ? null : parseInt(v, 10)) as unknown as string);
     int8Parsed = true;
   }
-  return connectPool(url, options.max, 0, {}, 'chat-recall', { migration: true });
+  return connectPool(url, options.max, 0, {}, 'chat-recall');
 }
 
 // A command waits 1 s at most, so a slow Redis delays a request and never stops it.
@@ -39,5 +37,3 @@ export function redis(): typeof kit.redis | null {
   }
   return kit.redis;
 }
-
-setStoreClients({ pgPool, redis });

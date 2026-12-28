@@ -6,8 +6,9 @@
 // it registers, so tracing comes before express, pg and everything they reach.
 import './otel-start.js';
 // Second: it registers the clients of Postgres and Redis, before a file below can open a store.
-import './data/clients.js';
+import './data/register.js';
 import { captureError } from '@munhq/otel-kit/errors';
+import { setupExpress } from '@munhq/data-kit/express';
 import express from 'express';
 import cors from 'cors';
 import compression from 'compression';
@@ -79,6 +80,7 @@ import { startTrialReminders } from './services/trial-reminders.js';
 import { embedMissingVectors, serverEmbedderConfigured } from './services/vector-backfill-worker.js';
 import { createLogger, setLogContextProvider } from '@chat-recall/engine/core/logger.js';
 import { closePgPools } from '@chat-recall/engine/core/store/pg-pool.js';
+import { DATA_RULES, job, withMigration } from './data/rules.js';
 import { requestContext, attachTenantToContext, logContext } from './middleware/request-context.js';
 import { httpObservability } from './middleware/http-observability.js';
 import { loadProductKit } from './util/product-kit.js';
@@ -89,6 +91,8 @@ import {
 } from './metrics/registry.js';
 
 const app = express();
+// Each request has a budget with the limits of data/rules.ts.
+setupExpress(app, DATA_RULES);
 const PORT = parseInt(process.env.PORT || '5000', 10);
 const log = createLogger('server');
 
@@ -998,7 +1002,7 @@ app.use((err: Error, req: express.Request, res: express.Response, _next: express
 // the first request.
 if (isServerMode()) {
   const { ensurePgSchema } = await import('@chat-recall/engine/core/store/pg-pool.js');
-  await ensurePgSchema();
+  await withMigration(() => ensurePgSchema());
   log.info('schema ensured on primary');
 }
 
@@ -1051,7 +1055,7 @@ const httpServer = app.listen(PORT, HOST, () => {
       const sweep = async (): Promise<void> => {
         if (sweepInFlight || shutdownAbort.signal.aborted) return;
         sweepInFlight = true;
-        const run = (async () => {
+        const run = job('summaries', async () => {
           try {
             const r = await generateMissingSummariesAllTenants({ limit: SUMMARY_BATCH, concurrency, signal: shutdownAbort.signal });
             if (shutdownAbort.signal.aborted) {
@@ -1076,7 +1080,7 @@ const httpServer = app.listen(PORT, HOST, () => {
           } finally {
             sweepInFlight = false;
           }
-        })();
+        });
         activeWorkers.add(run);
         try { await run; } finally { activeWorkers.delete(run); }
       };
@@ -1104,7 +1108,7 @@ const httpServer = app.listen(PORT, HOST, () => {
     const retentionSweep = async (): Promise<void> => {
       if (retentionInFlight || shutdownAbort.signal.aborted) return;
       retentionInFlight = true;
-      const run = (async () => {
+      const run = job('retention', async () => {
         try {
           await sweepSyntheticRetention({ signal: shutdownAbort.signal });
           if (shutdownAbort.signal.aborted) {
@@ -1133,7 +1137,7 @@ const httpServer = app.listen(PORT, HOST, () => {
         } finally {
           retentionInFlight = false;
         }
-      })();
+      });
       activeWorkers.add(run);
       try { await run; } finally { activeWorkers.delete(run); }
     };
@@ -1171,7 +1175,7 @@ const httpServer = app.listen(PORT, HOST, () => {
     const actSweep = async (): Promise<void> => {
       if (actInFlight || shutdownAbort.signal.aborted) return;
       actInFlight = true;
-      const run = (async () => {
+      const run = job('licence', async () => {
         try {
           const { refreshDue, refreshEntitlement, serial } = await import('./util/licence-activation.js');
           if (shutdownAbort.signal.aborted || !serial() || !refreshDue()) return;
@@ -1188,7 +1192,7 @@ const httpServer = app.listen(PORT, HOST, () => {
         } finally {
           actInFlight = false;
         }
-      })();
+      });
       activeWorkers.add(run);
       try { await run; } finally { activeWorkers.delete(run); }
     };
@@ -1220,7 +1224,7 @@ const httpServer = app.listen(PORT, HOST, () => {
       const vecSweep = async (): Promise<void> => {
         if (vecInFlight || shutdownAbort.signal.aborted) return;
         vecInFlight = true;
-        const run = (async () => {
+        const run = job('vectors', async () => {
           try {
             const r = await embedMissingVectors({ batch: VEC_BATCH, signal: shutdownAbort.signal });
             if (shutdownAbort.signal.aborted) {
@@ -1242,7 +1246,7 @@ const httpServer = app.listen(PORT, HOST, () => {
           } finally {
             vecInFlight = false;
           }
-        })();
+        });
         activeWorkers.add(run);
         try { await run; } finally { activeWorkers.delete(run); }
       };
@@ -1271,7 +1275,7 @@ const httpServer = app.listen(PORT, HOST, () => {
     const healSweep = async (sinceMs: number, label: string): Promise<void> => {
       if (healInFlight || shutdownAbort.signal.aborted) return;
       healInFlight = true;
-      const run = (async () => {
+      const run = job('self-heal', async () => {
         try {
           const { selfHealSweepAllTenants } = await import('./services/self-heal.js');
           if (shutdownAbort.signal.aborted) return;
@@ -1292,7 +1296,7 @@ const httpServer = app.listen(PORT, HOST, () => {
         } finally {
           healInFlight = false;
         }
-      })();
+      });
       activeWorkers.add(run);
       try { await run; } finally { activeWorkers.delete(run); }
     };
@@ -1313,7 +1317,7 @@ const httpServer = app.listen(PORT, HOST, () => {
     const compactPass = async (): Promise<void> => {
       if (compactInFlight || shutdownAbort.signal.aborted) return;
       compactInFlight = true;
-      const run = (async () => {
+      const run = job('tail-compaction', async () => {
         try {
           const { compactTailsAllTenants } = await import('./services/tail-compaction.js');
           if (shutdownAbort.signal.aborted) return;
@@ -1328,7 +1332,7 @@ const httpServer = app.listen(PORT, HOST, () => {
         } finally {
           compactInFlight = false;
         }
-      })();
+      });
       activeWorkers.add(run);
       try { await run; } finally { activeWorkers.delete(run); }
     };
@@ -1354,7 +1358,7 @@ const httpServer = app.listen(PORT, HOST, () => {
     const rescanSweep = async (sinceMs: number, label: string): Promise<void> => {
       if (rescanInFlight || shutdownAbort.signal.aborted) return;
       rescanInFlight = true;
-      const run = (async () => {
+      const run = job('secret-rescan', async () => {
         try {
           const { rescanAllTenants } = await import('./services/secret-rescan.js');
           if (shutdownAbort.signal.aborted) return;
@@ -1375,7 +1379,7 @@ const httpServer = app.listen(PORT, HOST, () => {
         } finally {
           rescanInFlight = false;
         }
-      })();
+      });
       activeWorkers.add(run);
       try { await run; } finally { activeWorkers.delete(run); }
     };
@@ -1396,7 +1400,7 @@ const httpServer = app.listen(PORT, HOST, () => {
     // this, the user's first /status, /analytics, /outcome calls each pay
     // their own 1-2s cold-walk cost. Better to absorb it once at boot.
     // All warmups run async in parallel — listen() doesn't block.
-    void import('./routes/conversations.js').then(m => m.prewarmConversationCaches());
+    void import('./routes/conversations.js').then(m => job('prewarm', () => m.prewarmConversationCaches()));
 
     // Warm the per-route TTL caches by hitting the actual HTTP endpoints.
     // Going through the routes (rather than calling the service classes
