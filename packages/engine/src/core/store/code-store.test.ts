@@ -132,6 +132,17 @@ function suite(label: string, setup: () => Promise<Harness>) {
       expect(a2.pri).toBe(1);
       expect((await store.listCodeActions(P, { queued: true })).length).toBe(1);
     });
+
+    test('the roots of open actions leave out dismissed actions, projects with none, and empty paths', async () => {
+      const action = (title: string) => ({ pri: 1, category: 'security', title, fix: 'f', loc: [], agentPrompt: 'p' });
+      await store.upsertCodeProject(project({ projectId: 'p-open', rootPath: '/home/user/code/open' }));
+      await store.upsertCodeProject(project({ projectId: 'p-closed', rootPath: '/home/user/code/closed' }));
+      await store.upsertCodeProject(project({ projectId: 'p-none', rootPath: '/home/user/code/none' }));
+      await store.upsertCodeProject(project({ projectId: 'p-nopath', rootPath: '' }));
+      for (const id of ['p-open', 'p-closed', 'p-nopath']) await store.upsertCodeActions(id, [action(id)]);
+      await store.setCodeActionStatus(codeActionId('p-closed', action('p-closed')), 'dismissed', false);
+      expect(await store.openCodeActionRoots()).toEqual(['/home/user/code/open']);
+    });
   });
 }
 

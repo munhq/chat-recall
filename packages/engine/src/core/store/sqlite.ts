@@ -451,12 +451,13 @@ export class SqliteStore implements StorageDriver {
     return { projects, total };
   }
   async countRawSessions() { return this.inner.listRawSessionVersions().length; }
-  async projectsWithOpenCodeActions() {
-    const out = new Set<string>();
+  async openCodeActionRoots() {
+    const open = new Set<string>();
     for (const a of this.inner.listCodeActions(undefined, { limit: 100000 })) {
-      if (a.status !== 'dismissed' && a.projectId) out.add(a.projectId);
+      if (a.status !== 'dismissed' && a.projectId) open.add(a.projectId);
     }
-    return out;
+    const roots = this.inner.listCodeProjects().filter((p) => p.rootPath && open.has(p.projectId)).map((p) => p.rootPath);
+    return [...new Set(roots)].sort();
   }
   async tombstonedWithRemains(limit: number) { return this.inner.tombstonedWithRemains(limit); }
   async reconcileToolkitInventory(device: string, entries: Array<{ sourceType: string; ids: string[] }>) { return this.inner.reconcileToolkitInventory(device, entries); }

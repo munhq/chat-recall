@@ -3050,10 +3050,14 @@ export class PgStore implements StorageDriver {
    * query per project to compute one boolean, 185 round trips on a tenant with
    * 37 projects.
    */
-  async projectsWithOpenCodeActions(): Promise<Set<string>> {
+  async openCodeActionRoots(): Promise<string[]> {
+    // The path column alone: a project row also holds the code map of the project.
     const rows = await this.qr(
-      `SELECT DISTINCT project_id FROM code_actions WHERE tenant=$1 AND status <> 'dismissed'`, [this.t]);
-    return new Set(rows.map((r: any) => String(r.project_id)));
+      `SELECT DISTINCT p.root_path FROM code_projects p
+        WHERE p.tenant=$1 AND p.root_path <> ''
+          AND EXISTS (SELECT 1 FROM code_actions a
+                       WHERE a.tenant=p.tenant AND a.project_id=p.project_id AND a.status <> 'dismissed')`, [this.t]);
+    return rows.map((r: any) => String(r.root_path)).sort();
   }
   async listEnvelopesMissingRawArchive(sinceMs = 0, limit = 200): Promise<string[]> {
     const rows = await this.qr(

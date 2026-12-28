@@ -462,8 +462,8 @@ export interface StorageDriver {
   sessionProjectCounts(): Promise<{ projects: Record<string, number>; total: number }>;
   /** How many archives this tenant holds, without listing them. */
   countRawSessions(): Promise<number>;
-  /** Project ids with an action nobody has dismissed — one query for all. */
-  projectsWithOpenCodeActions(): Promise<Set<string>>;
+  /** Sorted root paths of the projects that have an action nobody has dismissed. */
+  openCodeActionRoots(): Promise<string[]>;
   /** Purge a whole set of sessions in a fixed number of statements. */
   purgeSessionsMany(sessionIds: string[]): Promise<void>;
   /** Tombstone a whole set of sessions in one statement. */
