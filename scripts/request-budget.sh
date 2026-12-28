@@ -14,6 +14,7 @@
 # 4. test/request-budget/rules.mjs reads the log of the server and fails on a request that broke a data rule.
 #
 # Exit 0: each one is inside its budget. Exit 1: one is over, or has no test call. Exit 2: the check did not run.
+# Exit 75: other work on the machine left one with no verdict. desk records an error of the runner and queues the check again.
 set -eu
 cd "$(dirname "$0")/.."
 
