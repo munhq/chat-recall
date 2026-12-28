@@ -8,6 +8,7 @@ import { existsSync, mkdirSync } from 'fs';
 import { dirname } from 'path';
 import { gzipSync, gunzipSync } from 'zlib';
 import { getCacheDbPath } from './paths.js';
+import { COMPUTE_PAYLOAD_MAX_CHARS } from './compute-limits.js';
 
 export interface SessionMetadata {
   sessionId: string;
@@ -154,10 +155,10 @@ export class MetadataCache {
     let payload: string;
     try { payload = JSON.stringify(data); }
     catch { return; /* non-serializable — silently skip rather than throw */ }
-    // 20 MB raw ceiling. Even a long session's outcome serializes to a
+    // COMPUTE_PAYLOAD_MAX_CHARS is the raw ceiling. Even a long session's outcome serializes to a
     // few MB max; gzipped that's a few hundred KB. SQLite handles 20MB
     // rows fine; the LRU caps row count.
-    if (payload.length > 20_000_000) return;
+    if (payload.length > COMPUTE_PAYLOAD_MAX_CHARS) return;
 
     let payloadGz: Buffer | null = null;
     let payloadText: string | null = null;

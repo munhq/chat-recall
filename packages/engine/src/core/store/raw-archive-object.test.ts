@@ -68,6 +68,25 @@ const TENANT = 'raw-archive-test';
     expect(Buffer.compare((await store.getRawSession('s-grow'))!.gz, grown)).toBe(0);
   });
 
+  test('a repaired copy replaces the row it was read from, also when it is smaller', async () => {
+    await store.putRawSession('s-repaired', 'claude', 1000, gz, 300);
+    const repaired = Buffer.concat([gz, Buffer.from([0x44])]);
+    expect(await store.replaceRawSession('s-repaired', { size: 300, mtime: 1000 }, repaired, 299)).toBe(true);
+    const got = await store.getRawSession('s-repaired');
+    expect(got).toMatchObject({ size: 299, mtime: 1000 });
+    expect(Buffer.compare(got!.gz, repaired)).toBe(0);
+  });
+
+  test('a capture that arrived during the repair stays', async () => {
+    await store.putRawSession('s-raced', 'claude', 1000, gz, 300);
+    const newer = Buffer.concat([gz, Buffer.from([0x45])]);
+    await store.putRawSession('s-raced', 'claude', 2000, newer, 400);
+    expect(await store.replaceRawSession('s-raced', { size: 300, mtime: 1000 }, gz, 299)).toBe(false);
+    const got = await store.getRawSession('s-raced');
+    expect(got).toMatchObject({ size: 400, mtime: 2000 });
+    expect(Buffer.compare(got!.gz, newer)).toBe(0);
+  });
+
   test('purge removes the archive', async () => {
     await store.putRawSession('s-purge', 'claude', 1000, gz, 512);
     await store.purgeSession('s-purge');

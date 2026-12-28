@@ -2934,6 +2934,25 @@ export class PgStore implements StorageDriver {
     if (prevKey && prevKey !== objectKey) await this.deleteObjectsAfterCommit([prevKey]);
     return 'stored';
   }
+  /** A repaired copy over the row it was read from; see memory-store.ts. */
+  async replaceRawSession(sessionId: string, read: { size: number; mtime: number }, gz: Buffer, uncompressedSize: number): Promise<boolean> {
+    const objects = getObjectStore();
+    const objectKey = objects ? rawObjectKey(this.t, sessionId, randomBytes(8).toString('hex')) : '';
+    // The object is written first and under a new key, as in storeRaw.
+    if (objects) await objects.put(objectKey, gz);
+    const written = await runUnrestricted(() => this.q(
+      `WITH prev AS (
+         SELECT object_key FROM raw_sessions WHERE tenant=$1 AND session_id=$2
+       )
+       UPDATE raw_sessions SET gz=$5, object_key=$6, size=$7, captured_at=$8
+        WHERE tenant=$1 AND session_id=$2 AND size=$3 AND mtime=$4
+       RETURNING (SELECT object_key FROM prev) AS prev_key`,
+      [this.t, sessionId, read.size, intMs(read.mtime), objectKey ? null : gz, objectKey, uncompressedSize, Date.now()]));
+    // No row matched, so no row names the new object.
+    const dead: string = written.length > 0 ? written[0].prev_key ?? '' : objectKey;
+    if (dead) await this.deleteObjectsAfterCommit([dead]);
+    return written.length > 0;
+  }
   // Primary: fetching a raw archived session is re-processing-adjacent (and may
   // run right after a sync writes it), so keep it strongly consistent.
   async getRawSession(sessionId: string): Promise<{ tool: string; mtime: number; size: number; gz: Buffer; captured_at: number; project_id: string; project_path: string } | null> {

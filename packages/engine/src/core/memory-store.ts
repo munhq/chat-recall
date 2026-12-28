@@ -1495,6 +1495,21 @@ export class MemoryStore {
     return 'stored';
   }
 
+  /**
+   * Write a repaired copy of an archive over the row it was read from.
+   *
+   * A repair can take bytes away (repairRedactedJsonl removes a stray
+   * backslash), and the shrink guard of putRawSession refused that copy, so each
+   * pass repaired the same archive again. The row must still have the size and
+   * the mtime of the copy that was repaired: a capture that arrived since then
+   * stays. Returns true when the row was written.
+   */
+  replaceRawSession(sessionId: string, read: { size: number; mtime: number }, gz: Buffer, uncompressedSize: number): boolean {
+    this.ensureRawSessionsTable();
+    return this.db.prepare(`UPDATE raw_sessions SET gz = ?, size = ?, captured_at = ? WHERE session_id = ? AND size = ? AND mtime = ?`)
+      .run(gz, uncompressedSize, Date.now(), sessionId, read.size, read.mtime).changes > 0;
+  }
+
   getRawSession(sessionId: string): { tool: string; mtime: number; size: number; gz: Buffer; captured_at: number; project_id: string; project_path: string } | null {
     this.ensureRawSessionsTable();
     const r = this.db.prepare(`SELECT tool, mtime, size, gz, captured_at, project_id, project_path FROM raw_sessions WHERE session_id = ?`).get(sessionId) as any;

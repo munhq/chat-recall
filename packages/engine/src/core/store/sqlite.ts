@@ -476,6 +476,7 @@ export class SqliteStore implements StorageDriver {
 
   // ── raw archive ──
   async putRawSession(...a: Args<'putRawSession'>) { return this.inner.putRawSession(...a); }
+  async replaceRawSession(...a: Args<'replaceRawSession'>) { return this.inner.replaceRawSession(...a); }
   async getRawSession(...a: Args<'getRawSession'>) { return this.inner.getRawSession(...a); }
   async listRawSessionVersions(...a: Args<'listRawSessionVersions'>) { return this.inner.listRawSessionVersions(...a); }
   async listEnvelopesMissingRawArchive(...a: Args<'listEnvelopesMissingRawArchive'>) { return this.inner.listEnvelopesMissingRawArchive(...a); }

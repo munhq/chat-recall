@@ -34,6 +34,7 @@ import { replayFromEvents, extractTurnsFromEvents } from '@chat-recall/engine/co
 import { markersFromTurns, markersVersion, MARKERS_VERSION, MARKERS_TURN_OPTS, type MarkersPayload } from '@chat-recall/engine/core/session-sentiment.js';
 import { chunksFromTurns, chunkRole, subagentChunks, type EnvSubagent } from './session-chunks.js';
 import { sizeBatches } from '../util/size-batches.js';
+import { COMPUTE_PAYLOAD_MAX_CHARS } from '@chat-recall/engine/core/compute-limits.js';
 import { createLogger } from '@chat-recall/engine/core/logger.js';
 import { isPersonMessage } from '@chat-recall/engine/core/claude-prompt-origin.js';
 
@@ -115,6 +116,12 @@ export interface HealResult {
   reason?: 'no-archive' | 'corrupt-archive' | 'healthy' | 'deleted' | 'too-large' | 'error';
 }
 
+/** Whether chunksFromTurns or subagentChunks has a text to write for this transcript. */
+function hasChunkText(t: ReturnType<typeof parseTranscriptFromContainer>): boolean {
+  return t.messages.some((m) => m.content?.trim() && ['user', 'assistant', 'tool_result', 'harness'].includes(chunkRole(m)))
+    || t.subagents.some((s) => s.id && s.messages.some((m) => m.content?.trim()));
+}
+
 /**
  * Rebuild ONE session from its raw archive: the conversation VIEW (envelope +
  * FTS chunks) AND the derived DIFF (the Changes tab). Both were clobbered by the
@@ -153,14 +160,12 @@ export async function healSessionFromArchive(store: Store, sessionId: string, op
     // parsed transcript took a 40 MB archive past the 259 MB heap of a
     // 512 MiB worker. The worker died before the write, so
     // every sweep met the same archive and the worker restarted 138 times.
-    // A repair that escapes a quote adds a byte, and the shrink guard stores
-    // the archive. A repair that removes a stray backslash takes a byte away,
-    // and when the archive gets shorter the guard keeps the stored one. That
-    // archive is repaired in memory again on each pass.
+    // A repair that removes a stray backslash makes the archive shorter, and
+    // replaceRawSession stores it when the row is still the one read above.
     if (repairedLines > 0 && !opts.dryRun) {
       const { gz, size } = await gzipContainerStreamed(container);
-      const stored = await store.putRawSession(sessionId, container.tool, raw.mtime, gz, size, raw.project_id, raw.project_path);
-      log.info({ session: sessionId, repairedLines, result: stored }, 'raw archive: repaired lines an older redactor broke');
+      const replaced = await store.replaceRawSession(sessionId, raw, gz, size);
+      log.info({ session: sessionId, repairedLines, replaced }, 'raw archive: repaired lines an older redactor broke');
     }
 
     const parsed = parseTranscriptFromContainer(container);
@@ -181,13 +186,18 @@ export async function healSessionFromArchive(store: Store, sessionId: string, op
     // but ZERO search chunks. Happens when ingest wrote metadata + envelope but
     // the chunk batch didn't land (non-atomic write). The envelope check above
     // won't catch it (envelope is fine), so search silently misses the session.
-    const chunksMissing = archiveMsgs > 0 && !(await reads.hasChunks(sessionId));
+    // A session whose messages hold no text (tool calls only) has no chunk to
+    // write, so its count stays at zero and it is healthy.
+    const chunksMissing = archiveMsgs > 0 && hasChunkText(parsed) && !(await reads.hasChunks(sessionId));
 
     const item = await reads.getItem(sessionId, 'session');
     // Hard-deleted item (archive survives, metadata row gone) — recreate it from
     // the archive, using the project id stamped into raw_sessions so listing AND
     // grouping are restored server-side with zero client involvement.
-    const metadataMissing = !item;
+    // An archive that parses to no message gets no row: pruneEmptySessions
+    // deletes a session with no content after each sync, and the next pass
+    // recreated it.
+    const metadataMissing = !item && archiveMsgs > 0;
     const projectPath = item?.project_path || raw.project_path || '';
     const projectId = item?.project_id || raw.project_id || undefined;
     // Heal with an mtime >= whatever the read path requests, so the primary
@@ -215,7 +225,9 @@ export async function healSessionFromArchive(store: Store, sessionId: string, op
               .filter((f) => f.name.endsWith('.jsonl'))
               .flatMap((f) => backend.readEventsFromText?.(f.text, raw.mtime) ?? []);
             const d = replayFromEvents(sessionId, events, backend.fileToolMap, backend.extractEditDelta?.bind(backend), { projectPath, found: true }) as { files?: unknown[] };
-            if ((Array.isArray(d.files) ? d.files.length : 0) > storedFiles) newDiff = d;
+            // setCompute drops a larger payload, so the diff would be missing again on the next pass.
+            const fits = JSON.stringify(d).length <= COMPUTE_PAYLOAD_MAX_CHARS;
+            if (fits && (Array.isArray(d.files) ? d.files.length : 0) > storedFiles) newDiff = d;
           } catch (e) { log.error({ err: e, session: sessionId }, 'diff replay from archive failed'); }
         }
       }
@@ -232,7 +244,7 @@ export async function healSessionFromArchive(store: Store, sessionId: string, op
     // than the view is older than the appends the view holds, and rebuilding
     // from it would drop them, so that session is left as it is.
     let newMarkers: MarkersPayload | null = null;
-    if (opts.metaCache && container.tool === 'claude' && archiveMsgs >= itemMsgs) {
+    if (opts.metaCache && container.tool === 'claude' && archiveMsgs > 0 && archiveMsgs >= itemMsgs) {
       let storedVersion = 0;
       try {
         const sm = await reads.computeStale(sessionId, 'markers');

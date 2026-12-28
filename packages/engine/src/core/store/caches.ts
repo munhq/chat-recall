@@ -13,6 +13,7 @@ import { currentTenant, currentAuthor, runUnrestricted } from './tenant-context.
 
 import { gzipSync, gunzipSync } from 'zlib';
 import type { MetadataCache } from '../metadata-cache.js';
+import { COMPUTE_PAYLOAD_MAX_CHARS } from '../compute-limits.js';
 import type { OutcomeCache } from '../outcome-cache.js';
 import { markersVersion } from '../session-sentiment.js';
 import { resolveBackend, type CreateStoreOptions } from './index.js';
@@ -302,7 +303,7 @@ export async function writeComputeRows(
     if (await computeShrinkRefused(r.kind, r.data, async () => stale.get(r.sessionId) ?? null)) continue;
     let payload: string;
     try { payload = JSON.stringify(r.data); } catch { continue; }
-    if (payload.length > 20_000_000) continue;
+    if (payload.length > COMPUTE_PAYLOAD_MAX_CHARS) continue;
     let gz: Buffer | null = null; let text: string | null = null;
     if (payload.length >= 1024) { try { gz = gzipSync(payload, { level: 6 }); } catch { text = payload; } } else text = payload;
     byKey.set(`${r.sessionId}\u0000${r.kind}`, [tenant, r.sessionId, r.kind, intMs(r.mtime), text ?? '', gz, Date.now()]);
@@ -381,7 +382,7 @@ export class PgMetadataCache implements MetadataCacheDriver {
     if (await computeShrinkRefused(kind, data, (k) => this.getComputeStale(sessionId, k))) return;
     let payload: string;
     try { payload = JSON.stringify(data); } catch { return; }
-    if (payload.length > 20_000_000) return;
+    if (payload.length > COMPUTE_PAYLOAD_MAX_CHARS) return;
     let gz: Buffer | null = null; let text: string | null = null;
     if (payload.length >= 1024) { try { gz = gzipSync(payload, { level: 6 }); } catch { text = payload; } } else text = payload;
     // UNRESTRICTED — same reason as raw_sessions (see putRawSession in pg.ts).
