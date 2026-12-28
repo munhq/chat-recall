@@ -15,7 +15,7 @@
 import { describe, test, expect, afterEach, vi } from 'vitest';
 import {
   ObjectStore, ObjectNotFound, objectStoreFromEnv, rawObjectKey, signRequest, presignUrl,
-  contentObjectKey, contentDigest, gzipText, gunzipText, readCachedBody, resetObjectStore, setObjectStoreForTests,
+  contentObjectKey, contentDigest, onObjectCall, type ObjectCall, gzipText, gunzipText, readCachedBody, resetObjectStore, setObjectStoreForTests,
   type RawObjectStore,
 } from './object-store.js';
 
@@ -42,6 +42,28 @@ describe('contentObjectKey', () => {
   test('a changed body gets a different key, so the old object is untouched', () => {
     expect(contentObjectKey('t', 's', 'i', contentDigest('one')))
       .not.toBe(contentObjectKey('t', 's', 'i', contentDigest('two')));
+  });
+});
+
+describe('contentDigest', () => {
+  test('is the SHA-256 of the UTF-8 bytes', () => {
+    expect(contentDigest('abc')).toBe('ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad');
+  });
+});
+
+describe('onObjectCall', () => {
+  afterEach(() => { onObjectCall(null); vi.unstubAllGlobals(); });
+
+  test('gives the method, the time and the result of each call', async () => {
+    const calls: ObjectCall[] = [];
+    onObjectCall((c) => calls.push(c));
+    const store = new ObjectStore({ endpoint: 'http://bucket.invalid', region: 'us-east-1', bucket: 'b', accessKeyId: 'k', secretAccessKey: 's' });
+    vi.stubGlobal('fetch', async () => new Response(null, { status: 200 }));
+    await store.put('a', Buffer.from('x'));
+    vi.stubGlobal('fetch', async () => { throw new Error('no route'); });
+    await expect(store.delete('a')).rejects.toThrow('no route');
+    expect(calls.map(({ method, ok }) => ({ method, ok }))).toEqual([{ method: 'PUT', ok: true }, { method: 'DELETE', ok: false }]);
+    expect(calls.every((c) => c.ms >= 0)).toBe(true);
   });
 });
 

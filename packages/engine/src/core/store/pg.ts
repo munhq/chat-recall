@@ -33,7 +33,7 @@ import { METADATA_VERSION } from '../model-pricing.js';
 import { applyChunkPrivacy } from '../secret-redactor.js';
 import { SERVER_DETECTOR } from '../secret-detectors.js';
 import { currentAuthor, runUnrestricted } from './tenant-context.js';
-import { getObjectStore, rawObjectKey, contentObjectKey, contentDigest, gzipText, readCachedBody } from './object-store.js';
+import { getObjectStore, rawObjectKey, contentObjectKey, contentDigest, gzipTextAsync, readCachedBody } from './object-store.js';
 import { messagesOf, VISIT_SEGMENTS, TAIL_SOURCE_TYPE, TAIL_INLINE_MAX_BYTES, TAIL_COMPACT_MAX_SEGMENTS, TAIL_COMPACT_MAX_BYTES, TAIL_COMPACT_IDLE_MS, TAIL_SEGMENT_TARGET_BYTES, tailRowId, parseTailRowId, tailStateOf, mergeEnvelopeWithTails, pageEnvelope, peekEnvelopeTail, markerTail, planPageRead, rebuildTailId, repairTailId, splitInRowRebuild, scanEnvelopeText, INGEST_PARSE_MAX_BYTES, splitIntoPages, TAIL_REPAGE_MIN_BASE_BYTES, type EnvelopePage, type TailBody, type TailState } from './session-tails.js';
 import { cachedSample, FTS_RANK_CAP, sampleWords, searchUsesIndex, selectiveTerms, type WordSample } from './fts-terms.js';
 import { embedPolicy, trivialSessionPredicateSql } from './embed-policy.js';
@@ -126,6 +126,15 @@ const RAW_BATCH_BYTES = 8 * 1024 * 1024;
  */
 const VISIBLE_SESSIONS = `WITH sessions AS MATERIALIZED (
          SELECT id, project_path, title, mtime FROM memory_metadata WHERE tenant=$1 AND source_type='session')`;
+
+interface CachedContentRow { id: string; sourceType: string; mtime: number; content: string; messageCount?: number }
+/** A content row whose body is stored: in object storage under `objectKey`, or in `contentJson`. */
+interface PreparedContent { r: CachedContentRow; body: string; contentJson: string; objectKey: string; hash: string; bytes: number }
+interface SessionTailRow { sessionId: string; seq: number; mtime: number; tail: TailBody }
+const tailContentRows = (rows: SessionTailRow[]): CachedContentRow[] => rows.map((r) => ({
+  id: tailRowId(r.sessionId, r.seq), sourceType: TAIL_SOURCE_TYPE, mtime: r.mtime, content: JSON.stringify(r.tail),
+  messageCount: r.tail.messages.length,
+}));
 
 export class PgStore implements StorageDriver {
   private pool: any;
@@ -1381,13 +1390,10 @@ export class PgStore implements StorageDriver {
    * write runs unrestricted on the open transaction. Segments hold no field that
    * the policy guards: every read of one goes through the base row of its session.
    */
-  private async writeSessionTails(client: any, rows: Array<{ sessionId: string; seq: number; mtime: number; tail: TailBody }>): Promise<void> {
+  private async writeSessionTails(client: any, rows: SessionTailRow[], stored?: PreparedContent[]): Promise<void> {
     await runUnrestricted(() => withViewerOn(client, async () => {
       await this.lockSessionTails(client, rows.map((r) => r.sessionId));
-      await this.writeCachedContent(client, rows.map((r) => ({
-        id: tailRowId(r.sessionId, r.seq), sourceType: TAIL_SOURCE_TYPE, mtime: r.mtime, content: JSON.stringify(r.tail),
-        messageCount: r.tail.messages.length,
-      })));
+      await this.writeCachedContent(client, tailContentRows(rows), stored);
     }));
   }
 
@@ -1953,14 +1959,20 @@ export class PgStore implements StorageDriver {
     return rows.length;
   }
 
-  private async writeCachedContent(client: any, rows: Array<{ id: string; sourceType: string; mtime: number; content: string; messageCount?: number }>): Promise<void> {
-    const byKey = new Map<string, typeof rows[number]>();
+  /**
+   * Store the bodies of cached content, and give the rows that name them.
+   *
+   * It makes no database call, so writeIngestBatch starts it before its first
+   * statement and awaits it at the content step: the uploads and the statements
+   * then take the time of the longer of the two.
+   */
+  private async storeCachedBodies(rows: CachedContentRow[]): Promise<PreparedContent[]> {
+    const byKey = new Map<string, CachedContentRow>();
     for (const r of rows) byKey.set(`${r.sourceType}\u0000${r.id}`, r);
     const list = [...byKey.entries()].sort((a, b) => a[0].localeCompare(b[0])).map(([, v]) => v);
-    if (list.length === 0) return;
 
     const objects = getObjectStore();
-    let prepared = list.map((r) => {
+    const prepared = list.map((r): PreparedContent => {
       const body = applyChunkPrivacy(r.content);
       // A small segment stays in its row: an object-store write for a few KB costs more than it saves.
       const inline = r.sourceType === TAIL_SOURCE_TYPE && Buffer.byteLength(body, 'utf8') < TAIL_INLINE_MAX_BYTES;
@@ -1983,16 +1995,22 @@ export class PgStore implements StorageDriver {
     // — the read path accepts either shape, so the conversation is kept.
     if (objects) {
       try {
-        await Promise.all(prepared.filter((p) => p.objectKey).map((p) => objects.put(p.objectKey, gzipText(p.body))));
+        await Promise.all(prepared.filter((p) => p.objectKey).map(async (p) => objects.put(p.objectKey, await gzipTextAsync(p.body))));
       } catch (e) {
         const { createLogger } = await import('../logger.js');
         createLogger('pg').warn({ err: e, rows: prepared.length }, 'content cache: object PUT failed, keeping bodies in Postgres');
-        prepared = list.map((r) => {
-          const body = applyChunkPrivacy(r.content);
-          return { r, body, contentJson: body, objectKey: '', hash: '', bytes: 0 };
-        });
+        return prepared.map(({ r, body }) => ({ r, body, contentJson: body, objectKey: '', hash: '', bytes: 0 }));
       }
     }
+    return prepared;
+  }
+
+  /** `stored` is the result of storeCachedBodies for the same rows, when the caller started it earlier. */
+  private async writeCachedContent(client: any, rows: CachedContentRow[], stored?: PreparedContent[]): Promise<void> {
+    if (rows.length === 0) return;
+    const prepared = stored ?? await this.storeCachedBodies(rows);
+    const list = prepared.map((p) => p.r);
+    const objects = getObjectStore();
 
     // The keys this batch supersedes. Read before the upsert, in the same
     // transaction, so a concurrent writer's newer key is never deleted here.
@@ -2106,6 +2124,15 @@ export class PgStore implements StorageDriver {
     // visible to this viewer would fail with 42501 and take the entire request
     // with it. None of the three has an author-write-guard, and reads keep the member's real viewer, so this
     // makes nothing newly visible — the same reasoning as setCompute and addLink.
+    //
+    // The bodies go to object storage while steps 1 to 10 run. On 2026-12-28 the
+    // write step was the longest one in 9 of 13 slow syncs, 0.45 to 1.35 s, and it
+    // waited for these uploads between two statements (issue #62).
+    const cached = batch.cachedContent ?? [];
+    const tails = batch.sessionTails ?? [];
+    // Settled: a statement that fails first ends the batch with its own error, and
+    // a body that cannot be prepared ends it at step 11.
+    const bodies = Promise.allSettled([this.storeCachedBodies(cached), this.storeCachedBodies(tailContentRows(tails))]);
     await this.tx(async (client) => {
       // 1. Metadata rows. FIRST: this clears the cached summary of every
       //    session it writes, and step 3 puts the new summaries back.
@@ -2123,12 +2150,6 @@ export class PgStore implements StorageDriver {
       //     ingest kept them, and a title for a session this batch writes
       //     waited on the row lock that this transaction holds until COMMIT.
       if (batch.toolTitles?.length) await writeToolTitleRows(client, this.t, batch.toolTitles);
-
-      // 4. Cached conversation envelopes.
-      if (batch.cachedContent?.length) await this.writeCachedContent(client, batch.cachedContent);
-      // 4b. Tail segments, after the bases: a new base deletes the segments of its
-      //     session, and a segment of this batch must come after that delete.
-      if (batch.sessionTails?.length) await this.writeSessionTails(client, batch.sessionTails);
 
       // 5. Chunks. The full set replaces an item's rows; the tail set appends.
       if (batch.chunks?.length) counts.chunks += await this.writeChunkRows(client, batch.chunks, 'replace');
@@ -2165,6 +2186,16 @@ export class PgStore implements StorageDriver {
       if (batch.kgTriples?.length) {
         counts.kgTriplesInserted += (await importKgTriples(exec, exec, this.t, batch.kgTriples)).inserted;
       }
+
+      // 11. Cached conversation envelopes, last: every statement above ran while
+      //     their bodies were on the way to object storage.
+      const [storedCached, storedTails] = await bodies;
+      if (storedCached.status === 'rejected') throw storedCached.reason;
+      if (storedTails.status === 'rejected') throw storedTails.reason;
+      if (cached.length) await this.writeCachedContent(client, cached, storedCached.value);
+      // 12. Tail segments, after the bases: a new base deletes the segments of its
+      //     session, and a segment of this batch must come after that delete.
+      if (tails.length) await this.writeSessionTails(client, tails, storedTails.value);
     });
     return counts;
   }

@@ -22,9 +22,11 @@
  * the bytes still protects them. The key is built from the tenant the store
  * was opened with, never from anything a request supplies.
  */
+import { createHash } from 'node:crypto';
 import { sha256 } from '@noble/hashes/sha2.js';
 import { hmac } from '@noble/hashes/hmac.js';
-import { gzipSync, gunzipSync } from 'node:zlib';
+import { promisify } from 'node:util';
+import { gzip, gzipSync, gunzipSync } from 'node:zlib';
 
 export interface ObjectStoreConfig {
   endpoint: string;
@@ -36,7 +38,26 @@ export interface ObjectStoreConfig {
 
 const enc = new TextEncoder();
 const hex = (b: Uint8Array) => Array.from(b, (x) => x.toString(16).padStart(2, '0')).join('');
-const sha256hex = (b: Uint8Array | string) => hex(sha256(typeof b === 'string' ? enc.encode(b) : b));
+/** The native digest: 8 MiB took 5 ms, and 46 ms in JavaScript. Each upload hashes its body on the thread that answers requests. */
+const sha256hex = (b: Uint8Array | string) => createHash('sha256').update(b).digest('hex');
+
+/** One answered or failed call to the bucket. `ms` ends when the headers of the answer arrive. */
+export interface ObjectCall { method: string; ms: number; ok: boolean }
+let onCall: ((call: ObjectCall) => void) | null = null;
+/** Send the time of each call to `listener`. It runs in the async context of the caller. */
+export function onObjectCall(listener: ((call: ObjectCall) => void) | null): void { onCall = listener; }
+
+async function timedFetch(url: string, init: RequestInit & { method: string }): Promise<Response> {
+  const start = performance.now();
+  let ok = false;
+  try {
+    const r = await fetch(url, init);
+    ok = r.ok;
+    return r;
+  } finally {
+    onCall?.({ method: init.method, ms: performance.now() - start, ok });
+  }
+}
 
 /**
  * Read the configuration from the environment.
@@ -101,6 +122,9 @@ export function contentDigest(text: string): string { return sha256hex(text); }
 
 /** A cached envelope is JSON text; gzip takes its ~82 KB down to a few KB. */
 export function gzipText(text: string): Buffer { return gzipSync(Buffer.from(text, 'utf8')); }
+const gzipInPool = promisify(gzip);
+/** The same bytes as gzipText, compressed on the thread pool. */
+export function gzipTextAsync(text: string): Promise<Buffer> { return gzipInPool(Buffer.from(text, 'utf8')); }
 export function gunzipText(body: Buffer): string { return gunzipSync(body).toString('utf8'); }
 
 /**
@@ -251,7 +275,7 @@ export class ObjectStore {
   async put(key: string, body: Buffer): Promise<void> {
     const bytes = new Uint8Array(body);
     const { url, headers } = signRequest(this.cfg, 'PUT', key, bytes);
-    const r = await fetch(url, { method: 'PUT', headers, body: bytes });
+    const r = await timedFetch(url, { method: 'PUT', headers, body: bytes });
     if (!r.ok) throw new Error(`object PUT ${key} failed: ${r.status} ${(await r.text()).slice(0, 200)}`);
   }
 
@@ -265,7 +289,7 @@ export class ObjectStore {
   /** The bytes of an object as they arrive, for an object that is too large to hold. */
   async getStream(key: string): Promise<AsyncIterable<Uint8Array>> {
     const { url, headers } = signRequest(this.cfg, 'GET', key, new Uint8Array());
-    const r = await fetch(url, { method: 'GET', headers });
+    const r = await timedFetch(url, { method: 'GET', headers });
     if (r.status === 404) throw new ObjectNotFound(key);
     if (!r.ok || !r.body) throw new Error(`object GET ${key} failed: ${r.status} ${(await r.text()).slice(0, 200)}`);
     return r.body as unknown as AsyncIterable<Uint8Array>;
@@ -287,7 +311,7 @@ export class ObjectStore {
       uploadId ||= await this.createMultipart(key);
       const partNumber = parts.length + 1;
       const { url, headers } = signRequest(this.cfg, 'PUT', key, body, new Date(), { partNumber: String(partNumber), uploadId });
-      const r = await fetch(url, { method: 'PUT', headers, body });
+      const r = await timedFetch(url, { method: 'PUT', headers, body });
       const etag = r.headers.get('etag');
       if (!r.ok || !etag) throw new Error(`object part ${partNumber} of ${key} failed: ${r.status} ${(await r.text()).slice(0, 200)}`);
       await r.text();   // empty: this gives the connection back
@@ -311,14 +335,14 @@ export class ObjectStore {
   /** A key that is already gone reports success, so a repeated purge is safe. */
   async delete(key: string): Promise<void> {
     const { url, headers } = signRequest(this.cfg, 'DELETE', key, new Uint8Array());
-    const r = await fetch(url, { method: 'DELETE', headers });
+    const r = await timedFetch(url, { method: 'DELETE', headers });
     if (!r.ok && r.status !== 404) throw new Error(`object DELETE ${key} failed: ${r.status}`);
   }
 
   /** The object's size in bytes, or null when it does not exist. */
   async size(key: string): Promise<number | null> {
     const { url, headers } = signRequest(this.cfg, 'HEAD', key, new Uint8Array());
-    const r = await fetch(url, { method: 'HEAD', headers });
+    const r = await timedFetch(url, { method: 'HEAD', headers });
     if (r.status === 404) return null;
     if (!r.ok) throw new Error(`object HEAD ${key} failed: ${r.status}`);
     return Number(r.headers.get('content-length'));
@@ -329,7 +353,7 @@ export class ObjectStore {
   /** Start a multipart upload and return its id. */
   async createMultipart(key: string): Promise<string> {
     const { url, headers } = signRequest(this.cfg, 'POST', key, new Uint8Array(), new Date(), { uploads: '' });
-    const r = await fetch(url, { method: 'POST', headers });
+    const r = await timedFetch(url, { method: 'POST', headers });
     const text = await r.text();
     const id = xmlText(text, 'UploadId');
     if (!r.ok || !id) throw new Error(`multipart create ${key} failed: ${r.status} ${text.slice(0, 200)}`);
@@ -352,7 +376,7 @@ export class ObjectStore {
       .map((p) => `<Part><PartNumber>${p.partNumber}</PartNumber><ETag>${xmlEscape(p.etag)}</ETag></Part>`).join('')}</CompleteMultipartUpload>`;
     const body = enc.encode(xml);
     const { url, headers } = signRequest(this.cfg, 'POST', key, body, new Date(), { uploadId });
-    const r = await fetch(url, { method: 'POST', headers, body });
+    const r = await timedFetch(url, { method: 'POST', headers, body });
     const text = await r.text();
     // S3 can answer 200 with an <Error> body when the join fails late.
     if (!r.ok || /<Error>/.test(text)) throw new Error(`multipart complete ${key} failed: ${r.status} ${text.slice(0, 200)}`);
@@ -361,7 +385,7 @@ export class ObjectStore {
   /** Discard an upload and its parts. One that is already gone reports success. */
   async abortMultipart(key: string, uploadId: string): Promise<void> {
     const { url, headers } = signRequest(this.cfg, 'DELETE', key, new Uint8Array(), new Date(), { uploadId });
-    const r = await fetch(url, { method: 'DELETE', headers });
+    const r = await timedFetch(url, { method: 'DELETE', headers });
     if (!r.ok && r.status !== 404) throw new Error(`multipart abort ${key} failed: ${r.status}`);
   }
 }

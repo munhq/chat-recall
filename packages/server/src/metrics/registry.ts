@@ -64,6 +64,13 @@ export const requestCostDbSeconds = new Histogram({
   buckets: [0.001, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5],
   registers: [registry],
 });
+export const objectCallSeconds = new Histogram({
+  name: 'chatrecall_object_call_seconds',
+  help: 'Time of one call to object storage, to the headers of its answer',
+  labelNames: ['method', 'ok'] as const,
+  buckets: [0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10],
+  registers: [registry],
+});
 export const requestCostQueries = new Histogram({
   name: 'chatrecall_request_cost_db_queries',
   help: 'Postgres queries of an API request, by rate-limit class',

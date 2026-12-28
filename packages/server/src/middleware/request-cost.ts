@@ -19,10 +19,23 @@
 import type { Request, Response, NextFunction } from 'express';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { openPgPool } from '@chat-recall/engine/core/store/pg-pool.js';
-import { requestCostDbSeconds, requestCostQueries, requestCostSeconds } from '../metrics/registry.js';
+import { onObjectCall } from '@chat-recall/engine/core/store/object-store.js';
+import { objectCallSeconds, requestCostDbSeconds, requestCostQueries, requestCostSeconds } from '../metrics/registry.js';
 
-export interface CostCtx { dbMs: number; dbQueries: number; }
+export interface CostCtx { dbMs: number; dbQueries: number; objectMs: number; objectCalls: number; }
 const costALS = new AsyncLocalStorage<CostCtx>();
+
+/** The cost of the current request so far, or undefined outside one. */
+export function currentCost(): Readonly<CostCtx> | undefined { return costALS.getStore(); }
+
+/** Count each call to object storage into the request that makes it. Calls in parallel add up, so objectMs can be above the wall time. */
+export function instrumentObjectCalls(): void {
+  onObjectCall(({ method, ms, ok }) => {
+    objectCallSeconds.labels(method, String(ok)).observe(ms / 1000);
+    const ctx = costALS.getStore();
+    if (ctx) { ctx.objectMs += ms; ctx.objectCalls += 1; }
+  });
+}
 
 // ── pg attribution: count DB time/queries into the active request's context ──
 let pgPatched = false;
@@ -95,6 +108,7 @@ export function startCostTelemetry(): void {
   if (started) return;
   started = true;
   void instrumentPgOnce();
+  instrumentObjectCalls();
   // Pool saturation: the direct DB-pressure signal. waiting>0 ⇒ at the ceiling.
   setInterval(() => { void samplePool(); }, 10_000).unref();
 }
@@ -114,7 +128,7 @@ export function latestPoolStats(): { total: number; idle: number; waiting: numbe
 // ── the middleware ──
 /** Establish a cost context for the request and record a sample on finish. */
 export function costMiddleware(req: Request, res: Response, next: NextFunction): void {
-  const ctx: CostCtx = { dbMs: 0, dbQueries: 0 };
+  const ctx: CostCtx = { dbMs: 0, dbQueries: 0, objectMs: 0, objectCalls: 0 };
   const t0 = performance.now();
   costALS.run(ctx, () => {
     res.on('finish', () => {

@@ -60,6 +60,7 @@ import { getObjectStore } from '@chat-recall/engine/core/store/object-store.js';
 import { multipartStore, startRawUpload, completeRawUpload } from '../services/raw-upload.js';
 import { announcedBytes, directStore, issueRawKeys, KeyedArchives, type SentArchive } from '../services/raw-key.js';
 import { notifyVerifiedSecrets, type VerifiedHit } from '../services/notify.js';
+import { currentCost } from '../middleware/request-cost.js';
 import { ingestGate } from '../middleware/rate-limit.js';
 import { tenantIngestConcurrency } from '../middleware/rate-limit.js';
 import { chunksFromTurns, chunkRole, subagentChunks, type EnvSubagent } from '../services/session-chunks.js';
@@ -71,11 +72,15 @@ const log = createLogger('sync');
 /**
  * One line with the memory of the process at a named stage of an ingest. A pod
  * that is killed mid-request leaves the last stage it passed as its last line, so
- * the stage that holds the memory is named (issue #27).
+ * the stage that holds the memory is named (issue #27). The line also has the time
+ * of the database and of object storage in the request so far, so the difference of
+ * two lines says what a stage waited for (issue #62).
  */
 function ingestStage(stage: string, tenant: string): void {
   const m = process.memoryUsage();
-  log.info({ stage, tenant, rssMb: Math.round(m.rss / 1048576), heapUsedMb: Math.round(m.heapUsed / 1048576), externalMb: Math.round(m.external / 1048576), arrayBuffersMb: Math.round(m.arrayBuffers / 1048576) }, 'ingest stage');
+  const cost = currentCost();
+  const waited = cost ? { dbMs: Math.round(cost.dbMs), dbQueries: cost.dbQueries, objectMs: Math.round(cost.objectMs), objectCalls: cost.objectCalls } : {};
+  log.info({ stage, tenant, ...waited, rssMb: Math.round(m.rss / 1048576), heapUsedMb: Math.round(m.heapUsed / 1048576), externalMb: Math.round(m.external / 1048576), arrayBuffersMb: Math.round(m.arrayBuffers / 1048576) }, 'ingest stage');
 }
 
 
