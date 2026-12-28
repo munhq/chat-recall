@@ -293,6 +293,7 @@
       "command": "sh scripts/request-budget.sh",
       "stage": "land",
       "timeoutMinutes": 20,
+      "resources": { "cpu": 4, "memory": "8Gi" },
       "paths": [
         "package.json",
         "package-lock.json",

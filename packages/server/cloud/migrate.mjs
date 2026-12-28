@@ -103,6 +103,9 @@ const FILES = [
   // chunks that will actually be embedded. It adds the column itself: migrations
   // run before the server's schema bootstrap (see 0012's warning).
   './migrations/0019_chunk_trivial.sql',
+  // Non-breaking COMMENT ON TABLE classification for legacy and migration-ledger
+  // tables that exist in chat_recall.public outside PG_SCHEMA (issue #76).
+  './migrations/0020_classify_legacy_tables.sql',
 ];
 
 // REPORT ROWS AFFECTED. A data migration against a tenant-scoped table is
