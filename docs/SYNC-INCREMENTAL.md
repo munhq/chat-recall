@@ -15,6 +15,59 @@
 > merge) + `sync-ledger.test.ts` syncMode branches.
 
 
+## The path from the collector to the segments
+
+This is the path of one session at this version. Issue #83 changes steps 3 and 4.
+
+```
+transcript file
+   |  1. the collector picks FULL, APPEND or skip from its ledger
+   v
+redacted payload
+   |-- 2. APPEND: only the new lines --------------> POST /api/sync --> segment rows
+   |-- 3. FULL, archive up to 8 MB gzipped --------> POST /api/sync (raw_b64)
+   |                                                    |--> archive in S3 + raw_sessions row
+   |                                                    '--> base row, then segments
+   '-- 4. FULL, larger archive: head and appends --> POST /api/sync --> base row, then segments
+          and the archive in parts ----------------> S3 --> raw_sessions row
+```
+
+1. **Collector.** It compares the size and the mtime of the file with the ledger. It
+   removes the secrets before a byte leaves the device.
+2. **Append.** The request holds the new messages, `base_offset` and `from_offset`. It
+   holds no archive. The server adds them to the newest segment, or starts a new one
+   when that segment has 256 KB (`TAIL_SEGMENT_TARGET_BYTES`).
+3. **Full sync.** The request holds the gzipped archive in `raw_b64`. The server unpacks
+   it, stores it, parses it and writes the base row of the session.
+4. **Large session.** The base row comes from a head of 8 MB, and the rest arrives as
+   appends ("Chunked FULL sync for large sessions"). The archive goes from the collector
+   straight to S3 in parts of 8 MB (`services/raw-upload.ts`). The server checks the size
+   of the object and stores its key in `raw_sessions`.
+5. **Segments.** A segment is a row of `content_cache` with the source type
+   `session_tail`. A body under 32 KB stays in the row, and a larger one is an object
+   ("Tail segments"). The compaction job merges the segments of a quiet session.
+
+With no object storage, the archives and the bodies stay in Postgres, and the collector
+keeps no archive above 8 MB on the server.
+
+## Which sessions a background job reads
+
+The repair pass (`services/self-heal.ts`) and the secret scan (`services/secret-rescan.ts`)
+start after the boot of a worker. The repair pass then runs each hour, and the scan each
+day. Each one asks Postgres which sessions differ, and reads only those.
+
+| Job | Stored in `raw_sessions` | A session is read when |
+|---|---|---|
+| Repair | `msg_count`, `has_text`, `check_version`, `checked_at` | its archive changed, the version of the check changed, or its view holds fewer messages, has no metadata row, has no search chunk, or got a newer diff or prompt row |
+| Secret scan | `scan_version`, `scan_mark` | its stored text changed (the newest mtime and the bytes of the base and its segments), or a rule changed |
+
+- A new archive clears `check_version`. An append leaves the archive as it is, so it opens none.
+- The first pass of a new version reads each session one time. It stores its numbers as it
+  goes, so a worker that restarts continues with the rest.
+- One worker holds a pass, with a lock of Postgres (`services/sweep-lease.ts`). A second
+  worker logs "another worker holds this pass" and reads nothing. The lock ends with the
+  connection of its worker.
+
 ## Problem
 A growing active session re-processes its WHOLE transcript every sync tick:
 parse whole file → redact whole envelope → gzip whole raw_b64 → replay whole

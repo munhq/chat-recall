@@ -34,6 +34,8 @@ import { replayFromEvents, extractTurnsFromEvents } from '@chat-recall/engine/co
 import { markersFromTurns, markersVersion, MARKERS_VERSION, MARKERS_TURN_OPTS, type MarkersPayload } from '@chat-recall/engine/core/session-sentiment.js';
 import { chunksFromTurns, chunkRole, subagentChunks, type EnvSubagent } from './session-chunks.js';
 import { sizeBatches } from '../util/size-batches.js';
+import { holdPass } from './sweep-lease.js';
+import type { Leases } from '../data/shared-counters.js';
 import { COMPUTE_PAYLOAD_MAX_CHARS } from '@chat-recall/engine/core/compute-limits.js';
 import { createLogger } from '@chat-recall/engine/core/logger.js';
 import { isPersonMessage } from '@chat-recall/engine/core/claude-prompt-origin.js';
@@ -106,6 +108,12 @@ function isPoolEndedError(err: unknown): boolean {
   return err instanceof Error && POOL_ENDED_RE.test(err.message);
 }
 
+/**
+ * What a check depends on. Increase the first number when this file finds other
+ * damage in an archive that did not change; every archive is then opened one time.
+ */
+const CHECK_VERSION = `1.${TRANSCRIPT_VERSION}.${MARKERS_VERSION}`;
+
 export interface HealResult {
   sessionId: string;
   damaged: boolean;  // archive is fuller than the current view
@@ -132,8 +140,9 @@ function hasChunkText(t: ReturnType<typeof parseTranscriptFromContainer>): boole
  * diff heal (it lives in the metadata cache, not the store). Must run inside the
  * target tenant's context.
  */
-export async function healSessionFromArchive(store: Store, sessionId: string, opts: { dryRun?: boolean; metaCache?: MetaCache; reads?: HealReads } = {}): Promise<HealResult> {
+export async function healSessionFromArchive(store: Store, sessionId: string, opts: { dryRun?: boolean; metaCache?: MetaCache; reads?: HealReads; mark?: boolean } = {}): Promise<HealResult> {
   const reads = opts.reads ?? storeReads(store, opts.metaCache);
+  const startedAt = Date.now();
   try {
     // A deleted session is not damaged. Rebuilding it from an archive the purge
     // left behind brought 392 deleted sessions back on one tenant.
@@ -146,7 +155,15 @@ export async function healSessionFromArchive(store: Store, sessionId: string, op
       log.info({ session: sessionId, size: raw.size }, 'self-heal: archive too large to unpack here');
       return { sessionId, damaged: false, healed: false, from: 0, to: 0, reason: 'too-large' };
     }
+    let size = raw.size;
+    // A diff or a prompt row that a sync writes during the check is newer than its
+    // start, so the next pass opens the session again. A repair writes these rows
+    // itself, and its check ends with the last write.
+    const mark = async (messages: number, hasText: boolean, checkedAt: number) => {
+      if (opts.mark && !opts.dryRun) await store.markRawSessionChecked(sessionId, { size, mtime: raw.mtime }, { version: CHECK_VERSION, messages, hasText, checkedAt });
+    };
     let stored0 = gunzipContainer(raw.gz);
+    if (!stored0) await mark(0, false, startedAt);
     if (!stored0) return { sessionId, damaged: false, healed: false, from: 0, to: 0, reason: 'corrupt-archive' };
     // Lines a pre-0.7.12 redactor made unparseable. Every reader skipped them,
     // so their records are absent from the view, and the repaired archive
@@ -163,8 +180,9 @@ export async function healSessionFromArchive(store: Store, sessionId: string, op
     // A repair that removes a stray backslash makes the archive shorter, and
     // replaceRawSession stores it when the row is still the one read above.
     if (repairedLines > 0 && !opts.dryRun) {
-      const { gz, size } = await gzipContainerStreamed(container);
-      const replaced = await store.replaceRawSession(sessionId, raw, gz, size);
+      const fixed = await gzipContainerStreamed(container);
+      const replaced = await store.replaceRawSession(sessionId, raw, fixed.gz, fixed.size);
+      if (replaced) size = fixed.size;
       log.info({ session: sessionId, repairedLines, replaced }, 'raw archive: repaired lines an older redactor broke');
     }
 
@@ -188,7 +206,8 @@ export async function healSessionFromArchive(store: Store, sessionId: string, op
     // won't catch it (envelope is fine), so search silently misses the session.
     // A session whose messages hold no text (tool calls only) has no chunk to
     // write, so its count stays at zero and it is healthy.
-    const chunksMissing = archiveMsgs > 0 && hasChunkText(parsed) && !(await reads.hasChunks(sessionId));
+    const hasText = hasChunkText(parsed);
+    const chunksMissing = archiveMsgs > 0 && hasText && !(await reads.hasChunks(sessionId));
 
     const item = await reads.getItem(sessionId, 'session');
     // Hard-deleted item (archive survives, metadata row gone) — recreate it from
@@ -263,6 +282,7 @@ export async function healSessionFromArchive(store: Store, sessionId: string, op
     const viewRebuilt = envelopeDamaged || promptsStale;
 
     const damaged = envelopeDamaged || diffDamaged || chunksMissing || metadataMissing || promptsStale;
+    if (!damaged) await mark(archiveMsgs, hasText, startedAt);
     if (!damaged) return { sessionId, damaged: false, healed: false, from: itemMsgs, to: archiveMsgs, reason: 'healthy' };
     if (opts.dryRun) return { sessionId, damaged: true, healed: false, from: itemMsgs, to: archiveMsgs, prompts: promptsStale };
 
@@ -282,7 +302,7 @@ export async function healSessionFromArchive(store: Store, sessionId: string, op
     //    row is stale; a chunks-only gap leaves it untouched.
     if (viewRebuilt) {
       const envelope = { v: TRANSCRIPT_VERSION, messages: parsed.messages, subagents: parsed.subagents, o: storedOffset };
-      await store.setCachedContent(sessionId, 'session', mtime, JSON.stringify(envelope));
+      await store.setCachedContent(sessionId, 'session', mtime, JSON.stringify(envelope), parsed.messages.length);
     }
 
     // 2. FTS chunks — search. Rebuilt when the envelope grew OR when the session
@@ -325,6 +345,7 @@ export async function healSessionFromArchive(store: Store, sessionId: string, op
       await opts.metaCache.setCompute(sessionId, 'markers', mtime, newMarkers);
     }
 
+    await mark(archiveMsgs, hasText, Date.now());
     return { sessionId, damaged: true, healed: true, from: itemMsgs, to: archiveMsgs, prompts: promptsStale };
   } catch (err) {
     if (isPoolEndedError(err)) throw err;
@@ -338,13 +359,18 @@ export async function healSessionFromArchive(store: Store, sessionId: string, op
  *  poll, so an intent this old is addressed to a device that is gone. */
 export const SYNC_INTENT_TTL_MS = 14 * 24 * 3600 * 1000;
 
-export interface SweepResult { scanned: number; healed: number; damaged: number; recheckEnqueued: number; tenants: number }
+export interface SweepResult {
+  scanned: number; healed: number; damaged: number; recheckEnqueued: number; tenants: number;
+  /** Another worker holds the pass, so this one read nothing. */
+  heldElsewhere?: boolean;
+}
 
 /** Heal every session in ONE (already tenant-scoped) store whose archive is
  *  fuller than its view; then enqueue client-recheck intents for sessions the
  *  server CANNOT heal (an envelope but no raw archive — the client may hold the
- *  fuller copy in its shadow). Returns per-tenant counts. */
-export async function selfHealTenant(store: Store, opts: { sinceMs?: number; dryRun?: boolean; limit?: number; signal?: AbortSignal } = {}): Promise<{ scanned: number; healed: number; damaged: number; recheckEnqueued: number; damagedIds: string[]; eligible: number; truncated: boolean; deletedPurged: number; tooLarge: number; stopped?: boolean }> {
+ *  fuller copy in its shadow). `changedOnly` opens only the archives whose stored
+ *  numbers differ, and stores the numbers of each one it opens. Returns per-tenant counts. */
+export async function selfHealTenant(store: Store, opts: { sinceMs?: number; dryRun?: boolean; limit?: number; changedOnly?: boolean; signal?: AbortSignal } = {}): Promise<{ scanned: number; healed: number; damaged: number; recheckEnqueued: number; damagedIds: string[]; eligible: number; truncated: boolean; deletedPurged: number; tooLarge: number; stopped?: boolean }> {
   const sinceMs = opts.sinceMs ?? 0;
   let scanned = 0, healed = 0, damaged = 0, recheckEnqueued = 0;
   let eligible = 0, truncated = false, tooLarge = 0, stopped = false;
@@ -398,7 +424,7 @@ export async function selfHealTenant(store: Store, opts: { sinceMs?: number; dry
     //    pass must cover EVERY session, or old-but-damaged ones get left behind.
     let rows: Array<{ session_id: string; mtime?: number; size: number }>;
     try {
-      rows = await store.listRawSessionVersions(); // [{ session_id, mtime, size }]
+      rows = opts.changedOnly ? await store.rawSessionsToCheck(CHECK_VERSION) : await store.listRawSessionVersions();
     } catch (err) {
       if (isPoolEndedError(err)) {
         log.info('self-heal: database pool ended while listing sessions, stopping pass');
@@ -435,7 +461,7 @@ export async function selfHealTenant(store: Store, opts: { sinceMs?: number; dry
         // The batch before it is free before the next one loads.
         if (batch) reads = undefined;
         if (batch) reads = await batchReads(store, metaCache, batch.map((b) => b.session_id));
-        res = await healSessionFromArchive(store, r.session_id, { dryRun: opts.dryRun, metaCache, reads });
+        res = await healSessionFromArchive(store, r.session_id, { dryRun: opts.dryRun, metaCache, reads, mark: opts.changedOnly });
       } catch (err) {
         if (isPoolEndedError(err)) {
           log.info({ scanned, remaining: rows.length - scanned }, 'self-heal: database pool ended, stopping pass');
@@ -487,11 +513,17 @@ export async function selfHealTenant(store: Store, opts: { sinceMs?: number; dry
 
 /**
  * Sweep every tenant. Enumerates tenants from the control plane (like the
- * vector/summary workers). `sinceMs` bounds to recently-captured archives
- * (0 = full backlog). `dryRun` = audit only, writes nothing.
+ * vector/summary workers). It opens the archives whose stored numbers differ, and
+ * one worker holds the pass. `sinceMs` bounds to recently-captured archives
+ * (0 = every archive). `dryRun` = audit only, writes nothing.
  */
-export async function selfHealSweepAllTenants(opts: { sinceMs?: number; dryRun?: boolean; signal?: AbortSignal } = {}): Promise<SweepResult> {
-  if (opts.signal?.aborted) return { scanned: 0, healed: 0, damaged: 0, recheckEnqueued: 0, tenants: 0 };
+export async function selfHealSweepAllTenants(opts: { sinceMs?: number; dryRun?: boolean; signal?: AbortSignal; leases?: Leases } = {}): Promise<SweepResult> {
+  const none = { scanned: 0, healed: 0, damaged: 0, recheckEnqueued: 0, tenants: 0 };
+  if (opts.signal?.aborted) return none;
+  return await holdPass('self-heal', (stillHeld) => sweepTenants(opts, stillHeld), opts.leases) ?? { ...none, heldElsewhere: true };
+}
+
+async function sweepTenants(opts: { sinceMs?: number; dryRun?: boolean; signal?: AbortSignal }, stillHeld: () => Promise<boolean>): Promise<SweepResult> {
   const sinceMs = opts.sinceMs ?? 0;
 
   const cp = await createControlPlane();
@@ -505,12 +537,12 @@ export async function selfHealSweepAllTenants(opts: { sinceMs?: number; dryRun?:
 
   let scanned = 0, healed = 0, damaged = 0, recheckEnqueued = 0;
   for (const tenant of tenants) {
-    if (opts.signal?.aborted) break;
+    if (opts.signal?.aborted || !await stillHeld()) break;
     let stopSweep = false;
     await runWithTenant(tenant, async () => {
       const store = await createStore();
       try {
-        const r = await selfHealTenant(store, { sinceMs, dryRun: opts.dryRun, signal: opts.signal });
+        const r = await selfHealTenant(store, { sinceMs, dryRun: opts.dryRun, changedOnly: true, signal: opts.signal });
         if (r.stopped || opts.signal?.aborted) {
           stopSweep = true;
         } else if (!opts.dryRun) {

@@ -622,6 +622,15 @@ ALTER TABLE raw_sessions ADD COLUMN IF NOT EXISTS project_path TEXT NOT NULL DEF
 -- author_visibility, so a caller who cannot select it never learns the key.
 ALTER TABLE raw_sessions ADD COLUMN IF NOT EXISTS object_key   TEXT NOT NULL DEFAULT '';
 ALTER TABLE raw_sessions ALTER COLUMN gz DROP NOT NULL;
+-- What the last repair pass and the last secret scan found, so that a pass opens
+-- only the sessions whose numbers differ (rawSessionsToCheck, sessionsToScan).
+-- A new archive clears check_version. msg_count is what the archive parses to.
+ALTER TABLE raw_sessions ADD COLUMN IF NOT EXISTS msg_count     INTEGER NOT NULL DEFAULT -1;
+ALTER TABLE raw_sessions ADD COLUMN IF NOT EXISTS has_text      BOOLEAN NOT NULL DEFAULT false;
+ALTER TABLE raw_sessions ADD COLUMN IF NOT EXISTS check_version TEXT    NOT NULL DEFAULT '';
+ALTER TABLE raw_sessions ADD COLUMN IF NOT EXISTS checked_at    BIGINT  NOT NULL DEFAULT 0;
+ALTER TABLE raw_sessions ADD COLUMN IF NOT EXISTS scan_version  TEXT    NOT NULL DEFAULT '';
+ALTER TABLE raw_sessions ADD COLUMN IF NOT EXISTS scan_mark     TEXT    NOT NULL DEFAULT '';
 -- Finds the rows the backfill still has to move.
 CREATE INDEX IF NOT EXISTS idx_raw_unmigrated ON raw_sessions (tenant) WHERE object_key = '';
 

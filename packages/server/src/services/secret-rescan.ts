@@ -25,10 +25,12 @@
  * as every other detector.
  */
 import { createStore, createControlPlane, runWithTenant, RAW_PARSE_MAX_BYTES } from '../imports.js';
-import { scanTextForFindings } from '@chat-recall/engine/core/secret-redactor.js';
+import { scanRulesVersion, scanTextForFindings } from '@chat-recall/engine/core/secret-redactor.js';
 import { SERVER_DETECTOR } from '@chat-recall/engine/core/secret-detectors.js';
 import { dropFuzzyFindings } from '@chat-recall/engine/core/secret-precision.js';
 import { notifyVerifiedSecrets, type VerifiedHit } from './notify.js';
+import { holdPass } from './sweep-lease.js';
+import type { Leases } from '../data/shared-counters.js';
 import { sizeBatches, BATCH_BYTES } from '../util/size-batches.js';
 import { createLogger } from '@chat-recall/engine/core/logger.js';
 
@@ -64,6 +66,8 @@ export interface RescanResult {
   tenants: number;
   /** Sessions whose stored base is larger than this process unpacks. */
   tooLarge: number;
+  /** Another worker holds the pass, so this one read nothing. */
+  heldElsewhere?: boolean;
 }
 
 /** The text of the messages of one stored body: a whole envelope, its base or one segment. */
@@ -123,20 +127,22 @@ export async function rescanSession(store: Store, sessionId: string, read?: stri
 }
 
 /** Re-scan a tenant's sessions. `sinceMs` bounds to recently-captured sessions
- *  (0 = full backlog); `limit` caps sessions per run. */
+ *  (0 = full backlog); `limit` caps sessions per run. `changedOnly` reads only the
+ *  sessions whose stored text or whose rules changed since their last scan. */
 export async function rescanTenant(
   store: Store,
   tenant: string,
-  opts: { sinceMs?: number; limit?: number; signal?: AbortSignal } = {},
+  opts: { sinceMs?: number; limit?: number; changedOnly?: boolean; signal?: AbortSignal } = {},
 ): Promise<Omit<RescanResult, 'tenants'> & { stopped?: boolean }> {
   if (opts.signal?.aborted) {
     return { scanned: 0, sessionsWithMisses: 0, written: 0, alerted: 0, tooLarge: 0, stopped: true };
   }
   const sinceMs = opts.sinceMs ?? 0;
-  let rows: Awaited<ReturnType<Store['listRawSessionVersions']>>;
+  let rows: Array<{ session_id: string; mtime: number; size: number; mark?: string }>;
+  const version = opts.changedOnly ? scanRulesVersion() : '';
   let stored: Map<string, number>;
   try {
-    rows = await store.listRawSessionVersions();
+    rows = opts.changedOnly ? await store.sessionsToScan(version) : await store.listRawSessionVersions();
     if (sinceMs > 0) rows = rows.filter((r) => (r.mtime || 0) >= sinceMs);
     rows.sort((a, b) => (b.mtime || 0) - (a.mtime || 0)); // freshest first
     if (opts.limit && opts.limit > 0) rows = rows.slice(0, opts.limit);
@@ -152,6 +158,10 @@ export async function rescanTenant(
   let scanned = 0, sessionsWithMisses = 0, written = 0, tooLarge = 0;
   let stopped = false;
   const hits: VerifiedHit[] = [];
+  // The marks go to the store in groups, so a worker that stops keeps the most of its work.
+  const marks = new Map(rows.map((r) => [r.session_id, r.mark]));
+  let done: Array<{ session_id: string; mark: string }> = [];
+  const storeMarks = async () => { const rows = done; done = []; if (rows.length) await store.markSessionsScanned(version, rows); };
   // One batch of texts is in memory at a time. The pass held the batch before it
   // too, and with batches of 64 MiB the heap of a worker grew in steps of 67 MB up
   // to its limit. A segment counts in the size of the archive, and the base in its own.
@@ -186,6 +196,9 @@ export async function rescanTenant(
           });
         }
       }
+      const mark = marks.get(id);
+      if (mark !== undefined) done.push({ session_id: id, mark });
+      if (done.length >= 100) await storeMarks();
     } catch (err) {
       if (isPoolEndedError(err)) {
         log.info({ tenant, scanned, remaining: rows.length - scanned }, 'secret re-scan: database pool ended, stopping pass');
@@ -194,6 +207,10 @@ export async function rescanTenant(
       }
       log.error({ err, session: id }, 'session re-scan failed');
     }
+  }
+
+  try { await storeMarks(); } catch (err) {
+    if (isPoolEndedError(err)) stopped = true; else log.error({ err, tenant }, 'the marks of the scan were not stored');
   }
 
   if (tooLarge > 0) log.info({ tenant, tooLarge, maxBytes: RAW_PARSE_MAX_BYTES }, 'secret re-scan: sessions too large to unpack here');
@@ -219,10 +236,13 @@ export async function rescanTenant(
  * Excluded tenants via SECRET_RESCAN_EXCLUDE_TENANTS (defaults to the
  * synthetic 'synccheck' tenant, as elsewhere).
  */
-export async function rescanAllTenants(opts: { sinceMs?: number; limit?: number; signal?: AbortSignal } = {}): Promise<RescanResult> {
-  if (opts.signal?.aborted) {
-    return { scanned: 0, sessionsWithMisses: 0, written: 0, alerted: 0, tooLarge: 0, tenants: 0 };
-  }
+export async function rescanAllTenants(opts: { sinceMs?: number; limit?: number; signal?: AbortSignal; leases?: Leases } = {}): Promise<RescanResult> {
+  const none = { scanned: 0, sessionsWithMisses: 0, written: 0, alerted: 0, tooLarge: 0, tenants: 0 };
+  if (opts.signal?.aborted) return none;
+  return await holdPass('secret-rescan', (stillHeld) => scanTenants(opts, stillHeld), opts.leases) ?? { ...none, heldElsewhere: true };
+}
+
+async function scanTenants(opts: { sinceMs?: number; limit?: number; signal?: AbortSignal }, stillHeld: () => Promise<boolean>): Promise<RescanResult> {
   const cp = await createControlPlane();
   let tenants: string[] = [];
   try {
@@ -247,13 +267,13 @@ export async function rescanAllTenants(opts: { sinceMs?: number; limit?: number;
 
   const total: RescanResult = { scanned: 0, sessionsWithMisses: 0, written: 0, alerted: 0, tooLarge: 0, tenants: tenants.length };
   for (const tenant of tenants) {
-    if (opts.signal?.aborted) break;
+    if (opts.signal?.aborted || !await stillHeld()) break;
     let stopSweep = false;
     try {
       await runWithTenant(tenant, async () => {
         const store = await createStore();
         try {
-          const r = await rescanTenant(store, tenant, opts);
+          const r = await rescanTenant(store, tenant, { sinceMs: opts.sinceMs, limit: opts.limit, signal: opts.signal, changedOnly: true }); // desk: allow Q-PERF-5 the loop is over tenants, and the row rules of the database let one store read one tenant
           total.scanned += r.scanned;
           total.sessionsWithMisses += r.sessionsWithMisses;
           total.written += r.written;

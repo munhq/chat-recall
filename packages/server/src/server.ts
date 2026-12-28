@@ -1265,12 +1265,11 @@ const httpServer = app.listen(PORT, HOST, () => {
 
   // Self-heal: rebuild any session whose rendered view is thinner than its own
   // shrink-protected raw archive (the Claude Code 2.1.20x resume-truncation
-  // fingerprint). Fully automatic, no client/customer action. A full backlog
-  // pass runs once shortly after boot; a windowed pass repeats hourly to catch
-  // ongoing truncations. Only ever grows a conversation, from its own archive.
+  // fingerprint). Fully automatic, no client/customer action. A pass
+  // runs shortly after boot and then hourly. It opens the archives that changed
+  // since their last check, and one worker holds it (services/sweep-lease.ts). Only ever grows a conversation, from its own archive.
   if (isServerMode() && runWorkers) {
     const SELFHEAL_SWEEP_MS = 60 * 60 * 1000;      // hourly recurring pass
-    const SELFHEAL_WINDOW_MS = 7 * 24 * 3600 * 1000; // recurring pass scans last 7d
     let healInFlight = false;
     const healSweep = async (sinceMs: number, label: string): Promise<void> => {
       if (healInFlight || shutdownAbort.signal.aborted) return;
@@ -1282,6 +1281,8 @@ const httpServer = app.listen(PORT, HOST, () => {
           const r = await selfHealSweepAllTenants({ sinceMs, signal: shutdownAbort.signal });
           if (shutdownAbort.signal.aborted) {
             log.info({ scanned: r.scanned, pass: label }, 'self-heal sweep stopped for shutdown');
+          } else if (r.heldElsewhere) {
+            log.info({ pass: label }, 'self-heal sweep: another worker holds the pass');
           } else if (r.healed > 0) {
             log.info({ ...r, pass: label }, 'self-heal sweep healed sessions');
           } else {
@@ -1300,10 +1301,10 @@ const httpServer = app.listen(PORT, HOST, () => {
       activeWorkers.add(run);
       try { await run; } finally { activeWorkers.delete(run); }
     };
-    // One full backlog pass (all archives) ~15s after boot, then hourly windowed.
+    // A pass ~15s after boot, then hourly. Each one opens only the archives whose stored numbers differ.
     const healBoot = setTimeout(() => { void healSweep(0, 'backlog'); }, 15_000);
     healBoot.unref();
-    const healInterval = setInterval(() => { void healSweep(Date.now() - SELFHEAL_WINDOW_MS, 'recurring'); }, SELFHEAL_SWEEP_MS);
+    const healInterval = setInterval(() => { void healSweep(0, 'recurring'); }, SELFHEAL_SWEEP_MS);
     healInterval.unref();
     workerTimers.push(healBoot, healInterval);
     log.info('self-heal sweep enabled (server mode)');
@@ -1348,11 +1349,11 @@ const httpServer = app.listen(PORT, HOST, () => {
   // has to happen client-side (we never receive unredacted text), so the one
   // gap that leaves is a device whose redactor missed something — the secret is
   // then sitting in our DB in cleartext with nothing to notice it. This pass
-  // notices, records it as a server-owned finding, and alerts. Daily window +
-  // one backlog pass after boot; off by default via SECRET_RESCAN=0.
+  // notices, records it as a server-owned finding, and alerts. It runs after boot
+  // and then daily, over the sessions whose text or rules changed since their last
+  // scan. SECRET_RESCAN=0 turns it off.
   if (isServerMode() && runWorkers && process.env.SECRET_RESCAN !== '0') {
     const RESCAN_SWEEP_MS = 24 * 60 * 60 * 1000;
-    const RESCAN_WINDOW_MS = 2 * 24 * 3600 * 1000;   // recurring pass: last 2d
     const RESCAN_LIMIT = Math.max(0, parseInt(process.env.SECRET_RESCAN_LIMIT || '2000', 10));
     let rescanInFlight = false;
     const rescanSweep = async (sinceMs: number, label: string): Promise<void> => {
@@ -1365,6 +1366,8 @@ const httpServer = app.listen(PORT, HOST, () => {
           const r = await rescanAllTenants({ sinceMs, limit: RESCAN_LIMIT, signal: shutdownAbort.signal });
           if (shutdownAbort.signal.aborted) {
             log.info({ scanned: r.scanned, pass: label }, 'secret re-scan stopped for shutdown');
+          } else if (r.heldElsewhere) {
+            log.info({ pass: label }, 'secret re-scan: another worker holds the pass');
           } else if (r.sessionsWithMisses > 0) {
             log.warn({ ...r, pass: label }, 'secret re-scan found redaction misses');
           } else {
@@ -1386,7 +1389,7 @@ const httpServer = app.listen(PORT, HOST, () => {
     // After self-heal's backlog pass, so re-scan sees healed (fuller) envelopes.
     const rescanBoot = setTimeout(() => { void rescanSweep(0, 'backlog'); }, 90_000);
     rescanBoot.unref();
-    const rescanInterval = setInterval(() => { void rescanSweep(Date.now() - RESCAN_WINDOW_MS, 'recurring'); }, RESCAN_SWEEP_MS);
+    const rescanInterval = setInterval(() => { void rescanSweep(0, 'recurring'); }, RESCAN_SWEEP_MS);
     rescanInterval.unref();
     workerTimers.push(rescanBoot, rescanInterval);
     log.info('secret re-scan sweep enabled (server mode)');

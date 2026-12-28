@@ -430,6 +430,15 @@ export function serverRulePackVersion(): string | null {
   return serverPack ? (serverPack.version || 'unversioned') : null;
 }
 
+/** Increase it when the code of the scan changes what it finds with the same rules (this file, secret-precision.ts). */
+const SCAN_CODE_VERSION = 1;
+
+/** Changes when a rule, the installed pack or the code of the scan changes. A text scanned with the same version gives the same findings. */
+export function scanRulesVersion(): string {
+  const rules = activeRules().map((r) => [r.label, r.pattern.source, r.pattern.flags]);
+  return `${SCAN_CODE_VERSION}:${createHash('sha1').update(JSON.stringify(rules)).digest('hex').slice(0, 16)}`;
+}
+
 /** Drop the installed pack (tests, and `logout`). */
 export function _clearServerRulePack(): void { serverPack = null; }
 

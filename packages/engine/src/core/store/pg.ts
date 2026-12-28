@@ -1536,8 +1536,8 @@ export class PgStore implements StorageDriver {
     await this.tx((client) => this.writeCachedContent(client, rows));
   }
 
-  async setCachedContent(id: string, sourceType: string, mtime: number, content: string): Promise<void> {
-    await this.tx((client) => this.writeCachedContent(client, [{ id, sourceType, mtime, content }]));
+  async setCachedContent(id: string, sourceType: string, mtime: number, content: string, messageCount?: number): Promise<void> {
+    await this.tx((client) => this.writeCachedContent(client, [{ id, sourceType, mtime, content, messageCount }]));
   }
 
   // ── secret findings ──
@@ -2925,7 +2925,7 @@ export class PgStore implements StorageDriver {
        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)
        ON CONFLICT (tenant, session_id) DO UPDATE SET
          tool=excluded.tool, mtime=excluded.mtime, size=excluded.size,
-         gz=excluded.gz, object_key=excluded.object_key, captured_at=excluded.captured_at,
+         gz=excluded.gz, object_key=excluded.object_key, captured_at=excluded.captured_at, check_version='',
          project_id=CASE WHEN excluded.project_id <> '' THEN excluded.project_id ELSE raw_sessions.project_id END,
          project_path=CASE WHEN excluded.project_path <> '' THEN excluded.project_path ELSE raw_sessions.project_path END
        RETURNING (SELECT object_key FROM prev) AS prev_key`,
@@ -2993,6 +2993,75 @@ export class PgStore implements StorageDriver {
       from += last.ord;
     }
   }
+  /**
+   * The archives that a repair pass must open. One query compares the numbers
+   * that the last check stored with the numbers of the view. An archive is in
+   * the list when it changed since its check, when `version` changed, or when its
+   * view lost something: fewer messages, no metadata row, no search chunk, or a
+   * diff or prompt row written after the check. A view with an uncounted row is
+   * not compared by its messages.
+   */
+  async rawSessionsToCheck(version: string): Promise<Array<{ session_id: string; mtime: number; size: number }>> {
+    // The primary, because the pass before this one stored the numbers there.
+    const rows = await this.qrWide(
+      `WITH tails AS (
+         SELECT left(id, -11) AS sid, sum(msg_count) AS n, bool_or(msg_count < 0) AS uncounted
+           FROM content_cache WHERE tenant=$1 AND source_type='session_tail' GROUP BY 1
+       )
+       SELECT r.session_id, r.mtime, r.size
+         FROM raw_sessions r
+         LEFT JOIN content_cache c ON c.tenant=r.tenant AND c.id=r.session_id AND c.source_type='session'
+         LEFT JOIN tails t ON t.sid=r.session_id
+        WHERE r.tenant=$1 AND (
+              r.check_version <> $2
+           OR EXISTS (SELECT 1 FROM compute_cache d WHERE d.tenant=r.tenant AND d.session_id=r.session_id
+                         AND d.kind IN ('diff','markers') AND d.computed_at > r.checked_at)
+           OR (r.msg_count > 0 AND (
+                 c.id IS NULL
+              OR (c.msg_count >= 0 AND NOT COALESCE(t.uncounted, false) AND c.msg_count + COALESCE(t.n, 0) < r.msg_count)
+              OR NOT EXISTS (SELECT 1 FROM memory_metadata m WHERE m.tenant=r.tenant AND m.id=r.session_id AND m.source_type='session')
+              OR (r.has_text AND NOT EXISTS (SELECT 1 FROM memory_chunks k
+                                              WHERE k.tenant=r.tenant AND k.source_type='session' AND k.item_id=r.session_id)))))`,
+      [this.t, version], { session_id: 'text', mtime: 'number', size: 'number' }, { primary: true });
+    return rows.map((r: any) => ({ session_id: r.session_id, mtime: Number(r.mtime), size: Number(r.size) }));
+  }
+
+  /** Store what a check found in the archive of `read`. A capture that arrived since then stays unchecked. */
+  async markRawSessionChecked(sessionId: string, read: { size: number; mtime: number }, found: { version: string; messages: number; hasText: boolean; checkedAt: number }): Promise<void> {
+    await runUnrestricted(() => this.q(
+      `UPDATE raw_sessions SET msg_count=$5, has_text=$6, check_version=$7, checked_at=$8
+        WHERE tenant=$1 AND session_id=$2 AND size=$3 AND mtime=$4`,
+      [this.t, sessionId, read.size, intMs(read.mtime), found.messages, found.hasText, found.version, found.checkedAt]));
+  }
+
+  /**
+   * The sessions that a secret scan must read, with the mark to store after the
+   * scan. The mark is the newest mtime and the bytes of the stored text, so it
+   * changes when a sync, an append, a repair or a compaction writes that text.
+   */
+  async sessionsToScan(version: string): Promise<Array<{ session_id: string; mtime: number; size: number; mark: string }>> {
+    const bytes = `CASE WHEN object_key <> '' THEN content_bytes ELSE octet_length(content_json) END`;
+    const rows = await this.qrWide(
+      `WITH view AS (
+         SELECT CASE source_type WHEN 'session' THEN id ELSE left(id, -11) END AS sid, max(mtime) || ':' || sum(${bytes}) AS mark
+           FROM content_cache WHERE tenant=$1 AND source_type IN ('session','session_tail') GROUP BY 1
+       )
+       SELECT r.session_id, r.mtime, r.size, v.mark
+         FROM raw_sessions r JOIN view v ON v.sid=r.session_id
+        WHERE r.tenant=$1 AND (r.scan_version <> $2 OR r.scan_mark <> v.mark)`,
+      [this.t, version], { session_id: 'text', mtime: 'number', size: 'number', mark: 'text' }, { primary: true });
+    return rows.map((r: any) => ({ session_id: r.session_id, mtime: Number(r.mtime), size: Number(r.size), mark: r.mark }));
+  }
+
+  /** Store the marks of the sessions that a scan read. */
+  async markSessionsScanned(version: string, rows: Array<{ session_id: string; mark: string }>): Promise<void> {
+    if (rows.length === 0) return;
+    await runUnrestricted(() => this.q(
+      `UPDATE raw_sessions r SET scan_version=$2, scan_mark=u.mark
+         FROM unnest($3::text[], $4::text[]) AS u(id, mark) WHERE r.tenant=$1 AND r.session_id=u.id`,
+      [this.t, version, rows.map((r) => r.session_id), rows.map((r) => r.mark)]));
+  }
+
   async listRawSessionVersions(): Promise<Array<{ session_id: string; mtime: number; size: number }>> {
     const rows = await this.qrWide(`SELECT session_id, mtime, size FROM raw_sessions WHERE tenant=$1`, [this.t],
       { session_id: 'text', mtime: 'number', size: 'number' });

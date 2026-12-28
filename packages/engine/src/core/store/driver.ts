@@ -576,6 +576,10 @@ export interface StorageDriver {
   putRawSessionObject?(sessionId: string, tool: string, mtime: number, objectKey: string, uncompressedSize: number, projectId?: string, projectPath?: string): Promise<'stored' | 'shrink-protected' | 'unchanged'>;
   replaceRawSession: AsyncMethod<MemoryStore['replaceRawSession']>;
   getRawSession: AsyncMethod<MemoryStore['getRawSession']>;
+  rawSessionsToCheck: AsyncMethod<MemoryStore['rawSessionsToCheck']>;
+  markRawSessionChecked: AsyncMethod<MemoryStore['markRawSessionChecked']>;
+  sessionsToScan: AsyncMethod<MemoryStore['sessionsToScan']>;
+  markSessionsScanned: AsyncMethod<MemoryStore['markSessionsScanned']>;
   listRawSessionVersions: AsyncMethod<MemoryStore['listRawSessionVersions']>;
   listEnvelopesMissingRawArchive: AsyncMethod<MemoryStore['listEnvelopesMissingRawArchive']>;
 

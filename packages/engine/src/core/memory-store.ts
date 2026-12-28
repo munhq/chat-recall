@@ -1203,7 +1203,8 @@ export class MemoryStore {
   /** Set cached parsed content. Redacts known secret shapes inline
    *  when CHAT_RECALL_REDACT_INDEX is enabled (cheap regex pass —
    *  see src/core/secret-redactor.ts). */
-  setCachedContent(id: string, sourceType: string, mtime: number, content: string): void {
+  /** `_messageCount` is the count that the Postgres driver stores with the row. This driver counts in the text. */
+  setCachedContent(id: string, sourceType: string, mtime: number, content: string, _messageCount?: number): void {
     const redacted = applyRedactionIfEnabled(content);
     this.db.prepare(`
       INSERT OR REPLACE INTO content_cache (id, source_type, mtime, content_json)
@@ -1459,12 +1460,22 @@ export class MemoryStore {
         captured_at  INTEGER NOT NULL,
         project_id   TEXT NOT NULL DEFAULT '',
         project_path TEXT NOT NULL DEFAULT '',
+        msg_count    INTEGER NOT NULL DEFAULT -1,
+        has_text     INTEGER NOT NULL DEFAULT 0,
+        check_version TEXT NOT NULL DEFAULT '',
+        checked_at   INTEGER NOT NULL DEFAULT 0,
+        scan_version TEXT NOT NULL DEFAULT '',
+        scan_mark    TEXT NOT NULL DEFAULT '',
         PRIMARY KEY (session_id)
       );
     `);
     // Backfill columns on an already-created archive table (older local stores).
-    for (const col of ['project_id', 'project_path']) {
-      try { this.db.exec(`ALTER TABLE raw_sessions ADD COLUMN ${col} TEXT NOT NULL DEFAULT ''`); } catch { /* already present */ }
+    const text = `TEXT NOT NULL DEFAULT ''`;
+    for (const [col, type] of [
+      ['project_id', text], ['project_path', text], ['msg_count', 'INTEGER NOT NULL DEFAULT -1'], ['has_text', 'INTEGER NOT NULL DEFAULT 0'],
+      ['check_version', text], ['checked_at', 'INTEGER NOT NULL DEFAULT 0'], ['scan_version', text], ['scan_mark', text],
+    ]) {
+      try { this.db.exec(`ALTER TABLE raw_sessions ADD COLUMN ${col} ${type}`); } catch { /* already present */ }
     }
   }
 
@@ -1488,7 +1499,7 @@ export class MemoryStore {
       VALUES (?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(session_id) DO UPDATE SET
         tool = excluded.tool, mtime = excluded.mtime, size = excluded.size,
-        gz = excluded.gz, captured_at = excluded.captured_at,
+        gz = excluded.gz, captured_at = excluded.captured_at, check_version = '',
         project_id = CASE WHEN excluded.project_id <> '' THEN excluded.project_id ELSE raw_sessions.project_id END,
         project_path = CASE WHEN excluded.project_path <> '' THEN excluded.project_path ELSE raw_sessions.project_path END
     `).run(sessionId, tool, Math.floor(mtime), uncompressedSize, gz, Date.now(), projectId, projectPath);
@@ -1514,6 +1525,64 @@ export class MemoryStore {
     this.ensureRawSessionsTable();
     const r = this.db.prepare(`SELECT tool, mtime, size, gz, captured_at, project_id, project_path FROM raw_sessions WHERE session_id = ?`).get(sessionId) as any;
     return r ? { ...r, project_id: r.project_id ?? '', project_path: r.project_path ?? '' } : null;
+  }
+
+  /**
+   * The archives that a repair pass must open. One query compares the numbers
+   * that the last check stored with the numbers of the view. An archive is in
+   * the list when it changed since its check, when `version` changed, or when its
+   * view lost something: fewer messages, no metadata row, no search chunk, or a
+   * diff or prompt row written after the check. A view with an uncounted row is
+   * not compared by its messages.
+   */
+  rawSessionsToCheck(version: string): Array<{ session_id: string; mtime: number; size: number }> {
+    this.ensureRawSessionsTable();
+    const derived = this.db.prepare(`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'compute_cache'`).get()
+      ? `OR EXISTS (SELECT 1 FROM compute_cache d WHERE d.session_id = r.session_id AND d.kind IN ('diff', 'markers') AND d.computed_at > r.checked_at)`
+      : '';
+    return this.db.prepare(`
+      WITH view AS (
+        SELECT CASE source_type WHEN 'session' THEN id ELSE substr(id, 1, length(id) - 11) END AS sid,
+               SUM(CASE WHEN json_valid(content_json) THEN COALESCE(json_array_length(content_json, '$.messages'), 0) ELSE 0 END) AS n
+          FROM content_cache WHERE source_type IN ('session', 'session_tail') GROUP BY 1
+      )
+      SELECT r.session_id, r.mtime, r.size FROM raw_sessions r LEFT JOIN view ON view.sid = r.session_id
+       WHERE r.check_version <> ? ${derived}
+          OR (r.msg_count > 0 AND (
+                COALESCE(view.n, 0) < r.msg_count
+             OR NOT EXISTS (SELECT 1 FROM memory_metadata m WHERE m.id = r.session_id AND m.source_type = 'session')
+             OR (r.has_text = 1 AND r.session_id NOT IN (SELECT item_id FROM memory_chunks_fts WHERE source_type = 'session'))))
+    `).all(version) as any;
+  }
+
+  /** Store what a check found in the archive of `read`. A capture that arrived since then stays unchecked. */
+  markRawSessionChecked(sessionId: string, read: { size: number; mtime: number }, found: { version: string; messages: number; hasText: boolean; checkedAt: number }): void {
+    this.db.prepare(`UPDATE raw_sessions SET msg_count = ?, has_text = ?, check_version = ?, checked_at = ? WHERE session_id = ? AND size = ? AND mtime = ?`)
+      .run(found.messages, found.hasText ? 1 : 0, found.version, found.checkedAt, sessionId, read.size, read.mtime);
+  }
+
+  /**
+   * The sessions that a secret scan must read, with the mark to store after the
+   * scan. The mark is the newest mtime and the bytes of the stored text, so it
+   * changes when a sync, an append, a repair or a compaction writes that text.
+   */
+  sessionsToScan(version: string): Array<{ session_id: string; mtime: number; size: number; mark: string }> {
+    this.ensureRawSessionsTable();
+    return this.db.prepare(`
+      WITH view AS (
+        SELECT CASE source_type WHEN 'session' THEN id ELSE substr(id, 1, length(id) - 11) END AS sid,
+               MAX(mtime) || ':' || SUM(length(CAST(content_json AS BLOB))) AS mark
+          FROM content_cache WHERE source_type IN ('session', 'session_tail') GROUP BY 1
+      )
+      SELECT r.session_id, r.mtime, r.size, view.mark FROM raw_sessions r JOIN view ON view.sid = r.session_id
+       WHERE r.scan_version <> ? OR r.scan_mark <> view.mark
+    `).all(version) as any;
+  }
+
+  /** Store the marks of the sessions that a scan read. */
+  markSessionsScanned(version: string, rows: Array<{ session_id: string; mark: string }>): void {
+    const set = this.db.prepare(`UPDATE raw_sessions SET scan_version = ?, scan_mark = ? WHERE session_id = ?`);
+    this.db.transaction(() => { for (const r of rows) set.run(version, r.mark, r.session_id); })();
   }
 
   /** session_id → archived (mtime, size) for sync-ledger style skipping. */
