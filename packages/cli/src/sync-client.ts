@@ -2917,7 +2917,7 @@ export async function buildConversationSync(
       }
       const shadow = overCeiling
         ? { container: null, status: 'skipped' as const, recovered: 0 }
-        : updateShadow(ref.rawId, exp, built);
+        : await updateShadow(ref.rawId, exp, built);
       if (shadow.container) {
         fullestContainer = shadow.container;
         if (shadow.status === 'rewrite-merged' && shadow.recovered > 0) {

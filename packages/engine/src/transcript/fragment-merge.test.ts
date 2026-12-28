@@ -8,8 +8,9 @@
  * These pin the merge the sync route runs when the guard fires, and — just as
  * importantly — that it still refuses to let a truncation shrink history.
  */
+import { gunzipContainer } from '../test-support/archive.js';
 import { describe, test, expect } from 'vitest';
-import { mergeContainer, gzipContainer, gunzipContainer } from './index.js';
+import { mergeContainer, gzipContainer } from './index.js';
 import type { RawContainer } from './index.js';
 
 const rec = (uuid: string, text = 'x') =>

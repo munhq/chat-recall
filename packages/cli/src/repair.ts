@@ -22,7 +22,7 @@
  */
 
 import { createHash } from 'node:crypto';
-import { gunzipContainer, parseTranscriptFromContainer, seedShadow, readShadowContainer, type RawContainer } from '@chat-recall/engine/transcript/index.js';
+import { readRawContainer, parseTranscriptFromContainer, seedShadow, readShadowContainer, type RawContainer } from '@chat-recall/engine/transcript/index.js';
 import { getBackendForId, getBackend, type SessionRef } from '@chat-recall/engine/core/tool-backend.js';
 import { loadSettings } from '@chat-recall/engine/core/settings.js';
 import { fetchWithTimeout } from './http.js';
@@ -68,6 +68,9 @@ async function fetchJson(url: string, token?: string, timeoutMs = 30000): Promis
   finally { clearTimeout(timer); }
 }
 
+/** A person starts a repair for one session on their own machine, and it holds that session. This is the longest string of V8. */
+const REPAIR_MAX_CHARS = 512 * 1024 * 1024;
+
 interface Candidate { container: RawContainer; messages: number; source: string; }
 
 export interface RepairResult {
@@ -94,7 +97,7 @@ export async function repairSession(id: string, opts: { dryRun?: boolean; force?
   const candidates: Candidate[] = [];
 
   // 1. Local shadow (already-known-fullest on this machine).
-  const localShadow = readShadowContainer(tool, rawId);
+  const localShadow = await readShadowContainer(tool, rawId, REPAIR_MAX_CHARS).catch(() => null);
   if (localShadow) {
     try { candidates.push({ container: localShadow, messages: parseTranscriptFromContainer(localShadow).messages.length, source: 'local-shadow' }); }
     catch { /* corrupt shadow — ignore */ }
@@ -108,7 +111,7 @@ export async function repairSession(id: string, opts: { dryRun?: boolean; force?
     const arch = await fetchJson(`${ep.url}/api/conversations/${id}/raw-archive`, ep.token);
     if (arch?.gzB64) {
       try {
-        const container = gunzipContainer(Buffer.from(arch.gzB64, 'base64'));
+        const container = await readRawContainer(Buffer.from(arch.gzB64, 'base64'), REPAIR_MAX_CHARS);
         if (container) candidates.push({ container, messages: parseTranscriptFromContainer(container).messages.length, source: ep.url });
       } catch { /* corrupt archive — ignore */ }
     }
@@ -149,7 +152,7 @@ export async function repairSession(id: string, opts: { dryRun?: boolean; force?
   // buildConversationSync then re-exports the CURRENT disk file and unions it
   // with this seed via the shadow, so the rebuilt conversation is the true
   // union of {pre-truncation archive} ∪ {post-resume on-disk tail}.
-  seedShadow(rawId, fullest.container);
+  await seedShadow(rawId, fullest.container, REPAIR_MAX_CHARS);
 
   // Synthesize a SessionRef. On disk → use the real location (lets the builder
   // read cwd + telemetry live); off disk → derive from the container.

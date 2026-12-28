@@ -186,7 +186,8 @@ export async function healSessionFromArchive(store: Store, sessionId: string, op
     const mark = async (messages: number, hasText: boolean, checkedAt: number) => {
       if (opts.mark && !opts.dryRun) await store.markRawSessionChecked(sessionId, { size, mtime: raw.mtime }, { version: CHECK_VERSION, messages, hasText, checkedAt });
     };
-    let stored0 = await readRawContainer(raw.gz);
+    // An archive above the limit of the stream belongs to a tool with no line reader, or a test asked for this path.
+    let stored0 = await readRawContainer(raw.gz, Math.max(RAW_PARSE_MAX_BYTES, HEAL_STREAM_MIN_BYTES));
     if (!stored0) await mark(0, false, startedAt);
     if (!stored0) return { sessionId, damaged: false, healed: false, from: 0, to: 0, reason: 'corrupt-archive' };
     // Lines a pre-0.7.12 redactor made unparseable. Every reader skipped them,

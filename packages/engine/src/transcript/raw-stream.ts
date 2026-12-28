@@ -215,11 +215,27 @@ export async function scanArchive(
   return { tool: String(scanner.header.tool ?? ''), mtime: Number(scanner.header.mtime) || 0 };
 }
 
-/** A small archive as one object. Its memory is about six times the size of the archive. */
-export async function readRawContainer(gz: ArchiveBytes): Promise<RawContainer | null> {
+/** The largest archive, in characters of its JSON, that is read as one object. */
+export const WHOLE_ARCHIVE_MAX_CHARS = 8 * 1024 * 1024;
+
+/** The archive is larger than the caller reads as one object. */
+export class ArchiveTooLargeError extends Error {
+  constructor(readonly maxChars: number) { super(`the archive has more than ${maxChars} characters`); }
+}
+
+/**
+ * A small archive as one object. Its memory is about six times the size of the archive,
+ * so the unzip stops with ArchiveTooLargeError at `maxChars`.
+ */
+export async function readRawContainer(gz: ArchiveBytes, maxChars = WHOLE_ARCHIVE_MAX_CHARS): Promise<RawContainer | null> {
   const pieces: string[] = [];
+  let chars = 0;
   try {
-    for await (const piece of gunzipPieces(gz)) pieces.push(piece);
+    for await (const piece of gunzipPieces(gz)) {
+      chars += piece.length;
+      if (chars > maxChars) throw new ArchiveTooLargeError(maxChars);
+      pieces.push(piece);
+    }
     const c = JSON.parse(pieces.join('')) as RawContainer;
     return c?.v === 1 && Array.isArray(c.files) ? c : null;
   } catch (e) {
@@ -233,15 +249,14 @@ export function repairedLine(fileName: string, text: string): string | null {
   return fileName.endsWith('.jsonl') && text.includes('[REDACTED:') ? repairLine(text) : null;
 }
 
-/**
- * The archive with its broken lines repaired, as gzipped bytes. Every other byte of
- * the JSON stays as it is. `size` is the size of the JSON after the last byte.
- */
-export function repairedArchive(gz: ArchiveBytes): { bytes: AsyncIterable<Buffer>; size: () => number } {
+/** Gzipped JSON that is written piece by piece. `size` is the size of the JSON after the last byte. */
+export interface ArchiveOutput { bytes: AsyncIterable<Buffer>; size: () => number }
+
+/** Gzip what `produce` writes, with one piece of 256 KB in memory. */
+export function gzipWritten(produce: (write: (text: string) => void | Promise<void>) => Promise<void>): ArchiveOutput {
   let size = 0;
   async function* bytes(): AsyncGenerator<Buffer> {
     const gzip = createGzip({ level: 6 });
-    let name = '';
     let held: string[] = [];
     let heldChars = 0;
     const flush = async () => {
@@ -256,26 +271,13 @@ export function repairedArchive(gz: ArchiveBytes): { bytes: AsyncIterable<Buffer
         gzip.once('close', go);
       });
     };
-    const write = (text: string): void | Promise<void> => {
-      held.push(text);
-      heldChars += text.length;
-      if (heldChars >= 256 * 1024) return flush();
-    };
     const done = (async () => {
-      const header = await scanArchive(gz, (t) => {
-        if (gzip.destroyed) throw new Error('the reader of the repaired archive stopped');
-        if (t.kind === 'raw') return write(t.text);
-        if (t.kind === 'file') { name = t.name; return; }
-        if (t.kind === 'end') return;
-        let escaped = t.escaped;
-        if (t.kind === 'line' && escaped.includes('[REDACTED:')) {
-          const fixed = repairedLine(name, unescapeLine(escaped));
-          if (fixed !== null) escaped = JSON.stringify(fixed).slice(1, -1);
-        }
-        const ends = t.kind === 'line' || t.end;
-        return write(ends && !t.last ? `${escaped}\\n` : escaped);
+      await produce((text) => {
+        if (gzip.destroyed) throw new Error('the reader of the new archive stopped');
+        held.push(text);
+        heldChars += text.length;
+        if (heldChars >= 256 * 1024) return flush();
       });
-      if (!header) throw new Error('the archive cannot be read to its end');
       await flush();
       gzip.end();
     })();
@@ -288,4 +290,27 @@ export function repairedArchive(gz: ArchiveBytes): { bytes: AsyncIterable<Buffer
     }
   }
   return { bytes: bytes(), size: () => size };
+}
+
+/**
+ * The archive with its broken lines repaired, as gzipped bytes. Every other byte of
+ * the JSON stays as it is.
+ */
+export function repairedArchive(gz: ArchiveBytes): ArchiveOutput {
+  return gzipWritten(async (write) => {
+    let name = '';
+    const header = await scanArchive(gz, (t) => {
+      if (t.kind === 'raw') return write(t.text);
+      if (t.kind === 'file') { name = t.name; return; }
+      if (t.kind === 'end') return;
+      let escaped = t.escaped;
+      if (t.kind === 'line' && escaped.includes('[REDACTED:')) {
+        const fixed = repairedLine(name, unescapeLine(escaped));
+        if (fixed !== null) escaped = JSON.stringify(fixed).slice(1, -1);
+      }
+      const ends = t.kind === 'line' || t.end;
+      return write(ends && !t.last ? `${escaped}\\n` : escaped);
+    });
+    if (!header) throw new Error('the archive cannot be read to its end');
+  });
 }

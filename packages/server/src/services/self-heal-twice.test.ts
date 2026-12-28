@@ -5,6 +5,7 @@
  * chats came back in half of the passes or more. Each chat below is one that a
  * pass repairs, or one that a pass counted as damaged each time.
  */
+import { gunzipContainer } from '@chat-recall/engine/test-support/archive.js';
 import { describe, test, expect, beforeAll, afterAll } from 'vitest';
 import Database from 'better-sqlite3';
 import { mkdtempSync, readdirSync, rmSync } from 'node:fs';
@@ -61,7 +62,7 @@ function watchWrites(dir: string) {
 
 describe('two repair passes', () => {
   test('the second pass over a repaired chat writes nothing', async () => {
-    const { createStore, createMetadataCache, buildRawContainer, gzipContainer, gunzipContainer, TRANSCRIPT_VERSION } = await import('../imports.js');
+    const { createStore, createMetadataCache, buildRawContainer, gzipContainer, TRANSCRIPT_VERSION } = await import('../imports.js');
     const { selfHealTenant } = await import('./self-heal.js');
     const store = await createStore();
     await (await createMetadataCache()).close();

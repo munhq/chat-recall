@@ -307,6 +307,16 @@
       ]
     },
     {
+      "name": "whole-archive-reads",
+      "command": "node scripts/check-whole-archive-reads.mjs",
+      "stage": "land",
+      "timeoutMinutes": 2,
+      "paths": [
+        "packages/**",
+        "scripts/check-whole-archive-reads.mjs"
+      ]
+    },
+    {
       "name": "ingest-memory",
       "command": "sh scripts/ci-install.sh && node scripts/ingest-memory-test.mjs --heap 128 --sizes 20",
       "secrets": {
@@ -320,6 +330,7 @@
         "packages/server/src/services/secret-rescan.ts",
         "packages/server/src/services/self-heal*.ts",
         "packages/server/src/services/session-chunks.ts",
+        "packages/server/src/routes/sync.ts",
         "packages/cli/src/raw-archive-parts.ts",
         "scripts/ingest-memory-test.mjs",
         "test/request-budget/postgres.mjs",

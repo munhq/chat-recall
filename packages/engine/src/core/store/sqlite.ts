@@ -487,6 +487,12 @@ export class SqliteStore implements StorageDriver {
     const r = this.inner.getRawSession(sessionId);
     return r ? { tool: r.tool, mtime: r.mtime, size: r.size, project_id: r.project_id, project_path: r.project_path } : null;
   }
+  async rawSessionSource(sessionId: string) {
+    const r = this.inner.getRawSession(sessionId);
+    if (!r) return null;
+    const { gz, ...row } = r;
+    return { ...row, open: async (): Promise<AsyncIterable<Uint8Array>> => onePiece<Uint8Array>(gz) };
+  }
   async rawSessionBytes(sessionId: string): Promise<AsyncIterable<Uint8Array> | null> {
     const row = await this.getRawSession(sessionId);
     return row ? onePiece<Uint8Array>(row.gz) : null;

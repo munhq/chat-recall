@@ -7,6 +7,7 @@
  * Runs against an isolated CHAT_RECALL_DATA_DIR (sqlite backend) so it
  * never touches the developer's real index.
  */
+import { gunzipContainer } from '@chat-recall/engine/test-support/archive.js';
 import { describe, test, expect, beforeAll, afterAll } from 'vitest';
 import express from 'express';
 import request from 'supertest';
@@ -508,7 +509,7 @@ describe('POST /api/sync (ingest)', () => {
   // A client before 0.7.12 redacted `Bearer <token>\"` into `[REDACTED]"`,
   // the line stopped parsing, and the server dropped that record.
   test('a raw archive line an older redactor broke is repaired at ingest', async () => {
-    const { createControlPlane, createStore, buildRawContainer, gzipContainer, gunzipContainer } = await import('../imports.js');
+    const { createControlPlane, createStore, buildRawContainer, gzipContainer } = await import('../imports.js');
     const syncRouter = (await import('./sync.js')).default;
     const app = express();
     app.use(express.json({ limit: '16mb' }));

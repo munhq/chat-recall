@@ -8,7 +8,11 @@ import { isPersonMessage } from '@chat-recall/engine/core/claude-prompt-origin.j
 import type { SessionIndexEntry } from '../services/sessions.js';
 import { getConversation, getOpenCodeConversation, getOpenCodeSubagents, getCodexConversation, getCodexSubagents, getSubagents } from '../services/parser.js';
 import type { Subagent } from '../services/parser.js';
+import { Readable } from 'node:stream';
+import { pipeline } from 'node:stream/promises';
 import { canonicalEventsToMessages, getBackendForId } from '../imports.js';
+import { readRawContainer, readsByLine, WHOLE_ARCHIVE_MAX_CHARS } from '@chat-recall/engine/transcript/index.js';
+import { countArchiveMessages } from '../services/self-heal-stream.js';
 import {
   MetadataCache,
   OutcomeCache,
@@ -38,8 +42,6 @@ import {
   detectTool,
   isFresh,
   fingerprintFile,
-  gunzipContainer,
-  RAW_PARSE_MAX_BYTES,
   parseTranscriptFromContainer,
   type CachedOutcome,
   type CachedOutcomeStatus,
@@ -1900,35 +1902,50 @@ router.get('/:id/raw', requireLocalMode, async (req, res) => {
 // return the message count + byte size WITHOUT the gzB64 payload. Same read, no
 // multi-MB transfer per session, so a scan of many sessions stays cheap. This
 // endpoint never mutates anything in either mode.
+
+/** The JSON object `head` with one more field `gzB64`, the base64 of `bytes`, piece by piece. */
+async function* archiveJson(head: object, bytes: AsyncIterable<Uint8Array>): AsyncGenerator<string> {
+  yield `${JSON.stringify(head).slice(0, -1)},"gzB64":"`;
+  let rest: Uint8Array = new Uint8Array();
+  for await (const chunk of bytes) {
+    const all = rest.length > 0 ? Buffer.concat([rest, chunk]) : Buffer.from(chunk.buffer, chunk.byteOffset, chunk.byteLength);
+    // Three bytes are four characters, so only the last piece has a padding.
+    const whole = all.length - (all.length % 3);
+    if (whole > 0) yield all.toString('base64', 0, whole);
+    rest = all.subarray(whole);
+  }
+  yield `${Buffer.from(rest).toString('base64')}"}`;
+}
+
 router.get('/:id/raw-archive', async (req, res) => {
   const { id } = req.params;
   const countOnly = req.query.count === '1' || req.query.count === 'true';
   const store = await createStore();
   try {
-    const row = await store.getRawSession(id);
+    const row = await store.rawSessionSource(id);
     if (!row) return res.status(404).json({ error: 'No raw archive for this session' });
 
-    // Null when the archive is larger than the server unpacks whole.
+    // 0 for a corrupt archive: the caller still gets its bytes and can examine them.
+    // Null for a large archive of a tool whose messages have no line reader.
     let messages: number | null = null;
-    if (row.size <= RAW_PARSE_MAX_BYTES) {
-      messages = 0;
-      try {
-        const container = gunzipContainer(row.gz);
-        if (container) messages = parseTranscriptFromContainer(container).messages.length;
-      } catch { /* corrupt archive — still return metadata/bytes so the caller can inspect */ }
+    if (readsByLine(row.tool)) {
+      messages = await countArchiveMessages({
+        sessionId: id, tool: row.tool, mtime: row.mtime, size: row.size, projectPath: row.project_path, projectId: row.project_id, open: row.open,
+      }) ?? 0;
+    } else if (row.size <= WHOLE_ARCHIVE_MAX_CHARS) {
+      const container = await readRawContainer(await row.open());
+      messages = container ? parseTranscriptFromContainer(container).messages.length : 0;
     }
 
-    res.json({
-      sessionId: id,
-      tool: row.tool,
-      mtime: row.mtime,
-      size: row.size,
-      capturedAt: row.captured_at,
-      messages,
-      ...(countOnly ? {} : { gzB64: Buffer.from(row.gz).toString('base64') }),
-    });
+    const head = { sessionId: id, tool: row.tool, mtime: row.mtime, size: row.size, capturedAt: row.captured_at, messages };
+    if (countOnly) return res.json(head);
+    const bytes = await row.open();
+    res.type('json');
+    await pipeline(Readable.from(archiveJson(head, bytes), { objectMode: false }), res);
   } catch (error) {
     log.error({ err: error, session: id }, 'raw-archive error');
+    // The status is sent, so the closed connection tells the client that the body is not complete.
+    if (res.headersSent) return void res.destroy();
     res.status(500).json({ error: error instanceof Error ? error.message : 'Failed to read raw archive' });
   } finally {
     await store.close();

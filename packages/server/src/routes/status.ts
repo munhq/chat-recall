@@ -75,26 +75,21 @@ router.get('/sync', async (_req, res) => {
  */
 router.get('/archives/:id/records', async (req, res) => {
   try {
-    const { createStore, gunzipContainer, RAW_PARSE_MAX_BYTES } = await import('../imports.js');
+    const { createStore } = await import('../imports.js');
+    const { scanArchive, unescapeLine } = await import('@chat-recall/engine/transcript/index.js');
     const store = await createStore();
     try {
-      const raw = await store.getRawSession(req.params.id);
-      if (!raw?.gz) return res.status(404).json({ error: 'no archive for that session' });
-      if (raw.size > RAW_PARSE_MAX_BYTES) {
-        return res.status(413).json({ error: `the archive is ${raw.size} bytes, larger than the ${RAW_PARSE_MAX_BYTES} the server reads record by record` });
-      }
-      const container = gunzipContainer(raw.gz);
-      if (!container) return res.status(500).json({ error: 'archive unparseable' });
+      const bytes = await store.rawSessionBytes(req.params.id);
+      if (!bytes) return res.status(404).json({ error: 'no archive for that session' });
       const ids = new Set<string>();
-      for (const f of container.files) {
-        for (const line of f.text.split('\n')) {
-          if (!line.trim()) continue;
-          try {
-            const u = (JSON.parse(line) as { uuid?: unknown }).uuid;
-            if (typeof u === 'string' && u) ids.add(u);
-          } catch { /* not a record line */ }
-        }
-      }
+      const header = await scanArchive(bytes, (t) => {
+        if (t.kind !== 'line' || !t.escaped.includes('uuid')) return;
+        try {
+          const u = (JSON.parse(unescapeLine(t.escaped)) as { uuid?: unknown }).uuid;
+          if (typeof u === 'string' && u) ids.add(u);
+        } catch { /* not a record line */ }
+      });
+      if (!header) return res.status(500).json({ error: 'archive unparseable' });
       res.json({ id: req.params.id, count: ids.size, records: [...ids] });
     } finally { await store.close(); }
   } catch (error) {

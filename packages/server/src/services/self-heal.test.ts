@@ -4,6 +4,7 @@
  * the full message count from its own archive — and a healthy session must be
  * left untouched (heal only ever grows).
  */
+import { gunzipContainer } from '@chat-recall/engine/test-support/archive.js';
 import { describe, test, expect, beforeAll, afterAll } from 'vitest';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -280,7 +281,7 @@ describe('healSessionFromArchive', () => {
   // A pre-0.7.12 redactor took the backslash of `\"` after a marker, the line
   // stopped parsing, and every reader dropped that prompt.
   test('repairs archive lines an older redactor broke, and rebuilds the view and prompts from them', async () => {
-    const { createStore, createMetadataCache, buildRawContainer, gzipContainer, gunzipContainer, parseTranscriptFromContainer, TRANSCRIPT_VERSION } = await import('../imports.js');
+    const { createStore, createMetadataCache, buildRawContainer, gzipContainer, parseTranscriptFromContainer, TRANSCRIPT_VERSION } = await import('../imports.js');
     const { healSessionFromArchive } = await import('./self-heal.js');
     const store = await createStore();
     const metaCache = await createMetadataCache();
@@ -322,7 +323,7 @@ describe('healSessionFromArchive', () => {
   // The worker ran out of heap after the repair and before the write, so every
   // sweep met the same archive with the same broken line, 138 times.
   test('the repaired archive is written before the view, so a failure after the repair does not repeat it', async () => {
-    const { createStore, buildRawContainer, gzipContainer, gunzipContainer } = await import('../imports.js');
+    const { createStore, buildRawContainer, gzipContainer } = await import('../imports.js');
     const { healSessionFromArchive } = await import('./self-heal.js');
     const store = await createStore();
     const id = 'heal-repair-first';

@@ -4,9 +4,10 @@
  * and its size must be the ones gzipContainer gives, because the shrink guard
  * compares sizes from both.
  */
+import { gunzipContainer } from '../test-support/archive.js';
 import { describe, test, expect } from 'vitest';
 import { gunzipSync } from 'zlib';
-import { gzipContainer, gzipContainerStreamed, gunzipContainer, rawParseMaxBytes, RAW_PARSE_HEAP_RESERVE, type RawContainer } from './raw.js';
+import { gzipContainer, gzipContainerStreamed, rawParseMaxBytes, RAW_PARSE_HEAP_RESERVE, type RawContainer } from './raw.js';
 
 const PIECE = 1 << 20;
 

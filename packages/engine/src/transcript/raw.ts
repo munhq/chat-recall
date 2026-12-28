@@ -11,7 +11,7 @@
  * Container format v1 (all our sources are UTF-8 text):
  *   { v: 1, tool, mtime, files: [{ name, text }] }
  */
-import { gzipSync, gunzipSync, createGzip } from 'zlib';
+import { gzipSync, createGzip } from 'zlib';
 import { createHash, randomUUID } from 'crypto';
 import { getHeapStatistics } from 'v8';
 import type { AiTool, RawSessionExport } from '../core/tool-backend.js';
@@ -146,22 +146,12 @@ export function rawParseMaxBytes(heapLimit: number): number {
 }
 
 /**
- * The largest archive (uncompressed bytes) the server unpacks whole. Unpacking
- * holds the text, a repaired copy of it, the parsed container and the parsed
- * transcript, so the limit follows the heap of this process, up to 40 MB. A
- * worker with 512 MiB has a 259 MB heap, and at 40 MB its self-heal ran out of
- * heap on every start. A larger archive is stored and can be downloaded, and
- * every server path that would unpack it whole skips it.
+ * The largest archive (uncompressed bytes) that a request or a repair with a deadline
+ * works on, and the largest one that the repair unpacks whole for a tool with no line
+ * reader (Hermes). It follows the heap of this process, up to 40 MB: a worker with
+ * 512 MiB has a 259 MB heap, and at 40 MB an unpacked archive ran it out of heap.
  */
 export const RAW_PARSE_MAX_BYTES = rawParseMaxBytes(getHeapStatistics().heap_size_limit);
-
-export function gunzipContainer(gz: Buffer): RawContainer | null {
-  try {
-    const c = JSON.parse(gunzipSync(gz).toString('utf-8'));
-    if (c?.v === 1 && Array.isArray(c.files)) return c as RawContainer;
-  } catch { /* corrupt */ }
-  return null;
-}
 
 /** Apply a string transform (e.g. the secret redactor) to every file. */
 export function mapContainerText(c: RawContainer, fn: (text: string) => string): RawContainer {

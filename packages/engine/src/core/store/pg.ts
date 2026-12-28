@@ -3008,13 +3008,19 @@ export class PgStore implements StorageDriver {
     const r = await this.one(`SELECT tool, mtime, size, project_id, project_path FROM raw_sessions WHERE tenant=$1 AND session_id=$2`, [this.t, sessionId]);
     return r ? { tool: r.tool, mtime: Number(r.mtime), size: Number(r.size), project_id: r.project_id ?? '', project_path: r.project_path ?? '' } : null;
   }
-  async rawSessionBytes(sessionId: string): Promise<AsyncIterable<Uint8Array> | null> {
-    const r = await this.one(`SELECT gz, object_key FROM raw_sessions WHERE tenant=$1 AND session_id=$2`, [this.t, sessionId]);
+  async rawSessionSource(sessionId: string) {
+    const r = await this.one(`SELECT tool, mtime, size, gz, object_key, captured_at, project_id, project_path FROM raw_sessions WHERE tenant=$1 AND session_id=$2`, [this.t, sessionId]);
     if (!r) return null;
     const objects = r.object_key ? getObjectStore() : null;
     if (r.object_key && !objects) throw new Error(`session ${sessionId} is archived in object storage, which this server has no configuration for`);
-    if (objects?.getStream) return objects.getStream(r.object_key);
-    return Readable.from([objects ? await objects.get(r.object_key) : r.gz as Buffer]);
+    const open = async (): Promise<AsyncIterable<Uint8Array>> => {
+      if (objects?.getStream) return objects.getStream(r.object_key);
+      return Readable.from([objects ? await objects.get(r.object_key) : r.gz as Buffer]);
+    };
+    return { tool: r.tool as string, mtime: Number(r.mtime), size: Number(r.size), captured_at: Number(r.captured_at), project_id: (r.project_id ?? '') as string, project_path: (r.project_path ?? '') as string, open };
+  }
+  async rawSessionBytes(sessionId: string): Promise<AsyncIterable<Uint8Array> | null> {
+    return await (await this.rawSessionSource(sessionId))?.open() ?? null;
   }
   // Primary: fetching a raw archived session is re-processing-adjacent (and may
   // run right after a sync writes it), so keep it strongly consistent.

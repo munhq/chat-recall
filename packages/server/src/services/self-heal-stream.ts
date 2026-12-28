@@ -231,15 +231,8 @@ class ChunkWriter {
   }
 }
 
-/** Read the archive and write the view (`view`) and the search chunks (`chunks`). */
-async function writeView(store: Store, archive: LargeArchive, facts: Facts, at: { mtime: number; offset: number; projectPath: string; projectId?: string; firstPrompt?: string }, want: { view: boolean; chunks: boolean }): Promise<boolean> {
-  const { sessionId } = archive;
-  const staged = want.view ? new StagedView(store, sessionId, at.mtime, at.offset) : null;
-  const chunks = want.chunks ? new ChunkWriter(store, sessionId) : null;
-  const builder = new ChunkBuilder(sessionId, at.projectPath, at.mtime, at.projectId, at.firstPrompt);
-  if (staged) await store.dropSessionRebuild([sessionId], repairTailId);
-  await chunks?.add(builder.start());
-
+/** Read the messages of the view in their order, with the cuts of a full sync, and then each subagent. */
+async function readView(archive: LargeArchive, facts: Facts, on: { message(m: TranscriptMessage): void | Promise<void>; subagent(s: Subagent): void | Promise<void> }): Promise<void> {
   const cuts: LineCuts = {
     cut: budgetedCut(SYNC_PAYLOAD_CAP, SYNC_PAYLOAD_BUDGET, SYNC_PAYLOAD_CAP_TIGHT),
     cutText: budgetedCut(SYNC_TEXT_CAP, SYNC_TEXT_BUDGET, SYNC_TEXT_CAP_TIGHT),
@@ -254,8 +247,7 @@ async function writeView(store: Store, archive: LargeArchive, facts: Facts, at: 
   const emit = async (messages: TranscriptMessage[]): Promise<void> => {
     for (const m of messages) {
       line++;
-      await staged?.add(stitched ? { ...m, line } : m);
-      if (chunks && m.content?.trim()) await chunks.add(builder.add({ role: chunkRole(m), text: m.content }));
+      await on.message(stitched ? { ...m, line } : m);
     }
   };
   if (stitched) {
@@ -264,7 +256,6 @@ async function writeView(store: Store, archive: LargeArchive, facts: Facts, at: 
       ? messageReader(archive, cuts, emit, () => emit([{ line: 0, role: 'summary', content: `— conversation compacted here (${subId(name)}) — earlier history above is the compaction record —` }]))
       : null));
   }
-  const subagents: Subagent[] = [];
   const panel = new Set(facts.panels.map((f) => f.name));
   await readFiles(archive, (name) => {
     if (name === facts.main?.name) return messageReader(archive, cuts, emit);
@@ -281,9 +272,49 @@ async function writeView(store: Store, archive: LargeArchive, facts: Facts, at: 
         toolUseCount: messages.reduce((n, m) => n + (m.toolCalls?.length ?? 0), 0),
         messages,
       };
+      await on.subagent(sub);
+    });
+  });
+}
+
+/** The view of an archive as one object, with the cuts of a full sync, and the number of its broken lines. Null when it cannot be read. */
+export async function viewOfArchive(archive: LargeArchive): Promise<{ messages: TranscriptMessage[]; subagents: Subagent[]; repairedLines: number } | null> {
+  const facts = await countArchive(archive);
+  if (!facts) return null;
+  const view = { messages: [] as TranscriptMessage[], subagents: [] as Subagent[], repairedLines: facts.repairedLines };
+  await readView(archive, facts, { message(m) { view.messages.push(m); }, subagent(s) { view.subagents.push(s); } });
+  return view;
+}
+
+/** The messages that the view of an archive has, or null when the archive cannot be read. */
+export async function countArchiveMessages(archive: LargeArchive): Promise<number | null> {
+  const facts = await countArchive(archive);
+  return facts && messagesInView(facts);
+}
+
+/** Each compaction record ends with one divider message. */
+const messagesInView = (facts: Facts): number =>
+  [...facts.compacts, ...(facts.main ? [facts.main] : [])].reduce((n, f) => n + f.messages, 0) + facts.compacts.length;
+
+/** Read the archive and write the view (`view`) and the search chunks (`chunks`). */
+async function writeView(store: Store, archive: LargeArchive, facts: Facts, at: { mtime: number; offset: number; projectPath: string; projectId?: string; firstPrompt?: string }, want: { view: boolean; chunks: boolean }): Promise<boolean> {
+  const { sessionId } = archive;
+  const staged = want.view ? new StagedView(store, sessionId, at.mtime, at.offset) : null;
+  const chunks = want.chunks ? new ChunkWriter(store, sessionId) : null;
+  const builder = new ChunkBuilder(sessionId, at.projectPath, at.mtime, at.projectId, at.firstPrompt);
+  if (staged) await store.dropSessionRebuild([sessionId], repairTailId);
+  await chunks?.add(builder.start());
+
+  const subagents: Subagent[] = [];
+  await readView(archive, facts, {
+    async message(m) {
+      await staged?.add(m);
+      if (chunks && m.content?.trim()) await chunks.add(builder.add({ role: chunkRole(m), text: m.content }));
+    },
+    async subagent(sub) {
       if (staged) subagents.push(sub);
       await chunks?.add(subagentChunks(sessionId, [sub as unknown as EnvSubagent], at.projectPath, at.mtime));
-    });
+    },
   });
   const promoted = staged ? await staged.promote(subagents) : true;
   await chunks?.end();
@@ -347,8 +378,7 @@ export async function healLargeArchive(
   }
   if (facts.longLines > 0) log.warn({ session: sessionId, longLines: facts.longLines }, 'self-heal: lines too long to parse are not in the view');
   const inView = [...facts.compacts, ...(facts.main ? [facts.main] : [])];
-  // Each compaction record ends with one divider message.
-  const archiveMsgs = inView.reduce((n, f) => n + f.messages, 0) + facts.compacts.length;
+  const archiveMsgs = messagesInView(facts);
   const hasText = [...inView, ...facts.panels].some((f) => f.hasText);
   const firstPrompt = inView.find((f) => f.firstPrompt !== undefined)?.firstPrompt;
 

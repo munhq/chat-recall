@@ -580,6 +580,8 @@ export interface StorageDriver {
   getRawSession: AsyncMethod<MemoryStore['getRawSession']>;
   /** The row of an archive without its bytes. */
   rawSessionRow(sessionId: string): Promise<{ tool: string; mtime: number; size: number; project_id: string; project_path: string } | null>;
+  /** The row of an archive, and `open`, which gives its gzipped bytes from their start at each call and makes no query. */
+  rawSessionSource(sessionId: string): Promise<{ tool: string; mtime: number; size: number; captured_at: number; project_id: string; project_path: string; open: () => Promise<AsyncIterable<Uint8Array>> } | null>;
   /** The gzipped bytes of an archive as they arrive, or null when there is none. */
   rawSessionBytes(sessionId: string): Promise<AsyncIterable<Uint8Array> | null>;
   /** replaceRawSession for a copy that is written while it is made. `size` is read after the last byte. */

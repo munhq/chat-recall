@@ -264,7 +264,6 @@ export {
   buildRawContainer,
   gzipContainer,
   gzipContainerStreamed,
-  gunzipContainer,
   readRawContainer,
   readsByLine,
   RAW_PARSE_MAX_BYTES,

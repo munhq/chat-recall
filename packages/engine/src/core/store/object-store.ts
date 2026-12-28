@@ -255,12 +255,11 @@ export class ObjectStore {
     if (!r.ok) throw new Error(`object PUT ${key} failed: ${r.status} ${(await r.text()).slice(0, 200)}`);
   }
 
+  /** A small object as one buffer: a segment of a view, or an archive that is listed as small. */
   async get(key: string): Promise<Buffer> {
-    const { url, headers } = signRequest(this.cfg, 'GET', key, new Uint8Array());
-    const r = await fetch(url, { method: 'GET', headers });
-    if (r.status === 404) throw new ObjectNotFound(key);
-    if (!r.ok) throw new Error(`object GET ${key} failed: ${r.status} ${(await r.text()).slice(0, 200)}`);
-    return Buffer.from(await r.arrayBuffer());
+    const chunks: Uint8Array[] = [];
+    for await (const chunk of await this.getStream(key)) chunks.push(chunk);
+    return Buffer.concat(chunks);
   }
 
   /** The bytes of an object as they arrive, for an object that is too large to hold. */

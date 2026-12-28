@@ -215,24 +215,24 @@ describe('updateShadow (disk round-trip)', () => {
   beforeEach(() => { dir = mkdtempSync(join(tmpdir(), 'cr-shadow-')); process.env.CHAT_RECALL_DATA_DIR = dir; });
   afterEach(() => { delete process.env.CHAT_RECALL_DATA_DIR; rmSync(dir, { recursive: true, force: true }); });
 
-  test('shadowUncompressedBytes reads the container size without decompressing it', () => {
+  test('shadowUncompressedBytes reads the container size without decompressing it', async () => {
     const id = 'sess-size';
     expect(shadowUncompressedBytes('claude', id)).toBe(0);
-    updateShadow(id, exportOf('claude', `${id}.jsonl`, jsonl(['a', 'b', 'c'])));
+    await updateShadow(id, exportOf('claude', `${id}.jsonl`, jsonl(['a', 'b', 'c'])));
     const real = gunzipSync(readFileSync(shadowFileFor('claude', id))).length;
     expect(real).toBeGreaterThan(0);
     expect(shadowUncompressedBytes('claude', id)).toBe(real);
   });
 
-  test('first sight creates, resume recovers on the next tick', () => {
+  test('first sight creates, resume recovers on the next tick', async () => {
     const id = 'sess-1';
     // Tick 1: full transcript seen and shadowed.
-    const first = updateShadow(id, exportOf('claude', `${id}.jsonl`, jsonl(['a', 'b', 'c', 'd'])));
+    const first = await updateShadow(id, exportOf('claude', `${id}.jsonl`, jsonl(['a', 'b', 'c', 'd'])));
     expect(first.status).toBe('created');
-    expect(readShadowContainer('claude', id)).not.toBeNull();
+    expect((await readShadowContainer('claude', id))).not.toBeNull();
 
     // Tick 2: the file was resume-truncated to just the continuation.
-    const second = updateShadow(id, exportOf('claude', `${id}.jsonl`, jsonl(['z']), 2000));
+    const second = await updateShadow(id, exportOf('claude', `${id}.jsonl`, jsonl(['z']), 2000));
     expect(second.status).toBe('rewrite-merged');
     expect(second.recovered).toBe(4);
     const order = second.container!.files[0].text.trim().split('\n').map((l) => JSON.parse(l).uuid);
@@ -243,73 +243,73 @@ describe('updateShadow (disk round-trip)', () => {
     // of re-"recovering" the same 4 records every tick (the resource bug this
     // gate fixes) — status 'unchanged', recovered 0 — but the returned container
     // is STILL the fullest-known history, so nothing is lost.
-    const third = updateShadow(id, exportOf('claude', `${id}.jsonl`, jsonl(['z']), 2000));
+    const third = await updateShadow(id, exportOf('claude', `${id}.jsonl`, jsonl(['z']), 2000));
     expect(third.status).toBe('unchanged');
     expect(third.recovered).toBe(0);
     const order3 = third.container!.files[0].text.trim().split('\n').map((l) => JSON.parse(l).uuid);
     expect(order3).toEqual(['a', 'b', 'c', 'd', 'z']);
   });
 
-  test('content-hash fast path: an mtime-only bump does not re-merge', () => {
+  test('content-hash fast path: an mtime-only bump does not re-merge', async () => {
     const id = 'sess-mtime';
     const text = jsonl(['a', 'b', 'c']);
-    const first = updateShadow(id, exportOf('claude', `${id}.jsonl`, text, 1000));
+    const first = await updateShadow(id, exportOf('claude', `${id}.jsonl`, text, 1000));
     expect(first.status).toBe('created');
 
     // Identical content, newer mtime (a touch / resume rewrite producing the same
     // bytes). Must NOT count as a change — this is what stops the sync path from
     // re-parsing/re-redacting/re-KG-ing an unchanged transcript every tick.
-    const again = updateShadow(id, exportOf('claude', `${id}.jsonl`, text, 5000));
+    const again = await updateShadow(id, exportOf('claude', `${id}.jsonl`, text, 5000));
     expect(again.status).toBe('unchanged');
     expect(again.recovered).toBe(0);
     // A genuine append after that is still detected (fast path only fires on an
     // exact content match).
-    const grown = updateShadow(id, exportOf('claude', `${id}.jsonl`, jsonl(['a', 'b', 'c', 'd']), 6000));
+    const grown = await updateShadow(id, exportOf('claude', `${id}.jsonl`, jsonl(['a', 'b', 'c', 'd']), 6000));
     expect(grown.status).toBe('grew');
   });
 
-  test('THE FAILURE: a shadow an older merge wrote is merged again, even with the file unchanged', () => {
+  test('THE FAILURE: a shadow an older merge wrote is merged again, even with the file unchanged', async () => {
     // A version-1 merge left this shadow short of the file. The file did not
     // change after it, so the srcHash fast path returned the short shadow on
     // every sync and the server kept getting it.
     const id = 'sess-old-merge';
     const disk = jsonl(['a', 'b', 'c', 'd']);
-    const first = updateShadow(id, exportOf('claude', `${id}.jsonl`, disk, 1000));
+    const first = await updateShadow(id, exportOf('claude', `${id}.jsonl`, disk, 1000));
     expect(first.status).toBe('created');
-    const stored = readShadowContainer('claude', id)!;
+    const stored = (await readShadowContainer('claude', id))!;
     const short = { ...stored, files: [{ ...stored.files[0], text: jsonl(['a', 'c']) }] };
     delete (short as { mergeVersion?: number }).mergeVersion;     // written before versions
     writeShadowContainer('claude', id, short);
-    const again = updateShadow(id, exportOf('claude', `${id}.jsonl`, disk, 1000));
+    const again = await updateShadow(id, exportOf('claude', `${id}.jsonl`, disk, 1000));
     expect(again.container!.files[0].text).toBe(disk);
-    expect(readShadowContainer('claude', id)!.files[0].text).toBe(disk);
+    expect((await readShadowContainer('claude', id))!.files[0].text).toBe(disk);
     // Merged once at the current version, the fast path holds again.
-    expect(updateShadow(id, exportOf('claude', `${id}.jsonl`, disk, 1000)).status).toBe('unchanged');
+    expect((await updateShadow(id, exportOf('claude', `${id}.jsonl`, disk, 1000))).status).toBe('unchanged');
   });
 
-  test('unavailable export still surfaces the prior shadow', () => {
+  test('unavailable export still surfaces the prior shadow', async () => {
     const id = 'sess-2';
-    updateShadow(id, exportOf('claude', `${id}.jsonl`, jsonl(['a', 'b'])));
-    const u = updateShadow(id, null);
+    await updateShadow(id, exportOf('claude', `${id}.jsonl`, jsonl(['a', 'b'])));
+    const u = await updateShadow(id, null);
     expect(u.status).toBe('unavailable');
     expect(u.container).not.toBeNull();
     expect(u.container!.files[0].text.trim().split('\n')).toHaveLength(2);
   });
 
-  test('seedShadow merges an external (server-recovered) container', () => {
+  test('seedShadow merges an external (server-recovered) container', async () => {
     const id = 'sess-3';
     // Local shadow has the tail; server archive has the head. Union = whole.
-    updateShadow(id, exportOf('claude', `${id}.jsonl`, jsonl(['c', 'd'])));
+    await updateShadow(id, exportOf('claude', `${id}.jsonl`, jsonl(['c', 'd'])));
     const fromServer = buildRawContainer(exportOf('claude', `${id}.jsonl`, jsonl(['a', 'b', 'c', 'd'])));
-    const fullest = seedShadow(id, fromServer);
+    const fullest = await seedShadow(id, fromServer);
     const order = fullest.files[0].text.trim().split('\n').map((l) => JSON.parse(l).uuid);
     expect(order).toEqual(['a', 'b', 'c', 'd']);
   });
 
-  test('updateShadow skips exports over SHADOW_MAX_BYTES without reading or writing a shadow', () => {
+  test('updateShadow skips exports over SHADOW_MAX_BYTES without reading or writing a shadow', async () => {
     const id = 'sess-over-cap';
     const big = Buffer.alloc(SHADOW_MAX_BYTES + 1, 0x61);
-    const res = updateShadow(id, { tool: 'claude', mtime: 1000, files: [{ name: `${id}.jsonl`, bytes: big }] });
+    const res = await updateShadow(id, { tool: 'claude', mtime: 1000, files: [{ name: `${id}.jsonl`, bytes: big }] });
     expect(res.status).toBe('skipped');
     expect(res.container).toBeNull();
     expect(shadowUncompressedBytes('claude', id)).toBe(0);

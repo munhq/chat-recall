@@ -12,10 +12,10 @@ const SERVER = 'https://recall.example.com';
 const SID = '11111111-2222-3333-4444-555555555555';
 
 vi.mock('@chat-recall/engine/transcript/index.js', () => ({
-  readShadowContainer: () => ({ files: [], mtime: 1_700_000_000_000 }),
+  readShadowContainer: async () => ({ files: [], mtime: 1_700_000_000_000 }),
   parseTranscriptFromContainer: () => ({ messages: new Array(5).fill({}) }),
-  gunzipContainer: () => null,
-  seedShadow: () => {},
+  readRawContainer: async () => null,
+  seedShadow: async () => {},
 }));
 vi.mock('@chat-recall/engine/core/tool-backend.js', async (importOriginal) => {
   const backend = { id: 'claude', toRawId: (x: string) => x, findSession: () => null };

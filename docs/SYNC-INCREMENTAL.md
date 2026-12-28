@@ -90,6 +90,13 @@ A repair that stops between two steps starts again at the next pass. A key in `k
 The scan reads the stored view one message at a time and gives the rules windows of
 4 million characters. Two windows share 16,384 characters, so a secret at an edge is found.
 
+Each other reader of an archive works in the same way. The routes `raw-archive` and
+`archives/:id/records` read one line at a time and send the bytes as they arrive. The
+ingest reads an inline archive of up to 8 MB of JSON (`WHOLE_ARCHIVE_MAX_CHARS`) as one
+object, and a larger one by line. When a second device sends a part that the stored
+archive does not have, `transcript/merge-stream.ts` writes the union of both.
+`scripts/check-whole-archive-reads.mjs` fails a landing that reads an archive whole.
+
 | Limit | Result |
 |---|---|
 | A line of more than 16 million characters | It is not in the view. The archive keeps it. |

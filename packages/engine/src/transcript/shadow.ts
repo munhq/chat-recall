@@ -30,12 +30,13 @@
  * follow-ups task); at ~765MB for 10k sessions the whole corpus is sub-GB.
  */
 
-import { gzipSync, gunzipSync } from 'zlib';
+import { gzipSync } from 'zlib';
 import { createHash } from 'crypto';
-import { existsSync, mkdirSync, readFileSync, writeFileSync, renameSync, statSync, openSync, readSync, closeSync } from 'fs';
+import { createReadStream, existsSync, mkdirSync, writeFileSync, renameSync, statSync, openSync, readSync, closeSync } from 'fs';
 import { dirname, join } from 'path';
 
 import { getDataDir } from '../core/paths.js';
+import { readRawContainer } from './raw-stream.js';
 import type { AiTool, RawSessionExport } from '../core/tool-backend.js';
 import {
   buildRawContainer,
@@ -60,14 +61,22 @@ export function shadowFileFor(tool: AiTool, rawId: string): string {
 
 // ── Read / write ─────────────────────────────────────────────────────
 
-export function readShadowContainer(tool: AiTool, rawId: string): RawContainer | null {
+/** The shadow as one object, or null when there is none or it cannot be read. `maxChars` is SHADOW_MAX_BYTES by default. */
+export async function readShadowContainer(tool: AiTool, rawId: string, maxChars = SHADOW_MAX_BYTES): Promise<RawContainer | null> {
   const path = shadowFileFor(tool, rawId);
   if (!existsSync(path)) return null;
-  try {
-    const c = JSON.parse(gunzipSync(readFileSync(path)).toString('utf-8'));
-    if (c?.v === 1 && Array.isArray(c.files)) return c as RawContainer;
-  } catch { /* corrupt shadow — treat as absent, it'll be rewritten */ }
-  return null;
+  // A corrupt shadow counts as absent, and the next write replaces it. A larger one is an error, so nothing replaces it.
+  return readRawContainer(createReadStream(path), maxChars);
+}
+
+/** The last change of each shadow file. A read and its write belong together, so the changes of one file run in turn. */
+const changes = new Map<string, Promise<unknown>>();
+function inTurn<T>(path: string, change: () => Promise<T>): Promise<T> {
+  const mine = (changes.get(path) ?? Promise.resolve()).then(change, change);
+  changes.set(path, mine);
+  const done = () => { if (changes.get(path) === mine) changes.delete(path); };
+  mine.then(done, done);
+  return mine;
 }
 
 /** Atomic write (tmp + rename) so a crash mid-write can't corrupt the shadow. */
@@ -90,7 +99,7 @@ export function writeShadowContainer(tool: AiTool, rawId: string, container: Raw
  *  transcript on every resume (measured: a 5-line file became a 9-line one
  *  with the original terminator gone), and its export is regenerated from
  *  SQLite each time. Line-unioning either would resurrect superseded turns. */
-const WHOLE_FILE_TOOLS = new Set<AiTool>(['cursor']);
+export const WHOLE_FILE_TOOLS = new Set<AiTool>(['cursor']);
 
 /** Record types that describe the session's current state (title, mode, …).
  *  Claude Code appends a new one each time the value changes. One that only
@@ -105,7 +114,7 @@ function sha1(s: string): string {
  * Identity of one transcript line. Message records carry a stable `uuid`;
  * any other line is its exact content.
  */
-function lineKey(line: string): { key: string; meta: boolean; json: boolean } {
+export function lineKey(line: string): { key: string; meta: boolean; json: boolean } {
   try {
     const o = JSON.parse(line);
     if (typeof o?.uuid === 'string' && o.uuid) return { key: `u:${o.uuid}`, meta: false, json: true };
@@ -283,7 +292,7 @@ export interface ShadowUpdate {
  * throwing — the caller falls back to the live disk file, exactly as before
  * the shadow existed. It must never make a sync worse than no shadow at all.
  */
-export function updateShadow(
+export async function updateShadow(
   sessionId: string,
   exp: RawSessionExport | null,
   /**
@@ -297,7 +306,11 @@ export function updateShadow(
    * parameter is optional so every other caller is unchanged.
    */
   prebuilt?: RawContainer,
-): ShadowUpdate {
+): Promise<ShadowUpdate> {
+  return inTurn(shadowFileFor(exp?.tool ?? 'claude', sessionId), () => mergeIntoShadow(sessionId, exp, prebuilt));
+}
+
+async function mergeIntoShadow(sessionId: string, exp: RawSessionExport | null, prebuilt?: RawContainer): Promise<ShadowUpdate> {
   // The backend was already resolved by the caller (it has the export); we only
   // need the tool + raw id, both on the export. Fall back to a claude-shaped id.
   const tool: AiTool = exp?.tool ?? 'claude';
@@ -311,7 +324,9 @@ export function updateShadow(
     return { status: 'skipped', sessionId, tool, container: null, recovered: 0, path };
   }
 
-  const prior = readShadowContainer(tool, rawId);
+  let prior: RawContainer | null;
+  try { prior = await readShadowContainer(tool, rawId); }
+  catch { return { status: 'unavailable', sessionId, tool, container: null, recovered: 0, path }; }
 
   if (!exp) {
     // Can't read the live file. If we have a shadow, that IS the fullest-known
@@ -437,7 +452,7 @@ export async function snapshotShadow(
 
   let exp: RawSessionExport | null = null;
   try { exp = backend.exportRawSession(rawId); } catch { exp = null; }
-  const result = updateShadow(rawId, exp);
+  const result = await updateShadow(rawId, exp);
   // Only remember the fingerprint once a shadow genuinely reflects this file.
   if (fp && result.status !== 'unavailable') lastLiveFingerprint.set(rawId, fp);
   return result;
@@ -472,12 +487,14 @@ function liveFingerprint(backend: { findSession(id: string): { path: string } | 
  * shadow so a partial server copy and a partial local copy combine. Returns the
  * merged container that is now the fullest-known state.
  */
-export function seedShadow(sessionId: string, container: RawContainer): RawContainer {
+export async function seedShadow(sessionId: string, container: RawContainer, maxChars?: number): Promise<RawContainer> {
   const tool = container.tool;
-  const prior = readShadowContainer(tool, sessionId);
-  const fullest = prior ? mergeContainer(prior, container).container : container;
-  try { writeShadowContainer(tool, sessionId, fullest); } catch { /* best-effort */ }
-  return fullest;
+  return inTurn(shadowFileFor(tool, sessionId), async () => {
+    const prior = await readShadowContainer(tool, sessionId, maxChars);
+    const fullest = prior ? mergeContainer(prior, container).container : container;
+    try { writeShadowContainer(tool, sessionId, fullest); } catch { /* best-effort */ }
+    return fullest;
+  });
 }
 
 /**

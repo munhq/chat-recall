@@ -25,7 +25,7 @@ import { capPayload, budgetedCut, SYNC_PAYLOAD_CAP, SYNC_TEXT_CAP, SYNC_TEXT_BUD
 export * from './types.js';
 export { capPayload, budgetedCut, SYNC_PAYLOAD_CAP, SYNC_PAYLOAD_BUDGET, SYNC_PAYLOAD_CAP_TIGHT, SYNC_TEXT_CAP, SYNC_TEXT_BUDGET, SYNC_TEXT_CAP_TIGHT } from './trim.js';
 export {
-  buildRawContainer, containerSrcHash, gzipContainer, gzipContainerStreamed, gunzipContainer, mapContainerText, RAW_PARSE_MAX_BYTES,
+  buildRawContainer, containerSrcHash, gzipContainer, gzipContainerStreamed, mapContainerText, RAW_PARSE_MAX_BYTES,
   repairRedactedJsonl, repairContainer, redactJsonLine, redactContainer,
   parseTranscriptFromContainer, parseOpenCodeDumpText, archiveRawSession,
   detectForkPredecessor,
@@ -33,8 +33,10 @@ export {
 } from './raw.js';
 export {
   scanArchive, readRawContainer, repairedArchive, repairedLine, unescapeLine, ARCHIVE_LINE_MAX_CHARS,
+  WHOLE_ARCHIVE_MAX_CHARS, ArchiveTooLargeError,
   type ArchiveBytes, type ArchiveHeader, type ArchiveToken,
 } from './raw-stream.js';
+export { mergedArchive } from './merge-stream.js';
 export { envelopeMessages } from './envelope-stream.js';
 export { LineMessages, readsByLine, WINDOW_CHARS, type LineCuts } from './line-messages.js';
 export {

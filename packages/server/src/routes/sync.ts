@@ -43,9 +43,14 @@ import { markerTail, rebuildTailId, rebuildHeadBody, REBUILD_SUFFIX, INGEST_PARS
 import {
   createControlPlane, createStore, createMetadataCache, createOutcomeCache,
   createKnowledgeGraph, runWithTenant, runWithAuthor, classifyChunk,
-  gunzipContainer, gzipContainerStreamed, mergeContainer, repairContainer, parseTranscriptFromContainer, RAW_PARSE_MAX_BYTES,
+  gzipContainerStreamed, repairContainer, parseTranscriptFromContainer, RAW_PARSE_MAX_BYTES,
 } from '../imports.js';
 import type { SourceType } from '../imports.js';
+import {
+  ArchiveTooLargeError, mergedArchive, readRawContainer, readsByLine, repairedArchive, scanArchive,
+  type RawContainer, type Subagent, type TranscriptMessage,
+} from '@chat-recall/engine/transcript/index.js';
+import { viewOfArchive } from '../services/self-heal-stream.js';
 import type { StorageDriver } from '@chat-recall/engine/core/store/driver.js';
 import type { MemoryItem, MemoryChunk } from '@chat-recall/engine/types/memory.js';
 import type { IngestBatch, IngestSessionMeta } from '@chat-recall/engine/core/store/ingest-batch.js';
@@ -393,13 +398,19 @@ async function ingestConversation(cv: SyncConversation, ctx: ConvContext): Promi
     // derive the envelope from the bytes with the canonical parser.
     // Falls back to the client envelope, then legacy turns.
     let envelope: { v: number; messages: SyncEnvelopeMessage[]; subagents: unknown[] } | null = null;
-    let rawArchiveResult: 'stored' | 'shrink-protected' | 'unchanged' | null = null;
+    let rawArchiveResult: ArchiveResult | null = null;
     if (cv.raw_b64) {
       try {
         let gz: Buffer = Buffer.from(cv.raw_b64, 'base64');
-        let container = gunzipContainer(gz);
         let rawSize = Number(cv.raw_size) || gz.length;
-        if (container) {
+        let container: RawContainer | null = null;
+        let large = false;
+        try { container = await readRawContainer(gz); } catch (e) { if (!(e instanceof ArchiveTooLargeError)) throw e; large = true; }
+        if (large) {
+          const view = await ingestLargeArchive(store, cv, gz, { mtime, projectPath, prior: priorArchive.get(cv.session_id) ?? null });
+          rawArchiveResult = view?.archive ?? null;
+          if (view && view.messages.length + view.subagents.length > 0) envelope = { v: PARSER_VERSION, messages: view.messages as any, subagents: view.subagents };
+        } else if (container) {
           // A client before 0.7.12 redacted some lines into invalid JSON, and
           // every reader skipped them. Repaired here, they reach the archive
           // and the envelope below whole.
@@ -426,26 +437,11 @@ async function ingestConversation(cv: SyncConversation, ctx: ConvContext): Promi
           // shadow uses) and re-store only if the result actually grew.
           // Truncation still cannot shrink the archive: a strict subset
           // merges back to the stored container and is a no-op.
-          // A stored archive larger than the server unpacks whole stays as it is.
+          // The merge reads both archives in a request, so a stored archive above this size stays as it is.
           const priorSize = priorArchive.get(cv.session_id)?.size ?? 0;
           if (rawArchiveResult === 'shrink-protected' && priorSize <= RAW_PARSE_MAX_BYTES) {
             try {
-              const prior = await store.getRawSession(cv.session_id);
-              const priorContainer = prior?.gz ? gunzipContainer(prior.gz) : null;
-              if (priorContainer) {
-                const merged = mergeContainer(priorContainer, container);
-                const { gz: mergedGz, size: mergedSize } = await gzipContainerStreamed(merged.container);
-                if (mergedSize > Number(prior!.size)) {
-                  rawArchiveResult = await store.putRawSession(
-                    cv.session_id, merged.container.tool, mtime, mergedGz, mergedSize,
-                    cv.project_id || '', projectPath,
-                  );
-                  log.info(
-                    { session: cv.session_id, priorSize: Number(prior!.size), incoming: Number(cv.raw_size) || gz.length, mergedSize },
-                    'raw archive: merged a disjoint fragment that the shrink guard would have dropped',
-                  );
-                }
-              }
+              rawArchiveResult = await mergeIntoStored(store, cv, gz, { mtime, projectPath, tool: container.tool, priorSize });
             } catch (err) {
               // A failed merge must leave the stored archive exactly as it
               // was — the fragment is lost either way, but the history is not.
@@ -482,7 +478,7 @@ async function ingestConversation(cv: SyncConversation, ctx: ConvContext): Promi
         const storedCount = storedCounts.get(cv.session_id);
         if (storedCount !== undefined) {
           const incomingCount = envelope.messages.length;
-          const bytesShrank = rawArchiveResult === 'shrink-protected';
+          const bytesShrank = rawArchiveResult === 'shrink-protected' || rawArchiveResult === 'merged';
           const suspectedShrink = incomingCount < storedCount &&
             (bytesShrank || (rawArchiveResult === null && incomingCount * 2 < storedCount));
           // A chunked head always holds less than a complete stored copy.
@@ -613,6 +609,61 @@ async function ingestConversation(cv: SyncConversation, ctx: ConvContext): Promi
       if (syncedOffset > 0) sessionTailBatch.push({ sessionId: cv.session_id, seq: 0, mtime, tail: markerTail(PARSER_VERSION, syncedOffset, lastLineOf(messages as Array<{ line?: number }>)) });
     }
     tally.conv++;
+}
+
+/** What became of an archive. `merged`: the session has more records than this request, so the request is not its whole view. */
+type ArchiveResult = 'stored' | 'shrink-protected' | 'unchanged' | 'merged';
+
+/** Store the union of the archive that the shrink guard refused and the stored one, when it holds more than the stored one. */
+async function mergeIntoStored(store: StorageDriver, cv: SyncConversation, gz: Buffer, at: { mtime: number; projectPath: string; tool: string; priorSize: number }): Promise<ArchiveResult> {
+  const merged = await mergedArchive({
+    stored: async () => {
+      const bytes = await store.rawSessionBytes(cv.session_id);
+      if (!bytes) throw new Error('the stored archive was deleted during the merge');
+      return bytes;
+    },
+    current: async () => gz,
+  });
+  if (!merged) return 'shrink-protected';
+  const parts: Buffer[] = [];
+  for await (const part of merged.bytes) parts.push(part);
+  if (merged.size() <= at.priorSize) return 'shrink-protected';
+  const result = await store.putRawSession(cv.session_id, at.tool, at.mtime, Buffer.concat(parts), merged.size(), cv.project_id || '', at.projectPath);
+  log.info(
+    { session: cv.session_id, priorSize: at.priorSize, incoming: Number(cv.raw_size) || gz.length, mergedSize: merged.size() },
+    'raw archive: merged a disjoint fragment that the shrink guard would have dropped',
+  );
+  return result === 'stored' ? 'merged' : result;
+}
+
+/**
+ * Store an inline archive that is too large to read as one object, and give its view.
+ * It makes the same steps as the FULL path of ingestConversation, one line at a time.
+ * Null when the archive cannot be read, or when its tool has no line reader.
+ */
+async function ingestLargeArchive(store: StorageDriver, cv: SyncConversation, sent: Buffer, at: { mtime: number; projectPath: string; prior: { size: number; mtime: number; project_id: string } | null }): Promise<{ archive: ArchiveResult; messages: TranscriptMessage[]; subagents: Subagent[] } | null> {
+  let gz = sent;
+  let size = Number(cv.raw_size) || gz.length;
+  const header = await scanArchive(gz, () => {});
+  if (!header) return null;
+  const view = readsByLine(header.tool)
+    ? await viewOfArchive({ sessionId: cv.session_id, tool: header.tool, mtime: header.mtime, size, projectPath: at.projectPath, projectId: cv.project_id || '', open: async () => sent })
+    : { messages: [], subagents: [], repairedLines: 0 };
+  if (!view) return null;
+  if (view.repairedLines > 0) {
+    const fixed = repairedArchive(gz);
+    const parts: Buffer[] = [];
+    for await (const part of fixed.bytes) parts.push(part);
+    gz = Buffer.concat(parts);
+    size = fixed.size();
+  }
+  let archive: ArchiveResult = await store.putRawSession(cv.session_id, header.tool, at.mtime, gz, size, cv.project_id || '', at.projectPath, at.prior);
+  const priorSize = at.prior?.size ?? 0;
+  if (archive === 'shrink-protected' && priorSize <= RAW_PARSE_MAX_BYTES) {
+    try { archive = await mergeIntoStored(store, cv, gz, { ...at, tool: header.tool, priorSize }); }
+    catch (err) { log.warn({ err, session: cv.session_id }, 'raw archive fragment merge failed; kept the stored copy'); }
+  }
+  return { archive, messages: view.messages, subagents: view.subagents };
 }
 
 const router = express.Router();
