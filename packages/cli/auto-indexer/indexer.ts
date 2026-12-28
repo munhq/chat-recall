@@ -50,12 +50,14 @@ import { loadSettings, isPersonalPath } from '@chat-recall/engine/core/settings.
 import { spawn } from 'node:child_process';
 import { syncIncremental, isSyncSkip, lastFullWalkAt } from '../src/sync-client.js';
 import { shouldWalkFull } from '../src/walk-budget.js';
-import { reclaimCgroup, releaseMemory, rssMb, shouldPause, startBudget, usedMb, shouldReclaim, hardMaxMb, shouldRestartForMemory, shouldPingWatchdog, DEFAULT_RECLAIM_FILE_MB, cgroupDir, memoryStatMb } from '../src/memory-guard.js';
+import { reclaimCgroup, releaseMemory, rssMb, usedMb, shouldReclaim, hardMaxMb, shouldRestartForMemory, shouldPingWatchdog, DEFAULT_RECLAIM_FILE_MB, cgroupDir, memoryStatMb } from '../src/memory-guard.js';
 import { fetchWithTimeout } from '../src/http.js';
 import { drainSyncIntents } from '../src/intent-drain.js';
 import { loadAllCredentials } from '../src/sync-client.js';
 import { runAutoUpdate, stopAutoUpdates } from '../src/auto-update.js';
-import { orderByStaleness, noteIndexed, pruneCursor, readCursor, workspaceFingerprint, isUnchangedSinceIndexed } from '../src/code-index-cursor.js';
+import { readCursor, retryWaitMs, workspaceFingerprint } from '../src/code-index-cursor.js';
+import { runCodeIndexPass, indexWorkspace } from '../src/code-index-pass.js';
+import { indexSharesCgroup } from '../src/code-index-process.js';
 import { TickQueue, TICK_PRIORITY } from '../src/tick-queue.js';
 import { daemonLog } from '../src/daemon-log.js';
 import { sessionWatchIgnored } from '../src/session-watch-ignore.js';
@@ -871,6 +873,7 @@ const CODE_INDEX_MS = Math.max(15, parseInt(process.env.CHAT_RECALL_CODE_INDEX_M
 const CODE_INDEX_MAX = Math.max(1, parseInt(process.env.CHAT_RECALL_CODE_INDEX_MAX || '50', 10));
 const CODE_INDEX_WINDOW_DAYS = Math.max(1, parseInt(process.env.CHAT_RECALL_CODE_INDEX_DAYS || '120', 10));
 let codeIndexInFlight = false;
+let codeIndexRetryTimer: NodeJS.Timeout | null = null;
 
 /** Workspaces to index = distinct project paths from recent sessions across all
  *  tools, that still exist on disk, newest-active first. No .git/marker check —
@@ -960,67 +963,18 @@ async function codeIndexTick(): Promise<void> {
     if (creds.length === 0) return;
     const discovered = discoverWorkspaces();
     if (discovered.length === 0) return;
-    // LEAST-RECENTLY-INDEXED FIRST. discoverWorkspaces() sorts by recency, which
-    // is right for a first run and wrong for every run after it: the busiest repo
-    // is always first, so during the crash-loop (median uptime ~105s) the same
-    // one or two were re-indexed on every restart and the tail of the list was
-    // never reached — 8,919 `indexing` lines against 382 completions. The cursor
-    // records COMPLETIONS only, so a workspace that fails is retried rather than
-    // silently marked done.
-    pruneCursor(discovered);
-    const workspaces = orderByStaleness(discovered);
-    const { collectCode, resolveCodeindexBin, COLLECTOR_VERSION } = await import('@chat-recall/engine/core/code/collector.js');
+    const { resolveCodeindexBin, COLLECTOR_VERSION } = await import('@chat-recall/engine/core/code/collector.js');
     let bin: string;
     try { bin = await resolveCodeindexBin(true); }   // resolve/install codeindex once per pass
     catch (e) { daemonLog.error(`code intelligence skipped — codeindex unavailable: ${e instanceof Error ? e.message : e}`); return; }
-    let ok = 0, unchanged = 0;
-    const cursor = readCursor();
-    const memBudget = startBudget(usedMb(rssMb()));
-    for (const ws of workspaces) {
-      // The pass stops at the memory bound (issue #16). It used to add a
-      // workspace on top of a heap that was already full — the cgroup peak
-      // reached 1.5 GiB and this pass was the largest single source of it. The
-      // work is not lost: the cursor records completions, so the next pass
-      // continues with the workspaces that wait.
-      const used = usedMb(rssMb());
-      if (shouldPause(used, memBudget, ok)) {
-        // Return the pages before the pass pauses. Without this the daemon sat at
-        // the bound for the rest of the run, because V8 keeps committed pages it
-        // got back from a full heap.
-        releaseMemory();
-        reclaimCgroup();
-        daemonLog.info(`code intelligence: paused at the memory bound (used=${used}MB, started at ${memBudget.baselineMb}MB) — ${workspaces.length - ok - unchanged} workspace(s) wait for the next pass`);
-        break;
-      }
-      // A workspace whose code did not change since its last completed scan
-      // gives the same result again. Every restart used to start a pass that
-      // rescanned all of them.
-      const fp = workspaceFingerprint(ws, COLLECTOR_VERSION);
-      if (isUnchangedSinceIndexed(ws, fp, cursor)) { unchanged++; continue; }
-      // Per-workspace log line — when this tick OOMs or hangs, the log names
-      // WHERE. (The 2026-07-03 crash hunt had to reconstruct this from GC
-      // timestamps; never again.)
-      const t0 = Date.now();
-      daemonLog.info(`code intelligence: indexing ${ws} …`);
-      let result;
-      try { result = await collectCode({ workspace: ws, binPath: bin }); }
-      catch (e) {
-        daemonLog.info(`code intelligence: skipped ${ws} after ${Math.round((Date.now() - t0) / 1000)}s (${e instanceof Error ? e.message : e})`);
-        continue;   // not a scannable workspace (codeindex refused) or transient — skip
-      }
-      for (const cred of creds) {
-        const base = cred.serverUrl.replace(/\/+$/, '');
-        const headers: Record<string, string> = { 'content-type': 'application/json', ...(cred.token ? { authorization: `Bearer ${cred.token}` } : {}) };
-        try { await fetchWithTimeout(`${base}/api/code/index`, { method: 'POST', headers, body: JSON.stringify(result) }, 60_000); } catch { /* retry next tick */ }
-      }
-      // Completed: this workspace goes to the back of the queue so the next
-      // sweep — or the next restart — moves on to one that has waited longer.
-      noteIndexed(ws, Date.now(), fp);
-      ok++;
-      releaseMemory();   // return this workspace's pages before the next one starts
-      reclaimCgroup();   // and take back the file pages the workspace read
-    }
-    if (ok > 0 || unchanged > 0) daemonLog.info(`code intelligence: indexed ${ok}/${workspaces.length} workspace(s), ${unchanged} unchanged`);
+    const pass = await runCodeIndexPass(discovered, {
+      targets: creds, binPath: bin, collectorVersion: COLLECTOR_VERSION, intervalMs: CODE_INDEX_MS,
+      log: (m) => daemonLog.info(m),
+    });
+    // The interval of a failure ends between two passes, so the next try has a timer of its own.
+    if (codeIndexRetryTimer) clearTimeout(codeIndexRetryTimer);
+    codeIndexRetryTimer = pass.retryInMs === null ? null
+      : setTimeout(() => { ticks.request('codeIndex', TICK_PRIORITY.codeIndex, codeIndexTick); }, pass.retryInMs + 1000).unref();
     // The file pages of the pass are most of its cgroup peak.
     releaseMemory();
     reclaimCgroup();
@@ -1064,7 +1018,9 @@ function residentTick(): void {
   // The hard bound (issue #16). `memory.reclaim` returns file pages only; the
   // anonymous memory of a long-lived isolate stays, so two ticks above the bound
   // in a row end this process and the unit starts a clean one.
-  const used = usedMb(rssMb());
+  // While an index runs in this cgroup, its memory is in `memory.current` and a restart
+  // would end the index, so the bound reads the resident size of the daemon.
+  const used = indexSharesCgroup() ? rssMb() : usedMb(rssMb());
   const maxMb = hardMaxMb();
   overBoundTicks = used > maxMb ? overBoundTicks + 1 : 0;
   if (shouldRestartForMemory(used, maxMb, overBoundTicks, Date.now() - STARTED_AT)) {
@@ -1114,18 +1070,18 @@ setInterval(() => { void autoUpdateTick(); }, 6 * 60 * 60 * 1000).unref();
 async function collectorMigrationOnce(): Promise<void> {
   const creds = loadAllCredentials();
   if (creds.length === 0) return;
-  const { collectCode, resolveCodeindexBin, COLLECTOR_VERSION } = await import('@chat-recall/engine/core/code/collector.js');
+  const { resolveCodeindexBin, COLLECTOR_VERSION } = await import('@chat-recall/engine/core/code/collector.js');
   let bin: string;
   try { bin = await resolveCodeindexBin(true); } catch { return; }
   for (const cred of creds) {
     const base = cred.serverUrl.replace(/\/+$/, '');
     const headers: Record<string, string> = { 'content-type': 'application/json', ...(cred.token ? { authorization: `Bearer ${cred.token}` } : {}) };
     const reindex = async (rootPath: string): Promise<boolean> => {
-      try {
-        const result = await collectCode({ workspace: rootPath, binPath: bin });
-        const res = await fetchWithTimeout(`${base}/api/code/index`, { method: 'POST', headers, body: JSON.stringify(result) }, 60_000);
-        return res.ok;
-      } catch { return false; }
+      if (retryWaitMs(rootPath, readCursor(), CODE_INDEX_MS) > 0) return false;
+      return indexWorkspace(rootPath, {
+        targets: [cred], binPath: bin, collectorVersion: COLLECTOR_VERSION, intervalMs: CODE_INDEX_MS,
+        log: (m) => daemonLog.info(m),
+      }, workspaceFingerprint(rootPath, COLLECTOR_VERSION));
     };
     try {
       const r = await runCollectorMigration({ base, authHeaders: headers, current: COLLECTOR_VERSION, reindex, log: (m) => daemonLog.info(`${m}`) });

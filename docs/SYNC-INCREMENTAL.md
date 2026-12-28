@@ -141,6 +141,40 @@ node scripts/ingest-memory-test.mjs --heap 128 --sizes 50,500
 The check `ingest-memory` runs it with 20 MB for each landing that changes this path. A server
 that reads this archive whole runs out of its heap.
 
+## The code index runs in a child process
+
+The daemon also indexes the repositories of the sessions with `codeindex`, one pass every
+180 minutes (`CHAT_RECALL_CODE_INDEX_MINUTES`). It starts a child process for each
+repository, so the memory of an index goes back to the system when the index ends.
+
+```
+daemon (chat-recall-watch)
+   |  1. writes "started" for the repository in code-index-cursor.json
+   v
+child process (dist/code-index-child.js), in a systemd scope of its own
+   |-- 2. codeindex: at most 64 requests wait for a reply
+   |-- 3. git log: one stream, one commit at a time
+   '-- 4. the result ----> a file ----> daemon ----> POST /api/code/index
+```
+
+1. **Memory.** The daemon reads the result as bytes and sends them. The child has a heap
+   limit of 512 MB (`CHAT_RECALL_CODE_INDEX_HEAP_MB`). When the daemon is a systemd unit
+   with a memory limit, the child runs in a scope with `MemoryMax=2G`, so its memory does
+   not count in the unit. On other systems the hard bound of the daemon reads the size of
+   the daemon alone while an index runs.
+2. **End.** An index that runs for more than 30 minutes is stopped. If the daemon ends, the
+   child ends too.
+3. **The interval after a failure.** If an index fails, the daemon logs the reason and
+   writes it with the time in `code-index-cursor.json`. The daemon does not try that
+   repository again before the interval of 180 minutes ends, also after a restart. The
+   other repositories continue.
+4. **What counts as a failure.** The child ends with an error, reaches a limit or runs too
+   long. The daemon ends during the index. A server gives no answer or a 5xx status.
+
+`packages/cli/src/code-index-memory.test.ts` proves the bound with a repository of 20,000
+commits and 10,000 files: the daemon stays under 300 MB.
+`packages/cli/src/code-index-retry.test.ts` proves the wait.
+
 ## Problem
 A growing active session re-processes its WHOLE transcript every sync tick:
 parse whole file → redact whole envelope → gzip whole raw_b64 → replay whole

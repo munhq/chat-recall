@@ -112,22 +112,25 @@ export async function resolveCodeindexBin(autoInstall = true): Promise<string> {
  *  split('\n') copy at close) OOM-killed the watch daemon on big workspaces. */
 const MCP_OUT_MAX_BYTES = 64 * 1024 * 1024;
 
+/** Requests that wait for a reply at one time. */
+const MCP_WINDOW = 64;
+
 /**
- * Drive the codeindex MCP server: write all calls, close stdin, collect replies
- * by id.
+ * Drive the codeindex MCP server and collect the replies by id.
  *
- * PARSE COMPLETE LINES AS THEY ARRIVE. The previous shape accumulated every byte
- * with `out += d.toString()` and then `split('\n')` at close — so peak memory
- * was the WHOLE reply stream plus a second copy as an array of every line, and
- * the `+=` itself is quadratic in the number of chunks. Both were paid in full
- * before a single reply could be looked at.
+ * Each JSON-RPC line is parsed when it completes, so the buffer holds at most one
+ * partial line. The next request goes out when a reply arrives, so at most
+ * MCP_WINDOW replies wait in the pipes for any number of files. With `onReply`,
+ * each text goes to the caller at once and the returned map stays empty.
  *
- * Now each JSON-RPC line is parsed the moment it completes and only the small
- * extracted text is retained; the buffer never holds more than one partial line.
- * The 64 MB ceiling stays as a backstop against a reply with no newline in it,
- * but it is no longer the thing standing between a big workspace and an OOM.
+ * `timeoutMs` is the longest time without a reply: a repository with many files
+ * needs more time in total, and a codeindex that stopped gives no reply at all.
  */
-function runMcp(binPath: string, workspace: string, calls: any[], timeoutMs = 180_000): Promise<Map<number, string>> {
+function runMcp(
+  binPath: string, workspace: string, calls: any[],
+  opts: { timeoutMs?: number; onReply?: (id: number, text: string) => void } = {},
+): Promise<Map<number, string>> {
+  const { timeoutMs = 180_000, onReply } = opts;
   return new Promise((resolve, reject) => {
     // CODEINDEX_NO_DAEMON keeps the index in this child. Since codeindex 0.5 the
     // default --mcp process is a relay onto a shared workspace daemon. The relay
@@ -141,47 +144,136 @@ function runMcp(binPath: string, workspace: string, calls: any[], timeoutMs = 18
     });
     const res = new Map<number, string>();
     let pending = '';        // only ever the tail after the last newline
+    let sent = 0;
+    let answered = 0;
     let failed = false;
-    const timer = setTimeout(() => { try { p.kill('SIGKILL'); } catch { /* ignore */ } reject(new Error('codeindex MCP timed out')); }, timeoutMs);
+    let timer: NodeJS.Timeout;
 
+    const fail = (e: Error): void => {
+      if (failed) return;
+      failed = true;
+      pending = '';
+      clearTimeout(timer);
+      try { p.kill('SIGKILL'); } catch { /* ignore */ }
+      reject(e);
+    };
+    const armTimer = (): void => {
+      clearTimeout(timer);
+      timer = setTimeout(() => fail(new Error(`codeindex MCP timed out: no reply for ${Math.round(timeoutMs / 1000)}s`)), timeoutMs);
+    };
+    const sendNext = (): void => {
+      let batch = '';
+      while (sent < calls.length && sent - answered < MCP_WINDOW) batch += JSON.stringify(calls[sent++]) + '\n';
+      if (batch) p.stdin.write(batch);
+      if (sent === calls.length && !p.stdin.writableEnded) p.stdin.end();
+    };
     const takeLine = (line: string): void => {
       const t = line.trim();
       if (!t) return;
       let m: any;
       try { m = JSON.parse(t); } catch { return; }
-      const text = m?.result?.content?.[0]?.text;
-      if (m?.id != null && typeof text === 'string') res.set(Number(m.id), text);
+      if (m?.id == null) return;
+      answered++;            // an error reply also answers its request
+      const text = m.result?.content?.[0]?.text;
+      if (typeof text !== 'string') return;
+      if (onReply) onReply(Number(m.id), text); else res.set(Number(m.id), text);
     };
 
     p.stdout.setEncoding('utf8');
     p.stdout.on('data', (d: string) => {
       if (failed) return;
-      pending += d;
-      let nl = pending.indexOf('\n');
-      while (nl !== -1) {
-        takeLine(pending.slice(0, nl));
-        pending = pending.slice(nl + 1);
-        nl = pending.indexOf('\n');
-      }
+      armTimer();
+      const lines = (pending + d).split('\n');
+      pending = lines.pop() ?? '';
+      try { for (const line of lines) takeLine(line); }
+      catch (e) { fail(e instanceof Error ? e : new Error(String(e))); return; }
       // A single line larger than the whole budget cannot be parsed anyway, and
       // is the only way the buffer can still grow without bound.
       if (pending.length > MCP_OUT_MAX_BYTES) {
-        failed = true;
-        pending = '';
-        clearTimeout(timer);
-        try { p.kill('SIGKILL'); } catch { /* ignore */ }
-        reject(new Error(`codeindex MCP emitted a single line over ${MCP_OUT_MAX_BYTES / 1048576}MB`));
+        fail(new Error(`codeindex MCP emitted a single line over ${MCP_OUT_MAX_BYTES / 1048576}MB`));
+        return;
       }
+      sendNext();
     });
-    p.on('error', (e) => { clearTimeout(timer); reject(e); });
-    p.on('close', () => {
-      clearTimeout(timer);
+    p.on('error', fail);
+    // codeindex can exit before it reads every request; `close` settles the call.
+    p.stdin.on('error', () => { /* EPIPE */ });
+    p.on('close', (_code, signal) => {
       if (failed) return;              // already rejected
+      if (signal) { fail(new Error(`codeindex ended with ${signal}`)); return; }
+      clearTimeout(timer);
       if (pending) takeLine(pending);  // last line without a trailing newline
       resolve(res);
     });
-    p.stdin.write(calls.map((c) => JSON.stringify(c) + '\n').join(''));
-    p.stdin.end();
+    armTimer();
+    sendNext();
+  });
+}
+
+const AI_RE = /co-authored-by: claude|generated with.*claude|🤖|noreply@anthropic|codex|gpt-|cursor/i;
+
+/** What the git history gives the collector. */
+export interface GitHistory {
+  /** File → the number of commits that changed it. A merge does not count. */
+  churn: Map<string, number>;
+  /** Files that a commit with an AI marker in its message changed. */
+  aiFiles: Set<string>;
+  aiCommits: number;
+  totalCommits: number;
+}
+
+/**
+ * Read the history in one `git log`, one commit at a time.
+ *
+ * The collector read all messages into one string of up to 256 MB and then ran
+ * one `git show` for each AI commit, which held the event loop: a repository of
+ * 20,000 commits, half of them with an AI marker, did not end in 55 s.
+ *
+ * A folder with no git history gives empty counts. When `timeoutMs` ends, the
+ * counts hold the newest commits.
+ */
+export function readGitHistory(ws: string, timeoutMs = 180_000): Promise<GitHistory> {
+  const out: GitHistory = { churn: new Map(), aiFiles: new Set(), aiCommits: 0, totalCommits: 0 };
+  return new Promise((resolve) => {
+    // Three NUL-terminated fields for each commit: the parents, the message, the files.
+    // --cc lists the files of a merge as `git show` does.
+    const p = spawn('git', ['-c', 'core.quotepath=off', '-C', ws, 'log', '--no-color', '--no-show-signature', '--cc', '--name-only', '--format=%x00%P%x00%B%x00'], {
+      stdio: ['ignore', 'pipe', 'ignore'],
+    });
+    const timer = setTimeout(() => { try { p.kill('SIGKILL'); } catch { /* ignore */ } }, timeoutMs);
+    let field = -1;          // git writes a NUL before the first commit
+    let merge = false;
+    let ai = false;
+    let tail = '';
+    const take = (text: string): void => {
+      if (field === 0) {
+        merge = text.trim().includes(' ');
+      } else if (field === 1) {
+        out.totalCommits++;
+        ai = AI_RE.test(text);
+        if (ai) out.aiCommits++;
+      } else if (field === 2) {
+        for (const ln of text.split('\n')) {
+          const f = ln.trim();
+          if (!f) continue;
+          if (!merge) out.churn.set(f, (out.churn.get(f) ?? 0) + 1);
+          if (ai) out.aiFiles.add(f);
+        }
+      }
+      field = (field + 1) % 3;
+    };
+    p.stdout.setEncoding('utf8');
+    p.stdout.on('data', (d: string) => {
+      const parts = (tail + d).split('\0');
+      tail = parts.pop() ?? '';
+      for (const part of parts) take(part);
+    });
+    p.on('error', () => { clearTimeout(timer); resolve(out); });
+    p.on('close', () => {
+      clearTimeout(timer);
+      if (field === 2) take(tail);
+      resolve(out);
+    });
   });
 }
 
@@ -314,31 +406,7 @@ export async function collectCode(opts: CollectOpts): Promise<CollectResult> {
 
   // ── Pass 2: git churn + AI-authorship + complexity ──────────────────────
   log('git churn + AI-authorship + complexity …');
-  const churn = new Map<string, number>();
-  try {
-    const stdout = execSync(`git -C "${ws}" log --format= --name-only`, { encoding: 'utf8', timeout: 90_000, maxBuffer: 256 * 1024 * 1024, stdio: ['ignore', 'pipe', 'ignore'] });
-    for (const ln of stdout.split('\n')) { const f = ln.trim(); if (f) churn.set(f, (churn.get(f) ?? 0) + 1); }
-  } catch { /* not a git repo */ }
-
-  const aiFiles = new Set<string>();
-  let aiCommits = 0, totalCommits = 0;
-  try {
-    const log2 = execSync(`git -C "${ws}" log --format=%H%x00%B%x00END%x00`, { encoding: 'utf8', timeout: 120_000, maxBuffer: 256 * 1024 * 1024, stdio: ['ignore', 'pipe', 'ignore'] });
-    const AI_RE = /co-authored-by: claude|generated with.*claude|🤖|noreply@anthropic|codex|gpt-|cursor/i;
-    for (const block of log2.split('\x00END\x00')) {
-      if (!block.includes('\x00')) continue;
-      const [h, body] = [block.slice(0, block.indexOf('\x00')).trim(), block.slice(block.indexOf('\x00') + 1)];
-      if (!h) continue;
-      totalCommits++;
-      if (AI_RE.test(body)) {
-        aiCommits++;
-        try {
-          const files = execSync(`git -C "${ws}" show --format= --name-only ${h}`, { encoding: 'utf8', timeout: 20_000, maxBuffer: 64 * 1024 * 1024, stdio: ['ignore', 'pipe', 'ignore'] });
-          for (const f of files.split('\n')) { if (f.trim()) aiFiles.add(f.trim()); }
-        } catch { /* ignore */ }
-      }
-    }
-  } catch { /* not a git repo */ }
+  const { churn, aiFiles, aiCommits, totalCommits } = await readGitHistory(ws);
 
   const complexity = (r: string): number => {
     try {
@@ -369,23 +437,24 @@ export async function collectCode(opts: CollectOpts): Promise<CollectResult> {
     (pkgFiles[p] ??= []).push(r);
     fileMeta[r] = { symbols: n.symbols ?? 0, lang: n.language ?? '' };
   }
-  const imp = await runMcp(bin, ws, [
-    call(1, 'index_workspace', { path: ws }),
-    ...files.map((f, i) => call(1000 + i, 'get_imports', { path: f })),
-  ]);
   const pkgEdges = new Map<string, number>();
   const fileEdges: CodeMapEdge[] = [];   // file-level edges for drill-down
-  for (let i = 0; i < files.length; i++) {
-    const t = imp.get(1000 + i);
-    if (!t || t.includes('No imports')) continue;
-    const sr = rel(files[i]); const sp = pkg(files[i]);
-    for (const ln of t.split('\n')) {
-      const tgt = ln.trim(); if (!tgt) continue;
-      if (fileEdges.length < 4000) fileEdges.push({ from: sr, to: rel(tgt) });
-      const dp = pkg(tgt);
-      if (dp !== sp) { const k = `${sp}\u0000${dp}`; pkgEdges.set(k, (pkgEdges.get(k) ?? 0) + 1); }
-    }
-  }
+  await runMcp(bin, ws, [
+    call(1, 'index_workspace', { path: ws }),
+    ...files.map((f, i) => call(1000 + i, 'get_imports', { path: f })),
+  ], {
+    onReply: (id, t) => {
+      const file = files[id - 1000];
+      if (file === undefined || t.includes('No imports')) return;
+      const sr = rel(file); const sp = pkg(file);
+      for (const ln of t.split('\n')) {
+        const tgt = ln.trim(); if (!tgt) continue;
+        if (fileEdges.length < 4000) fileEdges.push({ from: sr, to: rel(tgt) });
+        const dp = pkg(tgt);
+        if (dp !== sp) { const k = `${sp}\u0000${dp}`; pkgEdges.set(k, (pkgEdges.get(k) ?? 0) + 1); }
+      }
+    },
+  });
 
   // ── Findings (the per-row drawer feed) ──────────────────────────────────
   const findings: CodeFindingInput[] = [];

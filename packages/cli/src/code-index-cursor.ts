@@ -20,9 +20,13 @@
  * workspace fingerprint it saw, so a pass skips code that did not change).
  * Best-effort in both
  * directions: a missing or corrupt file just means "nothing indexed yet", and a
- * write that fails is ignored. It records COMPLETIONS only, so a workspace that
- * crashes the indexer is retried rather than being marked done — the opposite
- * choice would silently drop a repo forever.
+ * write that fails is ignored.
+ *
+ * A failure is recorded with its time and its reason, and the workspace waits for
+ * one index interval. The index of one large repository ended the daemon 18 times
+ * in two days, because each restart tried it again at once. The record is written
+ * when an index starts and a completion removes it, so an index that ends the
+ * daemon counts as a failure after the restart.
  */
 import { readFileSync, writeFileSync, mkdirSync, statSync } from 'fs';
 import { execFileSync } from 'child_process';
@@ -32,10 +36,10 @@ import { getDataDir } from '@chat-recall/engine/core/paths.js';
 
 const cursorPath = (): string => join(getDataDir(), 'code-index-cursor.json');
 
-/** One completed index: when, and the workspace fingerprint it saw. */
-export interface CursorEntry { at: number; fp?: string }
+/** The last completed index (`at` is 0 when there is none, `fp` is the fingerprint it saw) and the failure after it. */
+export interface CursorEntry { at: number; fp?: string; failedAt?: number; reason?: string }
 
-/** workspace path → the last COMPLETED index. */
+/** workspace path → its entry. */
 export type CodeIndexCursor = Record<string, CursorEntry>;
 
 export function readCursor(): CodeIndexCursor {
@@ -47,8 +51,11 @@ export function readCursor(): CodeIndexCursor {
         // A bare number is the file an earlier version wrote: a time, no fingerprint.
         if (typeof v === 'number' && Number.isFinite(v)) out[k] = { at: v };
         else if (v && typeof v === 'object' && typeof (v as CursorEntry).at === 'number' && Number.isFinite((v as CursorEntry).at)) {
-          const fp = (v as CursorEntry).fp;
-          out[k] = typeof fp === 'string' ? { at: (v as CursorEntry).at, fp } : { at: (v as CursorEntry).at };
+          const { at, fp, failedAt, reason } = v as CursorEntry;
+          out[k] = { at };
+          if (typeof fp === 'string') out[k].fp = fp;
+          if (typeof failedAt === 'number' && Number.isFinite(failedAt)) out[k].failedAt = failedAt;
+          if (typeof reason === 'string') out[k].reason = reason;
         }
       }
       return out;
@@ -65,11 +72,31 @@ function writeCursor(c: CodeIndexCursor): void {
   } catch { /* housekeeping must never fail a sweep */ }
 }
 
-/** Record a COMPLETED index. Never called for a failure — see the header. */
+/** Record a completed index. It removes the failure of the workspace. */
 export function noteIndexed(workspace: string, now = Date.now(), fp?: string | null): void {
   const c = readCursor();
   c[workspace] = fp ? { at: now, fp } : { at: now };
   writeCursor(c);
+}
+
+/** Record a failed index and its reason. The last completed index stays. */
+export function noteFailed(workspace: string, now: number, reason: string): void {
+  const c = readCursor();
+  c[workspace] = { ...(c[workspace] ?? { at: 0 }), failedAt: now, reason: reason.slice(0, 500) };
+  writeCursor(c);
+}
+
+/** Record that an index starts. The record stays when the daemon ends before the index. */
+export function noteStarted(workspace: string, now = Date.now()): void {
+  noteFailed(workspace, now, 'the daemon ended before the index');
+}
+
+/** How long a workspace waits after its failure, in ms. 0 means that it can run. */
+export function retryWaitMs(workspace: string, cursor: CodeIndexCursor, intervalMs: number, now = Date.now()): number {
+  const failedAt = cursor[workspace]?.failedAt;
+  // A failure in the future comes from a clock that moved back.
+  if (failedAt === undefined || failedAt > now) return 0;
+  return Math.max(0, failedAt + intervalMs - now);
 }
 
 /**
@@ -124,13 +151,17 @@ export function orderByStaleness(workspaces: string[], cursor = readCursor()): s
     .map((e) => e.w);
 }
 
-/** Drop entries for paths that are no longer candidates. */
-export function pruneCursor(known: string[]): void {
+/**
+ * Drop entries for paths that are no longer candidates. An entry that waits after a
+ * failure stays: the collector migration indexes projects with no recent session, and
+ * they must wait too.
+ */
+export function pruneCursor(known: string[], intervalMs = 0, now = Date.now()): void {
   const keep = new Set(known);
   const c = readCursor();
   let changed = false;
   for (const k of Object.keys(c)) {
-    if (!keep.has(k)) { delete c[k]; changed = true; }
+    if (!keep.has(k) && retryWaitMs(k, c, intervalMs, now) === 0) { delete c[k]; changed = true; }
   }
   if (changed) writeCursor(c);
 }

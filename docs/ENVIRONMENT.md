@@ -37,7 +37,8 @@ at time of writing).
 | Variable | Default | What it does |
 |---|---|---|
 | `CHAT_RECALL_CODE_INDEX` | on | Set `0` to disable automatic codeindex discovery/indexing. |
-| `CHAT_RECALL_CODE_INDEX_MINUTES` | `180` | How often the code-index pass runs. |
+| `CHAT_RECALL_CODE_INDEX_MINUTES` | `180` | How often the code-index pass runs, and how long a repository waits after its index failed. |
+| `CHAT_RECALL_CODE_INDEX_HEAP_MB` | `512` | Heap ceiling of the child process that indexes one repository, in MiB. A value that does not parse falls back to the default. See [SYNC-INCREMENTAL.md](SYNC-INCREMENTAL.md#the-code-index-runs-in-a-child-process). |
 | `CHAT_RECALL_CODE_INDEX_MAX` | `50` | Max workspaces indexed per pass. |
 | `CHAT_RECALL_CODE_INDEX_DAYS` | `120` | Recent-activity window for discovering workspaces. |
 | `CHAT_RECALL_WITH_CODEINDEX` | — | Force-download the codeindex companion during `init`. |

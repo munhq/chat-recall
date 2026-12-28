@@ -56,6 +56,8 @@ await build({
     // to spawn. It sits beside the other bundles so `new URL('./scan-worker.js',
     // import.meta.url)` resolves from whichever one is running.
     { in: 'src/scan-worker.ts', out: 'scan-worker' },
+    // The daemon starts this file as the process of a code index.
+    { in: 'src/code-index-child.ts', out: 'code-index-child' },
   ],
   outdir: 'dist',
   bundle: true,
@@ -70,7 +72,7 @@ await build({
 
 assertNoKitCode(fileURLToPath(new URL('../dist/', import.meta.url)));
 
-console.log(`bundled cli.js + mcp.js + message-hook.js + watch.js + scan-worker.js (externals: ${external.length})`);
+console.log(`bundled cli.js + mcp.js + message-hook.js + watch.js + scan-worker.js + code-index-child.js (externals: ${external.length})`);
 
 // ── Native-free guard ────────────────────────────────────────────────────
 // The collector must install with zero compilation: a user running
@@ -113,7 +115,7 @@ const lazyRe = /\bimport\(\s*['"]([^'"\s.][^'"\s]*)['"]\s*\)/g;
 const lazyAllowed = new Set([...allowed, ...NATIVE_ENGINE_DEPS]);
 const toPkg = (spec) => (spec.startsWith('@') ? spec.split('/').slice(0, 2).join('/') : spec.split('/')[0]);
 const offenders = new Set();
-for (const out of ['cli.js', 'mcp.js', 'message-hook.js', 'watch.js', 'scan-worker.js']) {
+for (const out of ['cli.js', 'mcp.js', 'message-hook.js', 'watch.js', 'scan-worker.js', 'code-index-child.js']) {
   const code = readFileSync(new URL(`../dist/${out}`, here), 'utf-8');
   for (const re of bootRes) {
     for (const m of code.matchAll(re)) {
