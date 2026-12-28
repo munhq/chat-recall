@@ -420,6 +420,8 @@ export async function selfHealTenant(store: Store, opts: { sinceMs?: number; dry
       let res: HealResult;
       try {
         const batch = batchOf.get(r.session_id);
+        // The batch before it is free before the next one loads.
+        if (batch) reads = undefined;
         if (batch) reads = await batchReads(store, metaCache, batch.map((b) => b.session_id));
         res = await healSessionFromArchive(store, r.session_id, { dryRun: opts.dryRun, metaCache, reads });
       } catch (err) {

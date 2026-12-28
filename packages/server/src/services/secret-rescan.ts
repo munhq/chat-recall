@@ -24,12 +24,12 @@
  * The scan writes no raw secret anywhere: findings carry the same last-4 mask
  * as every other detector.
  */
-import { createStore, createControlPlane, runWithTenant } from '../imports.js';
+import { createStore, createControlPlane, runWithTenant, RAW_PARSE_MAX_BYTES } from '../imports.js';
 import { scanTextForFindings } from '@chat-recall/engine/core/secret-redactor.js';
 import { SERVER_DETECTOR } from '@chat-recall/engine/core/secret-detectors.js';
 import { dropFuzzyFindings } from '@chat-recall/engine/core/secret-precision.js';
 import { notifyVerifiedSecrets, type VerifiedHit } from './notify.js';
-import { sizeBatches } from '../util/size-batches.js';
+import { sizeBatches, BATCH_BYTES } from '../util/size-batches.js';
 import { createLogger } from '@chat-recall/engine/core/logger.js';
 
 const log = createLogger('secret-rescan');
@@ -62,30 +62,43 @@ export interface RescanResult {
   written: number;
   alerted: number;
   tenants: number;
+  /** Sessions whose stored base is larger than this process unpacks. */
+  tooLarge: number;
 }
 
-/** Concatenated text of a session as the SERVER stores it (already redacted). */
-async function storedText(store: Pick<Store, 'getCachedContentStale'>, sessionId: string): Promise<string> {
-  const stored = await store.getCachedContentStale(sessionId, 'session');
-  if (!stored?.content) return '';
+/** The text of the messages of one stored body: a whole envelope, its base or one segment. */
+function bodyText(body: string): string {
   try {
-    const env = JSON.parse(stored.content) as { messages?: Array<{ content?: string }> };
-    const text = (env.messages || []).map((m) => m.content || '').join('\n');
-    return text.length > MAX_TEXT_BYTES ? text.slice(-MAX_TEXT_BYTES) : text;
+    const env = JSON.parse(body) as { messages?: Array<{ content?: string }> };
+    return (env.messages || []).map((m) => m.content || '').join('\n');
   } catch {
     return ''; // corrupt envelope — self-heal's problem, not ours
   }
 }
 
+const lastOf = (text: string): string => (text.length > MAX_TEXT_BYTES ? text.slice(-MAX_TEXT_BYTES) : text);
+
+/**
+ * The end of a session's text as the SERVER stores it (already redacted). It reads
+ * the base and the segments one at a time, so it holds one body and the text to scan.
+ */
+async function storedText(store: Pick<Store, 'sessionBodies'>, sessionId: string): Promise<string> {
+  let text = '';
+  for await (const body of store.sessionBodies(sessionId)) {
+    const more = bodyText(body);
+    if (more) text = lastOf(text ? `${text}\n${more}` : more);
+  }
+  return text;
+}
+
 /**
  * Re-scan ONE session's stored text. Records only findings the client did not
  * already report for that session (matched on masked preview, so the comparison
- * never needs the raw value). Returns what was missed and written.
+ * never needs the raw value). Returns what was missed and written. A caller that
+ * has the text already gives it in `read`.
  */
-export async function rescanSession(
-  store: Store, sessionId: string, view: Pick<Store, 'getCachedContentStale'> = store,
-): Promise<RescanSessionResult> {
-  const text = await storedText(view, sessionId);
+export async function rescanSession(store: Store, sessionId: string, read?: string): Promise<RescanSessionResult> {
+  const text = read ?? await storedText(store, sessionId);
   if (!text) return { sessionId, missed: 0, written: 0, hits: [] };
 
   // Today's builtin rules + any installed server rule pack.
@@ -117,39 +130,49 @@ export async function rescanTenant(
   opts: { sinceMs?: number; limit?: number; signal?: AbortSignal } = {},
 ): Promise<Omit<RescanResult, 'tenants'> & { stopped?: boolean }> {
   if (opts.signal?.aborted) {
-    return { scanned: 0, sessionsWithMisses: 0, written: 0, alerted: 0, stopped: true };
+    return { scanned: 0, sessionsWithMisses: 0, written: 0, alerted: 0, tooLarge: 0, stopped: true };
   }
   const sinceMs = opts.sinceMs ?? 0;
   let rows: Awaited<ReturnType<Store['listRawSessionVersions']>>;
+  let stored: Map<string, number>;
   try {
     rows = await store.listRawSessionVersions();
+    if (sinceMs > 0) rows = rows.filter((r) => (r.mtime || 0) >= sinceMs);
+    rows.sort((a, b) => (b.mtime || 0) - (a.mtime || 0)); // freshest first
+    if (opts.limit && opts.limit > 0) rows = rows.slice(0, opts.limit);
+    stored = await store.sessionContentBytesMany(rows.map((r) => r.session_id));
   } catch (err) {
     if (isPoolEndedError(err)) {
       log.info({ tenant }, 'secret re-scan: database pool ended while listing sessions, stopping pass');
-      return { scanned: 0, sessionsWithMisses: 0, written: 0, alerted: 0, stopped: true };
+      return { scanned: 0, sessionsWithMisses: 0, written: 0, alerted: 0, tooLarge: 0, stopped: true };
     }
     throw err;
   }
-  if (sinceMs > 0) rows = rows.filter((r) => (r.mtime || 0) >= sinceMs);
-  rows.sort((a, b) => (b.mtime || 0) - (a.mtime || 0)); // freshest first
-  if (opts.limit && opts.limit > 0) rows = rows.slice(0, opts.limit);
 
-  let scanned = 0, sessionsWithMisses = 0, written = 0;
+  let scanned = 0, sessionsWithMisses = 0, written = 0, tooLarge = 0;
   let stopped = false;
   const hits: VerifiedHit[] = [];
-  // A capped pass answers a request, so it reads the texts in batches. The sweep
-  // reads one session at a time: it covers a whole history and has no deadline.
-  const batchOf = new Map(opts.limit ? sizeBatches(rows).map((b) => [b[0].session_id, b]) : []);
-  let texts: Awaited<ReturnType<Store['getCachedContentStaleMany']>> | null = null;
-  for (const r of rows) {
+  // One batch of texts is in memory at a time. The pass held the batch before it
+  // too, and with batches of 64 MiB the heap of a worker grew in steps of 67 MB up
+  // to its limit. A segment counts in the size of the archive, and the base in its own.
+  const sized = rows.map((r) => ({ id: r.session_id, size: Math.max(r.size, stored.get(r.session_id) ?? 0) }));
+  const batchOf = new Map(sizeBatches(sized).map((b) => [b[0].id, b]));
+  /** The texts of the batch, or null when each session of it reads its own. */
+  let contents: Map<string, { content: string }> | null = null;
+  for (const { id, size } of sized) {
     if (opts.signal?.aborted) { stopped = true; break; }
     scanned++;
     try {
-      const batch = batchOf.get(r.session_id);
-      if (batch) texts = await store.getCachedContentStaleMany('session', batch.map((b) => b.session_id));
-      const read = texts;
-      const res = await rescanSession(store, r.session_id,
-        read ? { getCachedContentStale: async (id) => read.get(id) ?? null } : store);
+      const batch = batchOf.get(id);
+      if (batch) {
+        contents = null;
+        // A session larger than a batch is read one body at a time.
+        if (size <= BATCH_BYTES) contents = await store.getCachedContentStaleMany('session', batch.map((b) => b.id));
+      }
+      if ((stored.get(id) ?? 0) > RAW_PARSE_MAX_BYTES) { tooLarge++; continue; }
+      const text: string | undefined = contents ? lastOf(bodyText(contents.get(id)?.content || '{}')) : undefined;
+      contents?.delete(id);
+      const res = await rescanSession(store, id, text);
       if (res.missed > 0) {
         sessionsWithMisses++;
         written += res.written;
@@ -158,7 +181,7 @@ export async function rescanTenant(
         const first = res.hits[0];
         if (first) {
           hits.push({
-            sessionId: r.session_id, detector: SERVER_DETECTOR, rule: first.rule,
+            sessionId: id, detector: SERVER_DETECTOR, rule: first.rule,
             preview: first.preview, reason: 'server-rescan',
           });
         }
@@ -169,9 +192,11 @@ export async function rescanTenant(
         stopped = true;
         break;
       }
-      log.error({ err, session: r.session_id }, 'session re-scan failed');
+      log.error({ err, session: id }, 'session re-scan failed');
     }
   }
+
+  if (tooLarge > 0) log.info({ tenant, tooLarge, maxBytes: RAW_PARSE_MAX_BYTES }, 'secret re-scan: sessions too large to unpack here');
 
   let alerted = 0;
   if (hits.length > 0 && !stopped && !opts.signal?.aborted) {
@@ -186,7 +211,7 @@ export async function rescanTenant(
       }
     }
   }
-  return { scanned, sessionsWithMisses, written, alerted, ...(stopped ? { stopped: true } : {}) };
+  return { scanned, sessionsWithMisses, written, alerted, tooLarge, ...(stopped ? { stopped: true } : {}) };
 }
 
 /**
@@ -196,7 +221,7 @@ export async function rescanTenant(
  */
 export async function rescanAllTenants(opts: { sinceMs?: number; limit?: number; signal?: AbortSignal } = {}): Promise<RescanResult> {
   if (opts.signal?.aborted) {
-    return { scanned: 0, sessionsWithMisses: 0, written: 0, alerted: 0, tenants: 0 };
+    return { scanned: 0, sessionsWithMisses: 0, written: 0, alerted: 0, tooLarge: 0, tenants: 0 };
   }
   const cp = await createControlPlane();
   let tenants: string[] = [];
@@ -205,14 +230,14 @@ export async function rescanAllTenants(opts: { sinceMs?: number; limit?: number;
   } catch (err) {
     if (isPoolEndedError(err)) {
       log.info('secret re-scan: database pool ended while listing tenants, stopping sweep');
-      return { scanned: 0, sessionsWithMisses: 0, written: 0, alerted: 0, tenants: 0 };
+      return { scanned: 0, sessionsWithMisses: 0, written: 0, alerted: 0, tooLarge: 0, tenants: 0 };
     }
     /* fall through to default */
   } finally {
     await cp.close?.();
   }
   if (opts.signal?.aborted) {
-    return { scanned: 0, sessionsWithMisses: 0, written: 0, alerted: 0, tenants: 0 };
+    return { scanned: 0, sessionsWithMisses: 0, written: 0, alerted: 0, tooLarge: 0, tenants: 0 };
   }
   if (tenants.length === 0) tenants = [process.env.CHAT_RECALL_TENANT || 'default'];
   const excluded = new Set(
@@ -220,7 +245,7 @@ export async function rescanAllTenants(opts: { sinceMs?: number; limit?: number;
   );
   tenants = tenants.filter((t) => !excluded.has(t));
 
-  const total: RescanResult = { scanned: 0, sessionsWithMisses: 0, written: 0, alerted: 0, tenants: tenants.length };
+  const total: RescanResult = { scanned: 0, sessionsWithMisses: 0, written: 0, alerted: 0, tooLarge: 0, tenants: tenants.length };
   for (const tenant of tenants) {
     if (opts.signal?.aborted) break;
     let stopSweep = false;
@@ -233,6 +258,7 @@ export async function rescanAllTenants(opts: { sinceMs?: number; limit?: number;
           total.sessionsWithMisses += r.sessionsWithMisses;
           total.written += r.written;
           total.alerted += r.alerted;
+          total.tooLarge += r.tooLarge;
           if (r.stopped || opts.signal?.aborted) stopSweep = true;
           if (r.sessionsWithMisses > 0) {
             log.warn({ tenant, ...r }, 'server re-scan found secrets that got past a client redactor');
