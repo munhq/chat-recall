@@ -115,13 +115,17 @@ async function parseMessagesFromFile(sessionPath: string, opts: ClaudeParseOptio
  * messages, the calls and the results is kept, so a record's body is released
  * as soon as the next record is read.
  */
-class MessageBuilder {
+export class MessageBuilder {
   readonly messages: Message[] = [];
   private readonly cap: (v: unknown) => unknown;
   /** The calls of each tool_use id. */
   private readonly calls = new Map<string, ToolCall[]>();
   /** The last result of each tool_use id. */
-  private readonly results = new Map<string, { content: unknown; isError: boolean }>();
+  private readonly results = new Map<string, { content: unknown; isError: boolean; at: number }>();
+  /** The tool_use id of each call, for `release`. */
+  private readonly ids = new WeakMap<ToolCall, string>();
+  /** Where the reader is, in characters. It dates the results that `release` drops. */
+  position = 0;
 
   private readonly cutText: (v: string) => string;
 
@@ -182,6 +186,7 @@ class MessageBuilder {
         if (toolUse.id) {
           const list = this.calls.get(toolUse.id);
           if (list) list.push(call); else this.calls.set(toolUse.id, [call]);
+          this.ids.set(call, toolUse.id);
         }
         return call;
       });
@@ -220,9 +225,23 @@ class MessageBuilder {
   }
 
   private addResult(id: string, content: unknown, isError: boolean): void {
-    this.results.set(id, { content, isError });
+    this.results.set(id, { content, isError, at: this.position });
     const list = this.calls.get(id);
     if (list) for (const call of list) { call.result = content; call.isError = isError; }
+  }
+
+  /** Forget the calls of messages that left the builder, and each result older than `floor`. */
+  release(gone: readonly Message[], floor: number): void {
+    for (const m of gone) for (const call of m.toolCalls ?? []) {
+      const id = this.ids.get(call);
+      if (id === undefined) continue;
+      this.calls.delete(id);
+      this.results.delete(id);
+    }
+    for (const [id, r] of this.results) {
+      if (r.at >= floor) break;
+      this.results.delete(id);
+    }
   }
 }
 

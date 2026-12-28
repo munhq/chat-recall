@@ -345,7 +345,7 @@ describe('healSessionFromArchive', () => {
     await store.close();
   });
 
-  test('the sweep skips an archive by its listed size and does not download it', async () => {
+  test('a capped audit skips a large archive by its listed size and does not download it', async () => {
     const { createStore, RAW_PARSE_MAX_BYTES } = await import('../imports.js');
     const { selfHealTenant } = await import('./self-heal.js');
     const { gzipSync } = await import('zlib');
@@ -356,7 +356,7 @@ describe('healSessionFromArchive', () => {
     const fetched: string[] = [];
     const spy = Object.create(store) as typeof store;
     spy.getRawSession = async (sid: string) => { fetched.push(sid); return store.getRawSession(sid); };
-    const r = await selfHealTenant(spy, { sinceMs: 1760000800000, dryRun: true });
+    const r = await selfHealTenant(spy, { sinceMs: 1760000800000, dryRun: true, limit: 10 });
     expect(r.scanned).toBe(1);
     expect(r.tooLarge).toBe(1);
     expect(fetched).not.toContain('listed-too-large');

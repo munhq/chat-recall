@@ -20,37 +20,62 @@ import type { CanonicalEvent } from '../core/tool-backend.js';
 import type { TranscriptMessage, ToolCall } from './types.js';
 
 export function canonicalEventsToMessages(events: CanonicalEvent[]): TranscriptMessage[] {
-  const messages: TranscriptMessage[] = [];
-  let cur: TranscriptMessage | null = null;          // assistant message being built
-  const byToolUseId = new Map<string, ToolCall>();
+  const builder = new EventMessageBuilder();
+  for (const e of events) builder.add(e);
+  return builder.messages;
+}
 
-  for (const e of events) {
+/** Turns canonical events into messages, one event at a time. */
+export class EventMessageBuilder {
+  readonly messages: TranscriptMessage[] = [];
+  /** The assistant message that the next tool call joins. */
+  private cur: TranscriptMessage | null = null;
+  private readonly calls = new Map<string, ToolCall>();
+  private readonly ids = new WeakMap<ToolCall, string>();
+
+  constructor(private readonly cut: (v: unknown) => unknown = (v) => v, private readonly cutText: (v: unknown) => unknown = (v) => v) {}
+
+  add(e: CanonicalEvent): void {
+    const text = (): string => this.cutText(e.text ?? '') as string;
     switch (e.kind) {
       case 'user':
-        cur = null;
-        messages.push({ line: e.line, role: 'user', content: e.text ?? '', timestamp: e.tsIso, ...(e.origin ? { origin: e.origin } : {}) });
+        this.cur = null;
+        this.messages.push({ line: e.line, role: 'user', content: text(), timestamp: e.tsIso, ...(e.origin ? { origin: e.origin } : {}) });
         break;
       case 'assistant_text':
-        cur = { line: e.line, role: 'assistant', content: e.text ?? '', timestamp: e.tsIso };
-        messages.push(cur);
+        this.cur = { line: e.line, role: 'assistant', content: text(), timestamp: e.tsIso };
+        this.messages.push(this.cur);
         break;
       case 'tool_use': {
-        if (!cur) { cur = { line: e.line, role: 'assistant', content: '', timestamp: e.tsIso }; messages.push(cur); }
-        const tc: ToolCall = { name: e.toolName ?? '', input: e.toolInput };
-        (cur.toolCalls ??= []).push(tc);
-        if (e.toolUseId) byToolUseId.set(e.toolUseId, tc);
+        if (!this.cur) { this.cur = { line: e.line, role: 'assistant', content: '', timestamp: e.tsIso }; this.messages.push(this.cur); }
+        const tc: ToolCall = { name: e.toolName ?? '', input: this.cut(e.toolInput) };
+        (this.cur.toolCalls ??= []).push(tc);
+        if (e.toolUseId) { this.calls.set(e.toolUseId, tc); this.ids.set(tc, e.toolUseId); }
         break;
       }
       case 'tool_result': {
-        const tc = e.toolUseId ? byToolUseId.get(e.toolUseId) : undefined;
-        if (tc) { tc.result = e.resultBody; if (e.resultIsError !== undefined) tc.isError = e.resultIsError; }
+        const tc = e.toolUseId ? this.calls.get(e.toolUseId) : undefined;
+        if (tc) { tc.result = this.cut(e.resultBody); if (e.resultIsError !== undefined) tc.isError = e.resultIsError; }
         break;
       }
       case 'summary':
-        cur = null;
-        messages.push({ line: e.line, role: 'summary', content: e.text ?? '' });
+        this.cur = null;
+        this.messages.push({ line: e.line, role: 'summary', content: text() });
         break;
     }
   }
-  return messages;
+
+  /** Whether a later event can still change this message. */
+  open(m: TranscriptMessage): boolean { return m === this.cur; }
+
+  /** Forget messages that left the builder. */
+  release(gone: readonly TranscriptMessage[]): void {
+    for (const m of gone) {
+      if (m === this.cur) this.cur = null;
+      for (const call of m.toolCalls ?? []) {
+        const id = this.ids.get(call);
+        if (id !== undefined && this.calls.get(id) === call) this.calls.delete(id);
+      }
+    }
+  }
 }

@@ -166,6 +166,14 @@ export interface LiveScanEditsResult {
   tool: AiTool;
 }
 
+/** Reads the lines of one transcript file in order. */
+export interface EventLineReader {
+  /** The events of the next line. Call it for each line, also for an empty one. */
+  read(line: string): CanonicalEvent[];
+  /** Events of earlier lines that a later line replaced. */
+  readonly superseded: ReadonlySet<CanonicalEvent>;
+}
+
 /**
  * One AI tool. Anything tool-specific in the codebase reaches through this
  * interface — there should be no `if (tool === 'codex')` chains outside
@@ -222,6 +230,8 @@ export interface ToolBackend {
    * meaningful for single-file formats — a multi-file/DB tool can omit it.
    */
   readEventsFromText?(text: string, mtimeFallback?: number): CanonicalEvent[];
+  /** The same parse for a caller that holds one line at a time. Absent on a tool whose events need every line. */
+  eventReader?(mtimeFallback?: number, startLine?: number): EventLineReader;
 
   /** Tool-call name → normalized EditOp. Anything unmapped is non-file-touching. */
   readonly fileToolMap: Record<string, EditOp>;

@@ -26,13 +26,14 @@
  */
 import {
   createStore, createControlPlane, createMetadataCache, runWithTenant, runWithAuthor,
-  gunzipContainer, gzipContainerStreamed, repairContainer, parseTranscriptFromContainer, TRANSCRIPT_VERSION, RAW_PARSE_MAX_BYTES,
+  readRawContainer, readsByLine, gzipContainerStreamed, repairContainer, parseTranscriptFromContainer, TRANSCRIPT_VERSION, RAW_PARSE_MAX_BYTES,
   getBackend, decodeComputePayload,
   type SourceType,
 } from '../imports.js';
 import { replayFromEvents, extractTurnsFromEvents } from '@chat-recall/engine/core/generic-engine.js';
 import { markersFromTurns, markersVersion, MARKERS_VERSION, MARKERS_TURN_OPTS, type MarkersPayload } from '@chat-recall/engine/core/session-sentiment.js';
 import { chunksFromTurns, chunkRole, subagentChunks, type EnvSubagent } from './session-chunks.js';
+import { healLargeArchive } from './self-heal-stream.js';
 import { sizeBatches } from '../util/size-batches.js';
 import { holdPass } from './sweep-lease.js';
 import type { Leases } from '../data/shared-counters.js';
@@ -44,6 +45,9 @@ const log = createLogger('self-heal');
 
 type Store = Awaited<ReturnType<typeof createStore>>;
 type MetaCache = Awaited<ReturnType<typeof createMetadataCache>>;
+
+/** An archive above this size is read one line at a time (self-heal-stream.ts). */
+export const HEAL_STREAM_MIN_BYTES = 8 * 1024 * 1024;
 
 /** What the damage check of a session reads. */
 interface HealReads {
@@ -140,7 +144,7 @@ function hasChunkText(t: ReturnType<typeof parseTranscriptFromContainer>): boole
  * diff heal (it lives in the metadata cache, not the store). Must run inside the
  * target tenant's context.
  */
-export async function healSessionFromArchive(store: Store, sessionId: string, opts: { dryRun?: boolean; metaCache?: MetaCache; reads?: HealReads; mark?: boolean } = {}): Promise<HealResult> {
+export async function healSessionFromArchive(store: Store, sessionId: string, opts: { dryRun?: boolean; metaCache?: MetaCache; reads?: HealReads; mark?: boolean; size?: number; streamMinBytes?: number } = {}): Promise<HealResult> {
   const reads = opts.reads ?? storeReads(store, opts.metaCache);
   const startedAt = Date.now();
   try {
@@ -149,12 +153,32 @@ export async function healSessionFromArchive(store: Store, sessionId: string, op
     if ((await reads.tombstonedAmong([sessionId])).has(sessionId)) {
       return { sessionId, damaged: false, healed: false, from: 0, to: 0, reason: 'deleted' };
     }
+    const listed = opts.size ?? (await store.rawSessionMetaMany([sessionId])).get(sessionId)?.size ?? 0;
+    if (listed > (opts.streamMinBytes ?? HEAL_STREAM_MIN_BYTES)) {
+      const row = await store.rawSessionRow(sessionId);
+      if (row && readsByLine(row.tool)) {
+        return await healLargeArchive(store, {
+          sessionId, tool: row.tool, mtime: row.mtime, size: row.size, projectPath: row.project_path, projectId: row.project_id,
+          open: async () => {
+            const bytes = await store.rawSessionBytes(sessionId);
+            if (!bytes) throw new Error('the archive was deleted during its repair');
+            return bytes;
+          },
+        }, {
+          dryRun: opts.dryRun, metaCache: opts.metaCache,
+          mark: async (size, messages, hasText, checkedAt) => {
+            if (opts.mark && !opts.dryRun) await store.markRawSessionChecked(sessionId, { size, mtime: row.mtime }, { version: CHECK_VERSION, messages, hasText, checkedAt });
+          },
+        });
+      }
+      // The lines of this tool are read together, so the heap sets the limit.
+      if (row && row.size > RAW_PARSE_MAX_BYTES) {
+        log.info({ session: sessionId, size: row.size, tool: row.tool }, 'self-heal: archive too large to unpack here');
+        return { sessionId, damaged: false, healed: false, from: 0, to: 0, reason: 'too-large' };
+      }
+    }
     const raw = await reads.getRawSession(sessionId);
     if (!raw) return { sessionId, damaged: false, healed: false, from: 0, to: 0, reason: 'no-archive' };
-    if (raw.size > RAW_PARSE_MAX_BYTES) {
-      log.info({ session: sessionId, size: raw.size }, 'self-heal: archive too large to unpack here');
-      return { sessionId, damaged: false, healed: false, from: 0, to: 0, reason: 'too-large' };
-    }
     let size = raw.size;
     // A diff or a prompt row that a sync writes during the check is newer than its
     // start, so the next pass opens the session again. A repair writes these rows
@@ -162,7 +186,7 @@ export async function healSessionFromArchive(store: Store, sessionId: string, op
     const mark = async (messages: number, hasText: boolean, checkedAt: number) => {
       if (opts.mark && !opts.dryRun) await store.markRawSessionChecked(sessionId, { size, mtime: raw.mtime }, { version: CHECK_VERSION, messages, hasText, checkedAt });
     };
-    let stored0 = gunzipContainer(raw.gz);
+    let stored0 = await readRawContainer(raw.gz);
     if (!stored0) await mark(0, false, startedAt);
     if (!stored0) return { sessionId, damaged: false, healed: false, from: 0, to: 0, reason: 'corrupt-archive' };
     // Lines a pre-0.7.12 redactor made unparseable. Every reader skipped them,
@@ -444,24 +468,24 @@ export async function selfHealTenant(store: Store, opts: { sinceMs?: number; dry
     // a silent cap would read as "your whole history is healthy".
     eligible = rows.length;
     if (opts.limit && rows.length > opts.limit) { rows = rows.slice(0, opts.limit); truncated = true; }
-    // The listed size decides before the download: healSessionFromArchive
-    // would fetch each of these archives from object storage only to skip it.
+    // A caller with a deadline skips the archives that take many seconds to read.
     // A capped audit answers a request and writes nothing, so it reads the facts
     // of its sessions in batches.
     const batchOf = new Map(opts.dryRun && opts.limit
-      ? sizeBatches(rows.filter((r) => r.size <= RAW_PARSE_MAX_BYTES)).map((b) => [b[0].session_id, b]) : []);
+      ? sizeBatches(rows.filter((r) => r.size <= HEAL_STREAM_MIN_BYTES)).map((b) => [b[0].session_id, b]) : []);
     let reads: HealReads | undefined;
     for (const r of rows) {
       if (opts.signal?.aborted) { stopped = true; break; }
       scanned++;
-      if (r.size > RAW_PARSE_MAX_BYTES) { tooLarge++; continue; }
+      if (opts.limit && r.size > RAW_PARSE_MAX_BYTES) { tooLarge++; continue; }
       let res: HealResult;
       try {
         const batch = batchOf.get(r.session_id);
         // The batch before it is free before the next one loads.
         if (batch) reads = undefined;
         if (batch) reads = await batchReads(store, metaCache, batch.map((b) => b.session_id));
-        res = await healSessionFromArchive(store, r.session_id, { dryRun: opts.dryRun, metaCache, reads, mark: opts.changedOnly });
+        res = await healSessionFromArchive(store, r.session_id, { dryRun: opts.dryRun, metaCache, reads: r.size <= HEAL_STREAM_MIN_BYTES ? reads : undefined, mark: opts.changedOnly, size: r.size });
+        if (res.reason === 'too-large') tooLarge++;
       } catch (err) {
         if (isPoolEndedError(err)) {
           log.info({ scanned, remaining: rows.length - scanned }, 'self-heal: database pool ended, stopping pass');
@@ -473,7 +497,7 @@ export async function selfHealTenant(store: Store, opts: { sinceMs?: number; dry
       if (res.damaged) { damaged++; if (damagedIds.length < 200) damagedIds.push(`${r.session_id}:${res.from}->${res.to}${res.prompts ? ':prompts' : ''}`); }
       if (res.healed) healed++;
     }
-    if (tooLarge > 0) log.info({ tooLarge, maxBytes: RAW_PARSE_MAX_BYTES }, 'self-heal: archives too large to unpack here');
+    if (tooLarge > 0) log.info({ tooLarge, maxBytes: RAW_PARSE_MAX_BYTES }, 'self-heal: archives too large to read here');
   } finally {
     await metaCache.close();
   }

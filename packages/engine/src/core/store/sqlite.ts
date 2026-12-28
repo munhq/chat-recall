@@ -19,6 +19,8 @@ import type { MemoryMetadataRow, SourceType } from '../../types/memory.js';
 
 type Args<M extends keyof MemoryStore> = MemoryStore[M] extends (...a: infer A) => any ? A : never;
 
+async function* onePiece<T>(piece: T): AsyncGenerator<T> { yield piece; }
+
 export class SqliteStore implements StorageDriver {
   /** The wrapped synchronous store. Exposed for the few SQLite-only call
    *  sites (e.g. backends that share the same db file) during migration. */
@@ -212,11 +214,11 @@ export class SqliteStore implements StorageDriver {
     }
     return out;
   }
-  async dropSessionRebuild(sessionIds: string[]): Promise<void> {
-    for (const id of new Set(sessionIds.filter(Boolean))) this.dropTails(rebuildTailId(id));
+  async dropSessionRebuild(sessionIds: string[], staged = rebuildTailId): Promise<void> {
+    for (const id of new Set(sessionIds.filter(Boolean))) this.dropTails(staged(id));
   }
-  async promoteSessionRebuild(sessionId: string, mtime: number): Promise<{ promoted: boolean; storedCount: number; rebuiltCount: number } | null> {
-    const rid = rebuildTailId(sessionId);
+  async promoteSessionRebuild(sessionId: string, mtime: number, staged = rebuildTailId): Promise<{ promoted: boolean; storedCount: number; rebuiltCount: number } | null> {
+    const rid = staged(sessionId);
     const rows = this.tailRows(rid);
     if (rows.length === 0) return null;
     const count = (body: string): number => {
@@ -240,6 +242,9 @@ export class SqliteStore implements StorageDriver {
     if (!row?.content) return;
     yield row.content;
     for (const t of this.tailRows(sessionId)) yield t.body;
+  }
+  async *sessionBodyPieces(sessionId: string): AsyncIterable<AsyncIterable<string>> {
+    for await (const body of this.sessionBodies(sessionId)) yield onePiece(body);
   }
   async appendSessionTails(rows: Array<{ sessionId: string; seq: number; mtime: number; tail: TailBody }>) {
     for (const r of rows) this.inner.setCachedContent(tailRowId(r.sessionId, r.seq), TAIL_SOURCE_TYPE, r.mtime, JSON.stringify(r.tail));
@@ -478,6 +483,19 @@ export class SqliteStore implements StorageDriver {
   async putRawSession(...a: Args<'putRawSession'>) { return this.inner.putRawSession(...a); }
   async replaceRawSession(...a: Args<'replaceRawSession'>) { return this.inner.replaceRawSession(...a); }
   async getRawSession(...a: Args<'getRawSession'>) { return this.inner.getRawSession(...a); }
+  async rawSessionRow(sessionId: string) {
+    const r = this.inner.getRawSession(sessionId);
+    return r ? { tool: r.tool, mtime: r.mtime, size: r.size, project_id: r.project_id, project_path: r.project_path } : null;
+  }
+  async rawSessionBytes(sessionId: string): Promise<AsyncIterable<Uint8Array> | null> {
+    const row = await this.getRawSession(sessionId);
+    return row ? onePiece<Uint8Array>(row.gz) : null;
+  }
+  async replaceRawSessionStream(sessionId: string, read: { size: number; mtime: number }, bytes: AsyncIterable<Uint8Array>, size: () => number): Promise<boolean> {
+    const held: Uint8Array[] = [];
+    for await (const b of bytes) held.push(b);
+    return this.replaceRawSession(sessionId, read, Buffer.concat(held), size());
+  }
   async rawSessionsToCheck(...a: Args<'rawSessionsToCheck'>) { return this.inner.rawSessionsToCheck(...a); }
   async markRawSessionChecked(...a: Args<'markRawSessionChecked'>) { return this.inner.markRawSessionChecked(...a); }
   async sessionsToScan(...a: Args<'sessionsToScan'>) { return this.inner.sessionsToScan(...a); }

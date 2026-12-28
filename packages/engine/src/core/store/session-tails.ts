@@ -234,6 +234,15 @@ export function rebuildTailId(sessionId: string): string {
   return `${sessionId}${REBUILD_SUFFIX}`;
 }
 
+/**
+ * The rows of a view that the repair pass builds from the archive. They have an id
+ * of their own, because a collector can stage a rebuild at the same time. The id
+ * ends with REBUILD_SUFFIX, so the compaction leaves these rows alone.
+ */
+export function repairTailId(sessionId: string): string {
+  return `${sessionId}~h${REBUILD_SUFFIX}`;
+}
+
 /** The body of the head row of a staged rebuild. The key order puts `o` last, so
  *  the text ends the way `peekEnvelopeTail` reads after the promotion. */
 export function rebuildHeadBody(env: { v: number; messages: unknown[]; subagents?: unknown[] }, o: number, lastLine: number): TailBody {

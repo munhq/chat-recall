@@ -21,6 +21,7 @@ import type {
   ExtractTurnsOpts,
   LiveScanEditsResult,
   CanonicalEvent,
+  EventLineReader,
   EditDelta,
   CollectRecentEditsOpts,
   RawSessionExport,
@@ -273,22 +274,26 @@ export class AgyBackend implements ToolBackend {
    * timestamp.
    */
   readEventsFromText(rawText: string, mtimeFallback = 0): CanonicalEvent[] {
-    const events: CanonicalEvent[] = [];
-    const lines = rawText.split('\n');
-    let lineNum = 0;
+    const reader = this.eventReader(mtimeFallback);
+    return rawText.split('\n').flatMap((line) => reader.read(line));
+  }
+
+  eventReader(mtimeFallback = 0, startLine = 0): EventLineReader {
+    let lineNum = startLine;
 
     const pendingToolCalls: Array<{ name: string; id: string }> = [];
     let toolUseCounter = 0;
 
-    for (const line of lines) {
+    const read = (line: string): CanonicalEvent[] => {
+      const events: CanonicalEvent[] = [];
       lineNum++;
-      if (!line.trim()) continue;
+      if (!line.trim()) return events;
 
       let obj: any;
       try {
         obj = JSON.parse(line);
       } catch {
-        continue;
+        return events;
       }
 
       const tsIso = typeof obj.created_at === 'string' ? obj.created_at : undefined;
@@ -372,9 +377,9 @@ export class AgyBackend implements ToolBackend {
           resultBytes: resultBody.length,
         });
       }
-    }
-
-    return events;
+      return events;
+    };
+    return { read, superseded: new Set() };
   }
 
   // ── Per-session operations — all delegate to the generic engine ─

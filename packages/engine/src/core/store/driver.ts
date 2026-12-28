@@ -424,16 +424,18 @@ export interface StorageDriver {
    * INGEST_PARSE_MAX_BYTES is counted by a scan of its text, with no parse.
    */
   sessionMessageCounts(ids: string[]): Promise<Map<string, number>>;
-  /** Drop the staged rebuild of these sessions (the rows of `<session>~r`). */
-  dropSessionRebuild(sessionIds: string[]): Promise<void>;
+  /** Drop the staged rebuild of these sessions (the rows of `<session>~r`), or the rows of `staged(id)`. */
+  dropSessionRebuild(sessionIds: string[], staged?: (sessionId: string) => string): Promise<void>;
   /**
    * Replace a session with its staged rebuild when the rebuild holds at least as
    * many messages: the head becomes the base and the rebuild segments become the
    * segments of the session, by row moves. Otherwise the rebuild is dropped.
    */
-  promoteSessionRebuild(sessionId: string, mtime: number): Promise<{ promoted: boolean; storedCount: number; rebuiltCount: number } | null>;
+  promoteSessionRebuild(sessionId: string, mtime: number, staged?: (sessionId: string) => string): Promise<{ promoted: boolean; storedCount: number; rebuiltCount: number } | null>;
   /** The bodies of a session's base and segments, one at a time, in order. */
   sessionBodies(sessionId: string): AsyncIterable<string>;
+  /** The same bodies, each one as pieces of text, so a body of any size is read with a fixed memory. */
+  sessionBodyPieces(sessionId: string): AsyncIterable<AsyncIterable<string>>;
   /** Write tail segments, outside an ingest batch. */
   appendSessionTails(rows: Array<{ sessionId: string; seq: number; mtime: number; tail: import('./session-tails.js').TailBody }>): Promise<void>;
   /**
@@ -576,6 +578,12 @@ export interface StorageDriver {
   putRawSessionObject?(sessionId: string, tool: string, mtime: number, objectKey: string, uncompressedSize: number, projectId?: string, projectPath?: string): Promise<'stored' | 'shrink-protected' | 'unchanged'>;
   replaceRawSession: AsyncMethod<MemoryStore['replaceRawSession']>;
   getRawSession: AsyncMethod<MemoryStore['getRawSession']>;
+  /** The row of an archive without its bytes. */
+  rawSessionRow(sessionId: string): Promise<{ tool: string; mtime: number; size: number; project_id: string; project_path: string } | null>;
+  /** The gzipped bytes of an archive as they arrive, or null when there is none. */
+  rawSessionBytes(sessionId: string): Promise<AsyncIterable<Uint8Array> | null>;
+  /** replaceRawSession for a copy that is written while it is made. `size` is read after the last byte. */
+  replaceRawSessionStream(sessionId: string, read: { size: number; mtime: number }, bytes: AsyncIterable<Uint8Array>, size: () => number): Promise<boolean>;
   rawSessionsToCheck: AsyncMethod<MemoryStore['rawSessionsToCheck']>;
   markRawSessionChecked: AsyncMethod<MemoryStore['markRawSessionChecked']>;
   sessionsToScan: AsyncMethod<MemoryStore['sessionsToScan']>;

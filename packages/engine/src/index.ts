@@ -265,6 +265,8 @@ export {
   gzipContainer,
   gzipContainerStreamed,
   gunzipContainer,
+  readRawContainer,
+  readsByLine,
   RAW_PARSE_MAX_BYTES,
   // Record-level container union — the server needs it to merge a disjoint
   // fragment that the archive's size-based shrink guard would otherwise drop.

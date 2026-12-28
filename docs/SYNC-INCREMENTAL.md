@@ -68,6 +68,46 @@ day. Each one asks Postgres which sessions differ, and reads only those.
   worker logs "another worker holds this pass" and reads nothing. The lock ends with the
   connection of its worker.
 
+## How a job reads a large archive
+
+An archive of up to 8 MB of JSON is one object in memory. For a larger one, the repair
+(`services/self-heal-stream.ts`) and the scan hold one line or one message at a time, so
+the memory of a worker does not depend on the size of the chat.
+
+1. **Count.** The repair reads the archive as a stream from S3: unzip, find each line, and
+   repair a line that an old redactor broke. It counts the messages. It writes nothing for
+   a healthy session.
+2. **View.** It reads the lines again and writes the messages as staged segments of 256 KB,
+   and the search chunks in groups of 200. One transaction makes the staged rows the view.
+   The messages have the cuts of a full sync (`SYNC_*` in `transcript/trim.ts`).
+3. **Diff and prompt row.** It reads the lines again as events.
+4. **Archive.** If a line was broken, it writes the repaired archive in parts of 8 MB. This
+   write is the last one.
+
+A repair that stops between two steps starts again at the next pass. A key in `kv_store`
+(scope `heal_chunks`) names a session whose search chunks are not complete.
+
+The scan reads the stored view one message at a time and gives the rules windows of
+4 million characters. Two windows share 16,384 characters, so a secret at an edge is found.
+
+| Limit | Result |
+|---|---|
+| A line of more than 16 million characters | It is not in the view. The archive keeps it. |
+| A tool result that comes more than 8 million characters after its call | The view has the call without the result. |
+| A Hermes session above `RAW_PARSE_MAX_BYTES` | The repair skips it and counts it in `tooLarge`: its format has no reader for one line. |
+| A repair that a person waits for (`limit` is set) | It skips an archive above `RAW_PARSE_MAX_BYTES`. The pass of the worker repairs it. |
+
+`scripts/ingest-memory-test.mjs` proves the bound. It starts a collector and a server with a
+heap of 128 MB, sends a chat through the upload, the repair and the scan, and compares the
+peak of each process with one limit for all the sizes:
+
+```
+node scripts/ingest-memory-test.mjs --heap 128 --sizes 50,500
+```
+
+The check `ingest-memory` runs it with 20 MB for each landing that changes this path. A server
+that reads this archive whole runs out of its heap.
+
 ## Problem
 A growing active session re-processes its WHOLE transcript every sync tick:
 parse whole file → redact whole envelope → gzip whole raw_b64 → replay whole

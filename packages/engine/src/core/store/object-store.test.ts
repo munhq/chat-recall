@@ -12,7 +12,7 @@
  *   docker run -d -p 9000:9000 -e MINIO_ROOT_USER=testkey \
  *     -e MINIO_ROOT_PASSWORD=testsecret123 minio/minio server /data
  */
-import { describe, test, expect, afterEach } from 'vitest';
+import { describe, test, expect, afterEach, vi } from 'vitest';
 import {
   ObjectStore, ObjectNotFound, objectStoreFromEnv, rawObjectKey, signRequest, presignUrl,
   contentObjectKey, contentDigest, gzipText, gunzipText, readCachedBody, resetObjectStore, setObjectStoreForTests,
@@ -145,6 +145,45 @@ describe('signRequest', () => {
   });
 });
 
+describe('putStream', () => {
+  afterEach(() => vi.unstubAllGlobals());
+  const store = new ObjectStore({ endpoint: 'https://s3.example.com', bucket: 'b', region: 'us-east-1', accessKeyId: 'k', secretAccessKey: 's' });
+
+  /** A bucket that answers each call, and the calls that it got. */
+  function bucket(): string[] {
+    const calls: string[] = [];
+    vi.stubGlobal('fetch', async (url: string, init: { method: string; body?: Uint8Array }) => {
+      const q = new URL(url).searchParams;
+      calls.push(`${init.method} ${q.has('uploads') ? 'start' : q.has('partNumber') ? `part ${q.get('partNumber')} ${init.body!.byteLength}` : q.has('uploadId') ? 'upload' : `object ${init.body?.byteLength}`}`);
+      return new Response(q.has('uploads') ? '<R><UploadId>u1</UploadId></R>' : '<R></R>', { headers: { etag: '"e"' } });
+    });
+    return calls;
+  }
+  const MB = 1024 * 1024;
+  async function* bytes(chunks: number, fail = false): AsyncGenerator<Uint8Array> {
+    for (let i = 0; i < chunks; i++) yield new Uint8Array(MB);
+    if (fail) throw new Error('the source failed');
+  }
+
+  test('sends parts of 8 MB, and a small object in one call', async () => {
+    let calls = bucket();
+    await store.putStream('key', bytes(19));
+    expect(calls).toEqual(['POST start', `PUT part 1 ${8 * MB}`, `PUT part 2 ${8 * MB}`, `PUT part 3 ${3 * MB}`, 'POST upload']);
+    calls = bucket();
+    await store.putStream('key', bytes(2));
+    expect(calls).toEqual([`PUT object ${2 * MB}`]);
+  });
+
+  test('a source that fails leaves no object', async () => {
+    let calls = bucket();
+    await expect(store.putStream('key', bytes(9, true))).rejects.toThrow('the source failed');
+    expect(calls).toEqual(['POST start', `PUT part 1 ${8 * MB}`, 'DELETE upload']);
+    calls = bucket();
+    await expect(store.putStream('key', bytes(1, true))).rejects.toThrow('the source failed');
+    expect(calls).toEqual([]);
+  });
+});
+
 (CONFIGURED ? describe : describe.skip)('ObjectStore against a real S3 server', () => {
   const store = new ObjectStore(objectStoreFromEnv()!);
   const key = rawObjectKey('test-tenant', `sess-${Date.now()}`);
@@ -169,6 +208,16 @@ describe('signRequest', () => {
     await store.delete(key);
     await expect(store.get(key)).rejects.toBeInstanceOf(ObjectNotFound);
     await store.delete(key);
+  });
+
+  test('putStream then getStream returns the same bytes', async () => {
+    const big = Buffer.alloc(9 * 1024 * 1024 + 5, 3);
+    await store.putStream(key, (async function* () { for (let at = 0; at < big.length; at += 1_000_000) yield big.subarray(at, at + 1_000_000); })());
+    const got: Uint8Array[] = [];
+    for await (const b of await store.getStream(key)) got.push(b);
+    expect(Buffer.compare(Buffer.concat(got), big)).toBe(0);
+    await store.delete(key);
+    await expect(store.getStream(key)).rejects.toBeInstanceOf(ObjectNotFound);
   });
 
   test('a multipart upload through presigned part URLs joins into one object', async () => {

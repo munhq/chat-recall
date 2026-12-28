@@ -225,20 +225,58 @@ export function replayFromEvents(
   extractEditDelta: ((toolName: string, input: unknown) => EditDelta | null) | undefined,
   ctx: { projectPath: string; found: boolean },
 ): SessionDiffResult {
-  const accs = new Map<string, FileAccumulator>();
+  const replay = new DiffReplay(fileToolMap, extractEditDelta);
+  for (const e of events) replay.add(e);
+  return replay.result(sessionId, ctx);
+}
 
-  const succeededOf = (e: CanonicalEvent) => e.resultIsError !== true;
+/** The replay of the edits of one session, one event at a time. It holds the first and the last text of each file. */
+export class DiffReplay {
+  private readonly accs = new Map<string, FileAccumulator>();
+
+  constructor(
+    private readonly fileToolMap: Record<string, EditOp>,
+    private readonly extractEditDelta?: (toolName: string, input: unknown) => EditDelta | null,
+  ) {}
+
+  /** Characters of file text that the replay holds. The result has each of them, and the patches too. */
+  get chars(): number {
+    let n = 0;
+    for (const a of this.accs.values()) n += (a.before?.length ?? 0) + (a.after?.length ?? 0);
+    return n;
+  }
+
+  /** Whether this event changes a file. */
+  edits(e: CanonicalEvent): boolean {
+    const op = e.kind === 'tool_use' && e.toolName ? this.fileToolMap[e.toolName] : undefined;
+    return !!op && op !== 'read';
+  }
+
+  add(e: CanonicalEvent): void {
+    // Reads aren't mutations.
+    if (!this.edits(e)) return;
+    const op = this.fileToolMap[e.toolName!];
+    const delta = this.extractEditDelta?.(e.toolName!, e.toolInput) ?? null;
+
+    // Multi-file: one tool_use, many file deltas (Codex apply_patch).
+    if (isMultiFileDelta(delta)) {
+      for (const pf of delta.perFile) {
+        if (!pf.file) continue;
+        this.accumulate(pf.file, pf.before, pf.after, op, e);
+      }
+      return;
+    }
+
+    // Single-file: paths come from the tool input.
+    for (const filePath of extractFilePaths(e.toolInput)) {
+      this.accumulate(filePath, delta?.before ?? null, delta?.after ?? null, op, e);
+    }
+  }
 
   /** Push a single before/after entry to the accumulator for `filePath`. */
-  const accumulate = (
-    filePath: string,
-    before: string | null,
-    after: string | null,
-    op: EditOp,
-    e: CanonicalEvent,
-  ) => {
-    const acc = accs.get(filePath) || makeAcc(filePath);
-    const succeeded = succeededOf(e);
+  private accumulate(filePath: string, before: string | null, after: string | null, op: EditOp, e: CanonicalEvent): void {
+    const acc = this.accs.get(filePath) || makeAcc(filePath);
+    const succeeded = e.resultIsError !== true;
     const evt: FileEditEvent = {
       ts: e.ts,
       tsIso: e.tsIso,
@@ -257,52 +295,27 @@ export function replayFromEvents(
     // what landed; before is unknown for the repo state but treated as
     // empty for the purposes of line-counting if not provided.
     if (op === 'write' && acc.before === null) acc.before = '';
-    accs.set(filePath, acc);
-  };
-
-  for (const e of events) {
-    if (e.kind !== 'tool_use' || !e.toolName) continue;
-    const op = fileToolMap[e.toolName];
-    if (!op) continue;
-    // Reads aren't mutations.
-    if (op === 'read') continue;
-
-    const delta = extractEditDelta?.(e.toolName, e.toolInput) ?? null;
-
-    // Multi-file: one tool_use, many file deltas (Codex apply_patch).
-    if (isMultiFileDelta(delta)) {
-      for (const pf of delta.perFile) {
-        if (!pf.file) continue;
-        accumulate(pf.file, pf.before, pf.after, op, e);
-      }
-      continue;
-    }
-
-    // Single-file: paths come from the tool input.
-    const filePaths = extractFilePaths(e.toolInput);
-    const single = delta; // narrowed: SingleFileEditDelta | null
-    for (const filePath of filePaths) {
-      accumulate(filePath, single?.before ?? null, single?.after ?? null, op, e);
-    }
+    this.accs.set(filePath, acc);
   }
 
-  const files: FileReplayResult[] = [];
-  let totalAdded = 0, totalRemoved = 0;
-  for (const acc of accs.values()) {
-    const result = makeFileResult(acc);
-    files.push(result);
-    totalAdded += result.linesAdded;
-    totalRemoved += result.linesRemoved;
+  result(sessionId: string, ctx: { projectPath: string; found: boolean }): SessionDiffResult {
+    const files: FileReplayResult[] = [];
+    let totalAdded = 0, totalRemoved = 0;
+    for (const acc of this.accs.values()) {
+      const result = makeFileResult(acc);
+      files.push(result);
+      totalAdded += result.linesAdded;
+      totalRemoved += result.linesRemoved;
+    }
+    return {
+      sessionId,
+      found: ctx.found,
+      projectPath: ctx.projectPath,
+      files,
+      totalLinesAdded: totalAdded,
+      totalLinesRemoved: totalRemoved,
+    };
   }
-
-  return {
-    sessionId,
-    found: ctx.found,
-    projectPath: ctx.projectPath,
-    files,
-    totalLinesAdded: totalAdded,
-    totalLinesRemoved: totalRemoved,
-  };
 }
 
 /**

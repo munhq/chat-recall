@@ -33,6 +33,7 @@ import type {
   ExtractTurnsOpts,
   LiveScanEditsResult,
   CanonicalEvent,
+  EventLineReader,
   EditDelta,
   CollectRecentEditsOpts,
   RawSessionExport,
@@ -444,14 +445,18 @@ export class PiBackend implements ToolBackend {
    * the same parser runs on archived/shadow container bytes.
    */
   readEventsFromText(rawText: string, mtimeFallback = 0): CanonicalEvent[] {
-    const events: CanonicalEvent[] = [];
-    let lineNum = 0;
+    const reader = this.eventReader(mtimeFallback);
+    return rawText.split('\n').flatMap((line) => reader.read(line));
+  }
 
-    for (const line of rawText.split('\n')) {
+  eventReader(mtimeFallback = 0, startLine = 0): EventLineReader {
+    let lineNum = startLine;
+    const read = (line: string): CanonicalEvent[] => {
+      const events: CanonicalEvent[] = [];
       lineNum++;
-      if (!line.trim()) continue;
+      if (!line.trim()) return events;
       let obj: any;
-      try { obj = JSON.parse(line); } catch { continue; }
+      try { obj = JSON.parse(line); } catch { return events; }
 
       // Entry timestamps are ISO strings; message stamps are epoch ms.
       const tsIso = typeof obj.timestamp === 'string' ? obj.timestamp : undefined;
@@ -465,7 +470,7 @@ export class PiBackend implements ToolBackend {
         if (role === 'user') {
           const text = piText(msg.content).trim();
           if (text) events.push({ kind: 'user', ts, tsIso, line: lineNum, text });
-          continue;
+          return events;
         }
 
         if (role === 'assistant') {
@@ -488,7 +493,7 @@ export class PiBackend implements ToolBackend {
               command,
             });
           }
-          continue;
+          return events;
         }
 
         if (role === 'toolResult') {
@@ -501,7 +506,7 @@ export class PiBackend implements ToolBackend {
             resultIsError: msg.isError === true,
             resultBytes: body.length,
           });
-          continue;
+          return events;
         }
 
         // A shell command the user ran through Pi's `!` escape. It belongs in
@@ -523,12 +528,12 @@ export class PiBackend implements ToolBackend {
             resultExitCode: typeof msg.exitCode === 'number' ? msg.exitCode : undefined,
             resultBytes: output.length,
           });
-          continue;
+          return events;
         }
 
         // `system`, `custom` and `branchSummary` messages are prompt/context
         // material, not conversation turns.
-        continue;
+        return events;
       }
 
       // Compaction and branch summaries are the session's own summaries of
@@ -536,14 +541,14 @@ export class PiBackend implements ToolBackend {
       // compacted session still says what happened before the fold.
       if (obj.type === 'compaction' && typeof obj.summary === 'string' && obj.summary.trim()) {
         events.push({ kind: 'summary', ts, tsIso, line: lineNum, text: obj.summary.trim() });
-        continue;
+        return events;
       }
       if (obj.type === 'branch_summary' && typeof obj.summary === 'string' && obj.summary.trim()) {
         events.push({ kind: 'summary', ts, tsIso, line: lineNum, text: obj.summary.trim() });
       }
-    }
-
-    return events;
+      return events;
+    };
+    return { read, superseded: new Set() };
   }
 
   // ── Per-session operations — all delegate to the generic engine ─

@@ -166,7 +166,7 @@ export function parseCodexTranscriptText(text: string, opts: CodexParseOptions =
   return messages;
 }
 
-function codexLineHandler(messages: Message[], opts: CodexParseOptions): (lineNum: number, line: string) => void {
+export function codexLineHandler(messages: Message[], opts: CodexParseOptions): (lineNum: number, line: string) => void {
   const cap = opts.cut ?? (opts.payloadCap ? (v: unknown) => capPayload(v, opts.payloadCap) : (v: unknown) => v);
   const cutText = (v: string): string => (opts.cutText ? opts.cutText(v) as string : v);
   return (lineNum, line) => {

@@ -24,7 +24,8 @@
  * The scan writes no raw secret anywhere: findings carry the same last-4 mask
  * as every other detector.
  */
-import { createStore, createControlPlane, runWithTenant, RAW_PARSE_MAX_BYTES } from '../imports.js';
+import { createStore, createControlPlane, runWithTenant } from '../imports.js';
+import { envelopeMessages } from '@chat-recall/engine/transcript/envelope-stream.js';
 import { scanRulesVersion, scanTextForFindings } from '@chat-recall/engine/core/secret-redactor.js';
 import { SERVER_DETECTOR } from '@chat-recall/engine/core/secret-detectors.js';
 import { dropFuzzyFindings } from '@chat-recall/engine/core/secret-precision.js';
@@ -45,9 +46,10 @@ function isPoolEndedError(err: unknown): boolean {
 
 type Store = Awaited<ReturnType<typeof createStore>>;
 
-/** Bytes of stored text scanned per session. The regex pass is linear, but a
- *  sweep runs across every session of every tenant, so bound the tail. */
-const MAX_TEXT_BYTES = 4 * 1024 * 1024;
+/** Characters of text that one run of the rules reads. A longer session is scanned in windows of this size. */
+const WINDOW_CHARS = 4 * 1024 * 1024;
+/** Characters that a window repeats of the one before it, so a secret on the edge is in one of them whole. */
+const OVERLAP_CHARS = 16 * 1024;
 
 export interface RescanSessionResult {
   sessionId: string;
@@ -64,8 +66,6 @@ export interface RescanResult {
   written: number;
   alerted: number;
   tenants: number;
-  /** Sessions whose stored base is larger than this process unpacks. */
-  tooLarge: number;
   /** Another worker holds the pass, so this one read nothing. */
   heldElsewhere?: boolean;
 }
@@ -80,19 +80,38 @@ function bodyText(body: string): string {
   }
 }
 
-const lastOf = (text: string): string => (text.length > MAX_TEXT_BYTES ? text.slice(-MAX_TEXT_BYTES) : text);
-
 /**
- * The end of a session's text as the SERVER stores it (already redacted). It reads
- * the base and the segments one at a time, so it holds one body and the text to scan.
+ * The text of a session as the SERVER stores it (already redacted), in windows. It
+ * reads one message at a time, so its memory is one window for a session of any size.
  */
-async function storedText(store: Pick<Store, 'sessionBodies'>, sessionId: string): Promise<string> {
-  let text = '';
-  for await (const body of store.sessionBodies(sessionId)) {
-    const more = bodyText(body);
-    if (more) text = lastOf(text ? `${text}\n${more}` : more);
+async function* storedWindows(store: Pick<Store, 'sessionBodyPieces'>, sessionId: string): AsyncGenerator<{ text: string; line: number }> {
+  let held: string[] = [];
+  let heldChars = 0;
+  let line = 0;
+  let fresh = false;
+  for await (const body of store.sessionBodyPieces(sessionId)) {
+    for await (const m of envelopeMessages(body)) {
+      const more = typeof m.content === 'string' ? m.content : '';
+      held.push(more);
+      heldChars += more.length + 1;
+      fresh = true;
+      if (heldChars < WINDOW_CHARS) continue;
+      const text = held.join('\n');
+      yield { text, line };
+      const keep = text.slice(-OVERLAP_CHARS);
+      line += newlines(text) - newlines(keep);
+      held = [keep];
+      heldChars = keep.length;
+      fresh = false;
+    }
   }
-  return text;
+  if (fresh) yield { text: held.join('\n'), line };
+}
+
+function newlines(text: string): number {
+  let n = 0;
+  for (let at = text.indexOf('\n'); at >= 0; at = text.indexOf('\n', at + 1)) n++;
+  return n;
 }
 
 /**
@@ -102,14 +121,19 @@ async function storedText(store: Pick<Store, 'sessionBodies'>, sessionId: string
  * has the text already gives it in `read`.
  */
 export async function rescanSession(store: Store, sessionId: string, read?: string): Promise<RescanSessionResult> {
-  const text = read ?? await storedText(store, sessionId);
-  if (!text) return { sessionId, missed: 0, written: 0, hits: [] };
-
   // Today's builtin rules + any installed server rule pack.
-  const hits = dropFuzzyFindings(
-    scanTextForFindings(text).map((f) => ({ detector: SERVER_DETECTOR, rule: f.rule, line: f.line, preview: f.preview })),
-    (f) => ({ detector: f.detector, rule: f.rule }),
-  );
+  const hits: Array<{ detector: string; rule: string; line: number; preview: string }> = [];
+  const seen = new Set<string>();
+  for await (const { text, line } of read === undefined ? storedWindows(store, sessionId) : [{ text: read, line: 0 }]) {
+    for (const f of scanTextForFindings(text)) {
+      const hit = { detector: SERVER_DETECTOR, rule: f.rule, line: line + f.line, preview: f.preview };
+      // The overlap of two windows gives the same finding two times.
+      const key = `${hit.rule}\n${hit.line}\n${hit.preview}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      hits.push(...dropFuzzyFindings([hit], (h) => ({ detector: h.detector, rule: h.rule })));
+    }
+  }
   if (hits.length === 0) return { sessionId, missed: 0, written: 0, hits: [] };
 
   // A finding the client already reported is not a miss — the client saw the
@@ -135,7 +159,7 @@ export async function rescanTenant(
   opts: { sinceMs?: number; limit?: number; changedOnly?: boolean; signal?: AbortSignal } = {},
 ): Promise<Omit<RescanResult, 'tenants'> & { stopped?: boolean }> {
   if (opts.signal?.aborted) {
-    return { scanned: 0, sessionsWithMisses: 0, written: 0, alerted: 0, tooLarge: 0, stopped: true };
+    return { scanned: 0, sessionsWithMisses: 0, written: 0, alerted: 0, stopped: true };
   }
   const sinceMs = opts.sinceMs ?? 0;
   let rows: Array<{ session_id: string; mtime: number; size: number; mark?: string }>;
@@ -150,12 +174,12 @@ export async function rescanTenant(
   } catch (err) {
     if (isPoolEndedError(err)) {
       log.info({ tenant }, 'secret re-scan: database pool ended while listing sessions, stopping pass');
-      return { scanned: 0, sessionsWithMisses: 0, written: 0, alerted: 0, tooLarge: 0, stopped: true };
+      return { scanned: 0, sessionsWithMisses: 0, written: 0, alerted: 0, stopped: true };
     }
     throw err;
   }
 
-  let scanned = 0, sessionsWithMisses = 0, written = 0, tooLarge = 0;
+  let scanned = 0, sessionsWithMisses = 0, written = 0;
   let stopped = false;
   const hits: VerifiedHit[] = [];
   // The marks go to the store in groups, so a worker that stops keeps the most of its work.
@@ -176,11 +200,10 @@ export async function rescanTenant(
       const batch = batchOf.get(id);
       if (batch) {
         contents = null;
-        // A session larger than a batch is read one body at a time.
+        // A session larger than a batch is read one message at a time.
         if (size <= BATCH_BYTES) contents = await store.getCachedContentStaleMany('session', batch.map((b) => b.id));
       }
-      if ((stored.get(id) ?? 0) > RAW_PARSE_MAX_BYTES) { tooLarge++; continue; }
-      const text: string | undefined = contents ? lastOf(bodyText(contents.get(id)?.content || '{}')) : undefined;
+      const text: string | undefined = contents ? bodyText(contents.get(id)?.content || '{}') : undefined;
       contents?.delete(id);
       const res = await rescanSession(store, id, text);
       if (res.missed > 0) {
@@ -213,8 +236,6 @@ export async function rescanTenant(
     if (isPoolEndedError(err)) stopped = true; else log.error({ err, tenant }, 'the marks of the scan were not stored');
   }
 
-  if (tooLarge > 0) log.info({ tenant, tooLarge, maxBytes: RAW_PARSE_MAX_BYTES }, 'secret re-scan: sessions too large to unpack here');
-
   let alerted = 0;
   if (hits.length > 0 && !stopped && !opts.signal?.aborted) {
     // Never let a webhook problem fail the sweep.
@@ -228,7 +249,7 @@ export async function rescanTenant(
       }
     }
   }
-  return { scanned, sessionsWithMisses, written, alerted, tooLarge, ...(stopped ? { stopped: true } : {}) };
+  return { scanned, sessionsWithMisses, written, alerted, ...(stopped ? { stopped: true } : {}) };
 }
 
 /**
@@ -237,7 +258,7 @@ export async function rescanTenant(
  * synthetic 'synccheck' tenant, as elsewhere).
  */
 export async function rescanAllTenants(opts: { sinceMs?: number; limit?: number; signal?: AbortSignal; leases?: Leases } = {}): Promise<RescanResult> {
-  const none = { scanned: 0, sessionsWithMisses: 0, written: 0, alerted: 0, tooLarge: 0, tenants: 0 };
+  const none = { scanned: 0, sessionsWithMisses: 0, written: 0, alerted: 0, tenants: 0 };
   if (opts.signal?.aborted) return none;
   return await holdPass('secret-rescan', (stillHeld) => scanTenants(opts, stillHeld), opts.leases) ?? { ...none, heldElsewhere: true };
 }
@@ -250,14 +271,14 @@ async function scanTenants(opts: { sinceMs?: number; limit?: number; signal?: Ab
   } catch (err) {
     if (isPoolEndedError(err)) {
       log.info('secret re-scan: database pool ended while listing tenants, stopping sweep');
-      return { scanned: 0, sessionsWithMisses: 0, written: 0, alerted: 0, tooLarge: 0, tenants: 0 };
+      return { scanned: 0, sessionsWithMisses: 0, written: 0, alerted: 0, tenants: 0 };
     }
     /* fall through to default */
   } finally {
     await cp.close?.();
   }
   if (opts.signal?.aborted) {
-    return { scanned: 0, sessionsWithMisses: 0, written: 0, alerted: 0, tooLarge: 0, tenants: 0 };
+    return { scanned: 0, sessionsWithMisses: 0, written: 0, alerted: 0, tenants: 0 };
   }
   if (tenants.length === 0) tenants = [process.env.CHAT_RECALL_TENANT || 'default'];
   const excluded = new Set(
@@ -265,7 +286,7 @@ async function scanTenants(opts: { sinceMs?: number; limit?: number; signal?: Ab
   );
   tenants = tenants.filter((t) => !excluded.has(t));
 
-  const total: RescanResult = { scanned: 0, sessionsWithMisses: 0, written: 0, alerted: 0, tooLarge: 0, tenants: tenants.length };
+  const total: RescanResult = { scanned: 0, sessionsWithMisses: 0, written: 0, alerted: 0, tenants: tenants.length };
   for (const tenant of tenants) {
     if (opts.signal?.aborted || !await stillHeld()) break;
     let stopSweep = false;
@@ -278,7 +299,6 @@ async function scanTenants(opts: { sinceMs?: number; limit?: number; signal?: Ab
           total.sessionsWithMisses += r.sessionsWithMisses;
           total.written += r.written;
           total.alerted += r.alerted;
-          total.tooLarge += r.tooLarge;
           if (r.stopped || opts.signal?.aborted) stopSweep = true;
           if (r.sessionsWithMisses > 0) {
             log.warn({ tenant, ...r }, 'server re-scan found secrets that got past a client redactor');

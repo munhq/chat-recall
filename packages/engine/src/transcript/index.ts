@@ -32,6 +32,12 @@ export {
   type RawContainer,
 } from './raw.js';
 export {
+  scanArchive, readRawContainer, repairedArchive, repairedLine, unescapeLine, ARCHIVE_LINE_MAX_CHARS,
+  type ArchiveBytes, type ArchiveHeader, type ArchiveToken,
+} from './raw-stream.js';
+export { envelopeMessages } from './envelope-stream.js';
+export { LineMessages, readsByLine, WINDOW_CHARS, type LineCuts } from './line-messages.js';
+export {
   updateShadow, snapshotShadow, seedShadow, readShadowContainer, writeShadowContainer,
   mergeContainer, mergeLineText, shadowFileFor, shadowRoot, shadowSizeOnDisk, shadowUncompressedBytes,
   type ShadowUpdate, type ShadowStatus, type ShadowMerge,

@@ -307,6 +307,27 @@
       ]
     },
     {
+      "name": "ingest-memory",
+      "command": "sh scripts/ci-install.sh && node scripts/ingest-memory-test.mjs --heap 128 --sizes 20",
+      "secrets": {
+        "NODE_AUTH_TOKEN": "npmtoken"
+      },
+      "timeoutMinutes": 10,
+      "paths": [
+        "packages/engine/src/transcript/**",
+        "packages/engine/src/core/store/**",
+        "packages/server/src/services/raw-upload.ts",
+        "packages/server/src/services/secret-rescan.ts",
+        "packages/server/src/services/self-heal*.ts",
+        "packages/server/src/services/session-chunks.ts",
+        "packages/cli/src/raw-archive-parts.ts",
+        "scripts/ingest-memory-test.mjs",
+        "test/request-budget/postgres.mjs",
+        "test/request-budget/tools/**",
+        ".desk/config.json"
+      ]
+    },
+    {
       "name": "request-budget",
       "command": "sh scripts/request-budget.sh",
       "stage": "land",

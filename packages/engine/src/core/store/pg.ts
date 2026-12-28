@@ -1,3 +1,5 @@
+import { Readable } from 'node:stream';
+import { gunzipPieces } from '../gunzip-pieces.js';
 import { randomBytes } from 'crypto';
 import { tenantQuery, tenantTx, bulkInsert, tenantQueryRo, viewerGuc, withViewerOn } from './pg-pool.js';
 import { writeSessionMetaRows, readStaleMarkers, writeComputeRows, writeToolTitleRows, writeOutcomeRows } from './caches.js';
@@ -32,7 +34,7 @@ import { applyChunkPrivacy } from '../secret-redactor.js';
 import { SERVER_DETECTOR } from '../secret-detectors.js';
 import { currentAuthor, runUnrestricted } from './tenant-context.js';
 import { getObjectStore, rawObjectKey, contentObjectKey, contentDigest, gzipText, readCachedBody } from './object-store.js';
-import { TAIL_SOURCE_TYPE, TAIL_INLINE_MAX_BYTES, TAIL_COMPACT_MAX_SEGMENTS, TAIL_COMPACT_MAX_BYTES, TAIL_COMPACT_IDLE_MS, TAIL_SEGMENT_TARGET_BYTES, tailRowId, parseTailRowId, tailStateOf, mergeEnvelopeWithTails, pageEnvelope, peekEnvelopeTail, markerTail, planPageRead, rebuildTailId, splitInRowRebuild, scanEnvelopeText, INGEST_PARSE_MAX_BYTES, splitIntoPages, TAIL_REPAGE_MIN_BASE_BYTES, type EnvelopePage, type TailBody, type TailState } from './session-tails.js';
+import { TAIL_SOURCE_TYPE, TAIL_INLINE_MAX_BYTES, TAIL_COMPACT_MAX_SEGMENTS, TAIL_COMPACT_MAX_BYTES, TAIL_COMPACT_IDLE_MS, TAIL_SEGMENT_TARGET_BYTES, tailRowId, parseTailRowId, tailStateOf, mergeEnvelopeWithTails, pageEnvelope, peekEnvelopeTail, markerTail, planPageRead, rebuildTailId, repairTailId, splitInRowRebuild, scanEnvelopeText, INGEST_PARSE_MAX_BYTES, splitIntoPages, TAIL_REPAGE_MIN_BASE_BYTES, type EnvelopePage, type TailBody, type TailState } from './session-tails.js';
 import { cachedSample, FTS_RANK_CAP, sampleWords, searchUsesIndex, selectiveTerms, type WordSample } from './fts-terms.js';
 import { embedPolicy, trivialSessionPredicateSql } from './embed-policy.js';
 
@@ -113,6 +115,8 @@ const CODE_FINDING_COLUMNS: WideColumns = {
 /** The databases whose search index this process has checked. */
 const INDEX_CHECKED = new Set<string>();
 
+/** A stored body above this size is read in pieces of this size. */
+const BODY_PIECE_CHARS = 8 * 1024 * 1024;
 /** The archive bytes that one statement of rawSessions sends. */
 const RAW_BATCH_BYTES = 8 * 1024 * 1024;
 
@@ -1242,8 +1246,8 @@ export class PgStore implements StorageDriver {
     return out;
   }
 
-  async dropSessionRebuild(sessionIds: string[]): Promise<void> {
-    const rids = [...new Set(sessionIds.filter(Boolean))].map(rebuildTailId);
+  async dropSessionRebuild(sessionIds: string[], staged = rebuildTailId): Promise<void> {
+    const rids = [...new Set(sessionIds.filter(Boolean))].map((id) => staged(id));
     if (rids.length === 0) return;
     await runUnrestricted(() => this.tx(async (client: any) => {
       await this.lockSessionTails(client, rids);
@@ -1252,8 +1256,8 @@ export class PgStore implements StorageDriver {
     }));
   }
 
-  async promoteSessionRebuild(sessionId: string, mtime: number): Promise<{ promoted: boolean; storedCount: number; rebuiltCount: number } | null> {
-    const rid = rebuildTailId(sessionId);
+  async promoteSessionRebuild(sessionId: string, mtime: number, staged = rebuildTailId): Promise<{ promoted: boolean; storedCount: number; rebuiltCount: number } | null> {
+    const rid = staged(sessionId);
     const rows = await runUnrestricted(() => this.q(
       `SELECT id, msg_count FROM content_cache WHERE tenant=$1 AND source_type=$2 AND left(id, -11) = $3 ORDER BY id`,
       [this.t, TAIL_SOURCE_TYPE, rid]));
@@ -1261,7 +1265,7 @@ export class PgStore implements StorageDriver {
     const rebuiltCount = rows.reduce((n: number, r: any) => n + Math.max(0, Number(r.msg_count)), 0);
     const storedCount = (await this.sessionMessageCounts([sessionId])).get(sessionId) ?? 0;
     if (rebuiltCount < storedCount) {
-      await this.dropSessionRebuild([sessionId]);
+      await this.dropSessionRebuild([sessionId], staged);
       return { promoted: false, storedCount, rebuiltCount };
     }
     await runUnrestricted(() => this.tx(async (client: any) => withViewerOn(client, async () => {
@@ -1305,6 +1309,39 @@ export class PgStore implements StorageDriver {
         `SELECT content_json, object_key FROM content_cache WHERE tenant=$1 AND id=$2 AND source_type=$3`, [this.t, r.id, TAIL_SOURCE_TYPE]));
       const t = row ? await readCachedBody(row) : null;
       if (t) yield t;
+    }
+  }
+
+  async *sessionBodyPieces(sessionId: string): AsyncIterable<AsyncIterable<string>> {
+    const size = `CASE WHEN object_key <> '' THEN content_bytes ELSE octet_length(content_json) END AS bytes`;
+    const base = await this.one(
+      `SELECT id, source_type, object_key, ${size} FROM content_cache WHERE tenant=$1 AND id=$2 AND source_type='session'`, [this.t, sessionId]);
+    if (!base) return;
+    const tails = await runUnrestricted(() => this.q(
+      `SELECT id, source_type, object_key, ${size} FROM content_cache WHERE tenant=$1 AND source_type=$2 AND left(id, -11) = $3 ORDER BY id`,
+      [this.t, TAIL_SOURCE_TYPE, sessionId]));
+    for (const row of [base, ...tails]) yield this.bodyPieces(row);
+  }
+  private async *bodyPieces(row: any): AsyncGenerator<string> {
+    if (row.object_key && Number(row.bytes) > BODY_PIECE_CHARS) {
+      const objects = getObjectStore();
+      if (!objects) throw new Error(`cached content ${row.object_key} is in object storage, which this server has no configuration for`);
+      yield* gunzipPieces(objects.getStream ? await objects.getStream(row.object_key) : await objects.get(row.object_key));
+      return;
+    }
+    if (Number(row.bytes) <= BODY_PIECE_CHARS) {
+      const whole = await runUnrestricted(() => this.one(
+        `SELECT content_json, object_key FROM content_cache WHERE tenant=$1 AND id=$2 AND source_type=$3`, [this.t, row.id, row.source_type]));
+      const body = whole ? await readCachedBody(whole) : null;
+      if (body) yield body;
+      return;
+    }
+    for (let from = 1; ; from += BODY_PIECE_CHARS) {
+      const part = await runUnrestricted(() => this.one(
+        `SELECT substr(content_json, $4, $5) AS piece FROM content_cache WHERE tenant=$1 AND id=$2 AND source_type=$3`, // desk: allow Q-PERF-5 each piece of one large text is a query of its own, so one piece is in memory
+        [this.t, row.id, row.source_type, from, BODY_PIECE_CHARS]));
+      if (!part?.piece) return;
+      yield part.piece as string;
     }
   }
 
@@ -2794,7 +2831,7 @@ export class PgStore implements StorageDriver {
           `DELETE FROM content_cache WHERE tenant=$1 AND id = ANY($2) AND source_type='session' RETURNING object_key`,
           [this.t, ids]);
         objectKeys = objectKeys.concat(purged.rows.map((r: any) => r.object_key).filter(Boolean));
-        objectKeys = objectKeys.concat(await this.deleteSessionTails(client, [...ids, ...ids.map(rebuildTailId)]));
+        objectKeys = objectKeys.concat(await this.deleteSessionTails(client, [...ids, ...ids.map(rebuildTailId), ...ids.map(repairTailId)]));
       }
       if (present.has('memory_metadata')) {
         await client.query(
@@ -2940,6 +2977,20 @@ export class PgStore implements StorageDriver {
     const objectKey = objects ? rawObjectKey(this.t, sessionId, randomBytes(8).toString('hex')) : '';
     // The object is written first and under a new key, as in storeRaw.
     if (objects) await objects.put(objectKey, gz);
+    return this.replaceRawRow(sessionId, read, objects ? null : gz, objectKey, uncompressedSize);
+  }
+  async replaceRawSessionStream(sessionId: string, read: { size: number; mtime: number }, bytes: AsyncIterable<Uint8Array>, size: () => number): Promise<boolean> {
+    const objects = getObjectStore();
+    if (!objects?.putStream) {
+      const held: Uint8Array[] = [];
+      for await (const b of bytes) held.push(b);
+      return this.replaceRawSession(sessionId, read, Buffer.concat(held), size());
+    }
+    const objectKey = rawObjectKey(this.t, sessionId, randomBytes(8).toString('hex'));
+    await objects.putStream(objectKey, bytes);
+    return this.replaceRawRow(sessionId, read, null, objectKey, size());
+  }
+  private async replaceRawRow(sessionId: string, read: { size: number; mtime: number }, gz: Buffer | null, objectKey: string, uncompressedSize: number): Promise<boolean> {
     const written = await runUnrestricted(() => this.q(
       `WITH prev AS (
          SELECT object_key FROM raw_sessions WHERE tenant=$1 AND session_id=$2
@@ -2947,11 +2998,23 @@ export class PgStore implements StorageDriver {
        UPDATE raw_sessions SET gz=$5, object_key=$6, size=$7, captured_at=$8
         WHERE tenant=$1 AND session_id=$2 AND size=$3 AND mtime=$4
        RETURNING (SELECT object_key FROM prev) AS prev_key`,
-      [this.t, sessionId, read.size, intMs(read.mtime), objectKey ? null : gz, objectKey, uncompressedSize, Date.now()]));
+      [this.t, sessionId, read.size, intMs(read.mtime), gz, objectKey, uncompressedSize, Date.now()]));
     // No row matched, so no row names the new object.
     const dead: string = written.length > 0 ? written[0].prev_key ?? '' : objectKey;
     if (dead) await this.deleteObjectsAfterCommit([dead]);
     return written.length > 0;
+  }
+  async rawSessionRow(sessionId: string): Promise<{ tool: string; mtime: number; size: number; project_id: string; project_path: string } | null> {
+    const r = await this.one(`SELECT tool, mtime, size, project_id, project_path FROM raw_sessions WHERE tenant=$1 AND session_id=$2`, [this.t, sessionId]);
+    return r ? { tool: r.tool, mtime: Number(r.mtime), size: Number(r.size), project_id: r.project_id ?? '', project_path: r.project_path ?? '' } : null;
+  }
+  async rawSessionBytes(sessionId: string): Promise<AsyncIterable<Uint8Array> | null> {
+    const r = await this.one(`SELECT gz, object_key FROM raw_sessions WHERE tenant=$1 AND session_id=$2`, [this.t, sessionId]);
+    if (!r) return null;
+    const objects = r.object_key ? getObjectStore() : null;
+    if (r.object_key && !objects) throw new Error(`session ${sessionId} is archived in object storage, which this server has no configuration for`);
+    if (objects?.getStream) return objects.getStream(r.object_key);
+    return Readable.from([objects ? await objects.get(r.object_key) : r.gz as Buffer]);
   }
   // Primary: fetching a raw archived session is re-processing-adjacent (and may
   // run right after a sync writes it), so keep it strongly consistent.

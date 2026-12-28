@@ -3,8 +3,8 @@
  *
  * Unpacking holds the text, the parsed container and the parsed transcript at
  * once, in a pod with 512 MiB. Archives uploaded in parts can be far larger
- * than the 36 MB the server held before, and the self-heal sweep reads every
- * archive when a pod starts.
+ * than the 36 MB the server held before. The repair reads a large archive as a
+ * stream (services/self-heal-stream.ts), and the routes refuse it.
  *
  * The archive here is small; its recorded size is what the guards read.
  */
@@ -40,13 +40,14 @@ afterAll(() => {
 });
 
 describe('an archive larger than the server unpacks', () => {
-  test('self-heal skips it and says why', async () => {
+  test('self-heal repairs it from a stream', async () => {
     const { createStore } = await import('../imports.js');
     const { healSessionFromArchive } = await import('../services/self-heal.js');
     const store = await createStore();
     try {
       const r = await healSessionFromArchive(store, ID);
-      expect(r).toMatchObject({ damaged: false, healed: false, reason: 'too-large' });
+      expect(r).toMatchObject({ healed: true, to: 1 });
+      expect(JSON.parse((await store.getCachedContentStale(ID, 'session'))!.content).messages).toHaveLength(1);
     } finally { await store.close(); }
   });
 

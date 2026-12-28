@@ -32,8 +32,13 @@ vi.mock('@chat-recall/engine/core/logger.js', () => ({
 
 import v8 from 'node:v8';
 import vm from 'node:vm';
-import { rescanAllTenants, rescanTenant } from './secret-rescan.js';
+import { rescanAllTenants, rescanSession, rescanTenant } from './secret-rescan.js';
 import { BATCH_BYTES } from '../util/size-batches.js';
+
+/** A text in pieces of 7 characters. */
+async function* pieces(text: string): AsyncGenerator<string> {
+  for (let i = 0; i < text.length; i += 7) yield text.slice(i, i + 7);
+}
 
 describe('secret-rescan cancellation and ended-pool handling', () => {
   beforeEach(() => {
@@ -48,7 +53,7 @@ describe('secret-rescan cancellation and ended-pool handling', () => {
 
     const res = await rescanTenant(fakeStore, 't1', { signal: controller.signal });
 
-    expect(res).toEqual({ scanned: 0, sessionsWithMisses: 0, written: 0, alerted: 0, tooLarge: 0, stopped: true });
+    expect(res).toEqual({ scanned: 0, sessionsWithMisses: 0, written: 0, alerted: 0, stopped: true });
     expect(listRawSessionVersions).not.toHaveBeenCalled();
     expect(mocks.logError).not.toHaveBeenCalled();
   });
@@ -130,21 +135,21 @@ describe('secret-rescan cancellation and ended-pool handling', () => {
     expect(Math.max(...grown)).toBeLessThan(8 * MB);
   });
 
-  test('a session larger than a batch is read one body at a time, and a base too large to unpack is counted', async () => {
+  test('a session larger than a batch is read one message at a time, whatever the size of its base', async () => {
     const whole = vi.fn(async (_type: string, ids: string[]) => new Map(ids.map((id) => [id, { content: '{"messages":[]}', mtime: 1 }])));
     const read: string[] = [];
     const fakeStore = {
       listRawSessionVersions: async () => [
         { session_id: 'paged', mtime: 3000, size: 140 * 1024 * 1024 },
-        { session_id: 'too-large', mtime: 2000, size: 140 * 1024 * 1024 },
+        { session_id: 'large-base', mtime: 2000, size: 140 * 1024 * 1024 },
         { session_id: 'small', mtime: 1000, size: 10 },
       ],
-      sessionContentBytesMany: async () => new Map([['paged', 40], ['too-large', 60 * 1024 * 1024], ['small', 10]]),
+      sessionContentBytesMany: async () => new Map([['paged', 40], ['large-base', 60 * 1024 * 1024], ['small', 10]]),
       getCachedContentStaleMany: whole,
-      async *sessionBodies(id: string) {
+      async *sessionBodyPieces(id: string) {
         read.push(id);
-        yield '{"messages":[]}';
-        yield JSON.stringify({ messages: [{ content: 'the key is AKIAIOSFODNN7EXAMPLE' }] });
+        yield pieces('{"messages":[]}');
+        yield pieces(JSON.stringify({ v: 6, messages: [{ line: 1, content: 'a "quoted" line' }, { content: 'the key is AKIAIOSFODNN7EXAMPLE' }], o: 1 }));
       },
       secretFindingsForSession: async () => [],
       addSecretFindings: async (_id: string, f: unknown[]) => ({ written: f.length }),
@@ -152,9 +157,23 @@ describe('secret-rescan cancellation and ended-pool handling', () => {
 
     const res = await rescanTenant(fakeStore, 't1', { limit: 2000 });
 
-    expect(res).toMatchObject({ scanned: 3, sessionsWithMisses: 1, tooLarge: 1 });
-    expect(read).toEqual(['paged']);
+    expect(res).toMatchObject({ scanned: 3, sessionsWithMisses: 2 });
+    expect(read).toEqual(['paged', 'large-base']);
     expect(whole.mock.calls.map((c) => c[1])).toEqual([['small']]);
+  });
+
+  test('a secret in the first window of a long session is found one time, with its line', async () => {
+    const filler = `${'word '.repeat(2000)}\n`.repeat(100);          // 1 MB, 100 lines
+    const contents = ['intro', 'the key is AKIAIOSFODNN7EXAMPLE', ...Array.from({ length: 9 }, () => filler)];
+    const found: Array<{ line: number }> = [];
+    const store = {
+      async *sessionBodyPieces() { yield blocks(JSON.stringify({ messages: contents.map((content) => ({ content })) })); },
+      secretFindingsForSession: async () => [],
+      addSecretFindings: async (_id: string, f: Array<{ line: number }>) => { found.push(...f); return { written: f.length }; },
+    } as unknown as Parameters<typeof rescanSession>[0];
+    async function* blocks(text: string) { for (let i = 0; i < text.length; i += 65_536) yield text.slice(i, i + 65_536); }
+    expect(await rescanSession(store, 'long')).toMatchObject({ missed: 1, written: 1 });
+    expect(found.map((f) => f.line)).toEqual([2]);
   });
 
   test('rescanAllTenants stops immediately on pre-aborted signal and ended-pool listTenants', async () => {
@@ -162,7 +181,7 @@ describe('secret-rescan cancellation and ended-pool handling', () => {
     controller.abort();
 
     const abortedRes = await rescanAllTenants({ signal: controller.signal });
-    expect(abortedRes).toEqual({ scanned: 0, sessionsWithMisses: 0, written: 0, alerted: 0, tooLarge: 0, tenants: 0 });
+    expect(abortedRes).toEqual({ scanned: 0, sessionsWithMisses: 0, written: 0, alerted: 0, tenants: 0 });
     expect(mocks.createControlPlane).not.toHaveBeenCalled();
 
     const close = vi.fn(async () => {});
@@ -174,7 +193,7 @@ describe('secret-rescan cancellation and ended-pool handling', () => {
     });
 
     const poolEndedRes = await rescanAllTenants();
-    expect(poolEndedRes).toEqual({ scanned: 0, sessionsWithMisses: 0, written: 0, alerted: 0, tooLarge: 0, tenants: 0 });
+    expect(poolEndedRes).toEqual({ scanned: 0, sessionsWithMisses: 0, written: 0, alerted: 0, tenants: 0 });
     expect(close).toHaveBeenCalledTimes(1);
     expect(mocks.createStore).not.toHaveBeenCalled();
     expect(mocks.logError).not.toHaveBeenCalled();

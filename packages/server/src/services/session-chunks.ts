@@ -5,6 +5,7 @@
  * indexes identically to a freshly-synced one; no divergence between the two
  * write paths.
  */
+import { createHash } from 'node:crypto';
 import type { SourceType } from '../imports.js';
 import { classifyChunk } from '../imports.js';
 
@@ -75,56 +76,66 @@ export function chunksFromTurns(
   projectPath: string,
   mtime: number,
   projectId?: string,
-  // C3/C4: the session's opening prompt — used to build a self-describing title
-  // for every chunk and to emit one dedicated searchable first_prompt chunk.
   firstPrompt?: string,
 ): SessionChunk[] {
-  const TOOL_RESULT_CAP = 60;
+  const builder = new ChunkBuilder(sessionId, projectPath, mtime, projectId, firstPrompt);
+  return [...builder.start(), ...turns.flatMap((t) => builder.add(t))];
+}
+
+/** Builds the chunks of a conversation one turn at a time. It keeps a short digest of each text, and no text. */
+export class ChunkBuilder {
+  private static readonly TOOL_RESULT_CAP = 60;
   // Harness text has its own cap, so a session full of task notifications
   // cannot push its tool results out of the index.
-  const HARNESS_CAP = 60;
-  const out: SessionChunk[] = [];
-  let i = 0;
-  let toolResults = 0;
-  let harness = 0;
-
-  // A human-readable descriptor so an isolated search hit says what it is,
-  // instead of showing a blank title (C3): "<opening prompt> · <date> · <project>".
-  const proj = projectPath.split('/').filter(Boolean).pop() || '';
-  const date = mtime ? new Date(mtime).toISOString().slice(0, 10) : '';
-  const fp = (firstPrompt || '').replace(/\s+/g, ' ').trim();
-  const title = [fp.slice(0, 70), date, proj].filter(Boolean).join(' · ');
-
+  private static readonly HARNESS_CAP = 60;
+  private i = 0;
+  private toolResults = 0;
+  private harness = 0;
+  private readonly title: string;
+  private readonly firstPrompt: string;
   // C5: skip near-duplicate windows within a session (a decision restated
   // across turns, boilerplate) so the index isn't diluted with repetition.
-  // Signature = normalized 200-char prefix; cheap and exact enough for FTS.
-  const seenText = new Set<string>();
-  const push = (base: string, text: string, chunkType: string) => {
-    const sig = text.replace(/\s+/g, ' ').trim().slice(0, 200).toLowerCase();
-    if (sig && seenText.has(sig)) return;
-    if (sig) seenText.add(sig);
-    out.push({ chunkId: `${sessionId}:sync:${i++}`, itemId: sessionId, sourceType: 'session' as SourceType, title, text, chunkType, projectPath, projectId, filePath: '', mtime });
-  };
+  // The digest is of the normalized 200-char prefix; cheap and exact enough for FTS.
+  private readonly seen = new Set<string>();
+
+  constructor(
+    private readonly sessionId: string,
+    private readonly projectPath: string,
+    private readonly mtime: number,
+    private readonly projectId?: string,
+    // C3/C4: the session's opening prompt — used to build a self-describing title
+    // for every chunk and to emit one dedicated searchable first_prompt chunk.
+    firstPrompt?: string,
+  ) {
+    // A human-readable descriptor so an isolated search hit says what it is,
+    // instead of showing a blank title (C3): "<opening prompt> · <date> · <project>".
+    const proj = projectPath.split('/').filter(Boolean).pop() || '';
+    const date = mtime ? new Date(mtime).toISOString().slice(0, 10) : '';
+    this.firstPrompt = (firstPrompt || '').replace(/\s+/g, ' ').trim();
+    this.title = [this.firstPrompt.slice(0, 70), date, proj].filter(Boolean).join(' · ');
+  }
 
   // C4: a dedicated first_prompt chunk — the opening intent is high-signal for
   // "find the session where I was working on X" and wasn't searchable before.
-  if (fp) push('first_prompt', fp.slice(0, MAX_CHARS), 'first_prompt');
+  start(): SessionChunk[] {
+    return this.firstPrompt ? this.chunk(this.firstPrompt.slice(0, MAX_CHARS), 'first_prompt') : [];
+  }
 
-  for (const t of turns) {
+  add(t: SessionTurn): SessionChunk[] {
     let base: 'user_context' | 'assistant' | 'tool_result' | 'harness';
     if (t.role === 'user') base = 'user_context';
     else if (t.role === 'assistant') base = 'assistant';
     else if (t.role === 'tool_result') {
-      if (toolResults >= TOOL_RESULT_CAP) continue;
+      if (this.toolResults >= ChunkBuilder.TOOL_RESULT_CAP) return [];
       base = 'tool_result';
     } else if (t.role === 'harness') {
-      if (harness >= HARNESS_CAP) continue;
+      if (this.harness >= ChunkBuilder.HARNESS_CAP) return [];
       base = 'harness';
-    } else continue; // tool_use (the call input) is noise; only results are indexed
-    if (!t.text?.trim()) continue;
-    if (base === 'tool_result') toolResults++;
-    if (base === 'harness') harness++;
-    for (const text of windowText(t.text)) {
+    } else return []; // tool_use (the call input) is noise; only results are indexed
+    if (!t.text?.trim()) return [];
+    if (base === 'tool_result') this.toolResults++;
+    if (base === 'harness') this.harness++;
+    return windowText(t.text).flatMap((text) => {
       let chunkType: string = base;
       // Tool output and harness text are not the person's decisions or
       // preferences, and the classifier mislabels command output as a
@@ -133,10 +144,19 @@ export function chunksFromTurns(
         const cls = classifyChunk(text);
         if (cls.memoryType !== 'general') chunkType = `${base}:${cls.memoryType}:imp${cls.importance}`;
       }
-      push(base, text, chunkType);
-    }
+      return this.chunk(text, chunkType);
+    });
   }
-  return out;
+
+  private chunk(text: string, chunkType: string): SessionChunk[] {
+    const sig = text.replace(/\s+/g, ' ').trim().slice(0, 200).toLowerCase();
+    if (sig) {
+      const digest = createHash('sha1').update(sig).digest('base64').slice(0, 12);
+      if (this.seen.has(digest)) return [];
+      this.seen.add(digest);
+    }
+    return [{ chunkId: `${this.sessionId}:sync:${this.i++}`, itemId: this.sessionId, sourceType: 'session' as SourceType, title: this.title, text, chunkType, projectPath: this.projectPath, projectId: this.projectId, filePath: '', mtime: this.mtime }];
+  }
 }
 
 export interface EnvSubagent { id?: string; kind?: string; messages?: Array<{ content?: string }> }

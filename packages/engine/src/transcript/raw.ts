@@ -218,7 +218,7 @@ function parseError(line: string): number | null {
   }
 }
 
-function repairLine(line: string): string | null {
+export function repairLine(line: string): string | null {
   if (!line.includes('[REDACTED:') || parseError(line) === null) return null;
   // A match that began on the letter of an escape (`\n`) left its backslash
   // in front of the marker. `\[` is never valid JSON, so that backslash is
@@ -322,7 +322,7 @@ export function repairContainer(c: RawContainer): { container: RawContainer; rep
 }
 
 /** Subagent kind from its filename — same heuristics as the FS path. */
-function subagentKind(id: string): Subagent['kind'] {
+export function subagentKind(id: string): Subagent['kind'] {
   return id.includes('acompact') ? 'compact'
     : id.includes('aside_question') ? 'aside'
     : id.includes('explore') || /^agent-a[0-9a-f]{16,}$/i.test(id) ? 'explore'
@@ -336,31 +336,37 @@ function subagentKind(id: string): Subagent['kind'] {
  */
 export function parseOpenCodeDumpText(text: string): TranscriptMessage[] {
   const messages: TranscriptMessage[] = [];
+  const add = openCodeLineHandler(messages);
+  for (const line of text.split('\n')) add(line);
+  return messages;
+}
+
+/** Adds the message of one dump line to `messages`. */
+export function openCodeLineHandler(messages: TranscriptMessage[], cut: (v: unknown) => unknown = (v) => v, cutText: (v: unknown) => unknown = (v) => v): (line: string) => void {
   let lineNum = 0;
-  for (const line of text.split('\n')) {
-    if (!line.trim()) continue;
+  return (line) => {
+    if (!line.trim()) return;
     let entry: any;
-    try { entry = JSON.parse(line); } catch { continue; }
-    if (entry?.kind !== 'part' || !entry.row) continue;
+    try { entry = JSON.parse(line); } catch { return; }
+    if (entry?.kind !== 'part' || !entry.row) return;
     try {
       const partData = JSON.parse(entry.row.part_data);
       const msgData = JSON.parse(entry.row.message_data);
       const role: 'user' | 'assistant' = msgData.role === 'user' ? 'user' : 'assistant';
       if (partData.type === 'text' && partData.text?.trim()) {
         lineNum++;
-        messages.push({ line: lineNum, role, content: partData.text });
+        messages.push({ line: lineNum, role, content: cutText(partData.text) as string });
       } else if (partData.type === 'tool' && partData.tool) {
         lineNum++;
         messages.push({
           line: lineNum,
           role: 'assistant',
           content: `Tool: ${partData.tool}`,
-          toolCalls: [{ name: partData.tool, input: partData.state || {} }],
+          toolCalls: [{ name: partData.tool, input: cut(partData.state || {}) }],
         });
       }
     } catch { /* malformed row */ }
-  }
-  return messages;
+  };
 }
 
 /**

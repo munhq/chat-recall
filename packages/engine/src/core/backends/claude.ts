@@ -20,6 +20,7 @@ import type {
   ExtractTurnsOpts,
   LiveScanEditsResult,
   CanonicalEvent,
+  EventLineReader,
   EditDelta,
   CollectRecentEditsOpts,
 } from '../tool-backend.js';
@@ -393,6 +394,18 @@ export class ClaudeBackend implements ToolBackend {
   }
 
   private appendEventsFromText(events: CanonicalEvent[], raw: string, mtime: number, startLine: number): number {
+    const reader = this.eventReader(mtime, startLine);
+    const lines = raw.split('\n');
+    for (const line of lines) for (const e of reader.read(line)) events.push(e);
+    if (reader.superseded.size > 0) {
+      let w = 0;
+      for (const e of events) if (!reader.superseded.has(e)) events[w++] = e;
+      events.length = w;
+    }
+    return startLine + lines.length;
+  }
+
+  eventReader(mtime = 0, startLine = 0): EventLineReader {
     let lineNum = startLine;
     // A prompt typed while the agent works is written twice: first as a
     // queue-operation enqueue, then as the record that delivers it (a user
@@ -400,18 +413,18 @@ export class ClaudeBackend implements ToolBackend {
     // the transcript view shows, so its line is kept and the enqueue dropped.
     const queued = new Map<string, CanonicalEvent[]>();
     const superseded = new Set<CanonicalEvent>();
-    const pushPrompt = (e: CanonicalEvent): void => {
+    const pushPrompt = (events: CanonicalEvent[], e: CanonicalEvent): void => {
       const pending = queued.get(e.text!);
       const earlier = pending?.shift();
       if (earlier) superseded.add(earlier);
       events.push(e);
     };
-    {
-      for (const line of raw.split('\n')) {
+    const read = (line: string): CanonicalEvent[] => {
+        const events: CanonicalEvent[] = [];
         lineNum++;
-        if (!line.trim()) continue;
+        if (!line.trim()) return events;
         let obj: Record<string, unknown>;
-        try { obj = JSON.parse(line); } catch { continue; }
+        try { obj = JSON.parse(line); } catch { return events; }
 
         const tsIso = typeof obj.timestamp === 'string' ? obj.timestamp : undefined;
         const ts = tsIso ? Date.parse(tsIso) || mtime : mtime;
@@ -428,14 +441,14 @@ export class ClaudeBackend implements ToolBackend {
               if (list) list.push(e); else queued.set(text, [e]);
             }
           }
-          continue;
+          return events;
         }
 
         const delivered = queuedCommandPrompt(obj);
         if (delivered) {
           const text = stripReminders(delivered.text);
-          if (text && delivered.origin === 'human') pushPrompt({ kind: 'user', ts, tsIso, line: lineNum, text });
-          continue;
+          if (text && delivered.origin === 'human') pushPrompt(events, { kind: 'user', ts, tsIso, line: lineNum, text });
+          return events;
         }
 
         if (obj.type === 'user') {
@@ -471,7 +484,7 @@ export class ClaudeBackend implements ToolBackend {
           // words. Dropping the whole record threw the prompt away with it.
           const spoken = stripReminders(text);
           if (spoken && userRecordOrigin(obj, spoken) === 'human') {
-            pushPrompt({ kind: 'user', ts, tsIso, line: lineNum, text: spoken });
+            pushPrompt(events, { kind: 'user', ts, tsIso, line: lineNum, text: spoken });
           }
           for (const tr of toolResults) {
             events.push({
@@ -492,7 +505,7 @@ export class ClaudeBackend implements ToolBackend {
         } else if (obj.type === 'assistant') {
           const msg = obj.message as Record<string, unknown> | undefined;
           const content = msg?.content;
-          if (!Array.isArray(content)) continue;
+          if (!Array.isArray(content)) return events;
           for (const item of content) {
             if (!item || typeof item !== 'object') continue;
             const it = item as Record<string, unknown>;
@@ -512,14 +525,9 @@ export class ClaudeBackend implements ToolBackend {
             }
           }
         }
-      }
-    }
-    if (superseded.size > 0) {
-      let w = 0;
-      for (const e of events) if (!superseded.has(e)) events[w++] = e;
-      events.length = w;
-    }
-    return lineNum;
+        return events;
+    };
+    return { read, superseded };
   }
 
   // ── Per-session operations — all delegate to the generic engine ─

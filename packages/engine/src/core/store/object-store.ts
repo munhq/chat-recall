@@ -239,6 +239,9 @@ const xmlEscape = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').
 /** Thrown so a caller can tell "the object is not there" from "the store is broken". */
 export class ObjectNotFound extends Error {}
 
+/** The size of one part of a streamed write. S3 takes no part under 5 MiB, except the last one. */
+const PUT_PART_BYTES = 8 * 1024 * 1024;
+
 export class ObjectStore {
   constructor(private readonly cfg: ObjectStoreConfig) {}
 
@@ -258,6 +261,52 @@ export class ObjectStore {
     if (r.status === 404) throw new ObjectNotFound(key);
     if (!r.ok) throw new Error(`object GET ${key} failed: ${r.status} ${(await r.text()).slice(0, 200)}`);
     return Buffer.from(await r.arrayBuffer());
+  }
+
+  /** The bytes of an object as they arrive, for an object that is too large to hold. */
+  async getStream(key: string): Promise<AsyncIterable<Uint8Array>> {
+    const { url, headers } = signRequest(this.cfg, 'GET', key, new Uint8Array());
+    const r = await fetch(url, { method: 'GET', headers });
+    if (r.status === 404) throw new ObjectNotFound(key);
+    if (!r.ok || !r.body) throw new Error(`object GET ${key} failed: ${r.status} ${(await r.text()).slice(0, 200)}`);
+    return r.body as unknown as AsyncIterable<Uint8Array>;
+  }
+
+  /**
+   * Store the bytes of `source`, with one part of PUT_PART_BYTES in memory. The object
+   * exists only after the last part, so a source that fails leaves no object.
+   */
+  async putStream(key: string, source: AsyncIterable<Uint8Array>): Promise<void> {
+    let held: Uint8Array[] = [];
+    let bytes = 0;
+    let uploadId = '';
+    const parts: Array<{ partNumber: number; etag: string }> = [];
+    const sendPart = async (): Promise<void> => {
+      const body = Buffer.concat(held);
+      held = [];
+      bytes = 0;
+      uploadId ||= await this.createMultipart(key);
+      const partNumber = parts.length + 1;
+      const { url, headers } = signRequest(this.cfg, 'PUT', key, body, new Date(), { partNumber: String(partNumber), uploadId });
+      const r = await fetch(url, { method: 'PUT', headers, body });
+      const etag = r.headers.get('etag');
+      if (!r.ok || !etag) throw new Error(`object part ${partNumber} of ${key} failed: ${r.status} ${(await r.text()).slice(0, 200)}`);
+      await r.text();   // empty: this gives the connection back
+      parts.push({ partNumber, etag });
+    };
+    try {
+      for await (const chunk of source) {
+        held.push(chunk);
+        bytes += chunk.byteLength;
+        if (bytes >= PUT_PART_BYTES) await sendPart();
+      }
+      if (!uploadId) return await this.put(key, Buffer.concat(held));
+      if (bytes > 0) await sendPart();
+      await this.completeMultipart(key, uploadId, parts);
+    } catch (e) {
+      if (uploadId) await this.abortMultipart(key, uploadId).catch(() => { /* the bucket drops an old upload */ });
+      throw e;
+    }
   }
 
   /** A key that is already gone reports success, so a repeated purge is safe. */
@@ -315,7 +364,7 @@ export class ObjectStore {
 
 /** What the raw archive uses: put, get, delete, and the bucket name for log lines. */
 export type RawObjectStore = Pick<ObjectStore, 'put' | 'get' | 'delete' | 'bucket'>
-  & Partial<Pick<ObjectStore, 'size' | 'createMultipart' | 'presignPart' | 'completeMultipart' | 'abortMultipart'>>;
+  & Partial<Pick<ObjectStore, 'size' | 'getStream' | 'putStream' | 'createMultipart' | 'presignPart' | 'completeMultipart' | 'abortMultipart'>>;
 
 let cached: RawObjectStore | null | undefined;
 /** The process-wide store, or null when the environment configures none. */
