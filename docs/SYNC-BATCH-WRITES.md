@@ -111,6 +111,11 @@ no index update, no WAL. This is the whole "do not rewrite unchanged data"
 requirement, enforced per row by the database, with no content hashing, no
 manifest exchange, and no migration of existing ids.
 
+For `memory_chunks` the server reads the stored chunks of the session first, with an MD5
+of each text, and sends only the chunks that differ. PostgreSQL computes the `tsv` column
+of each row of an `INSERT` before the guard runs, so an unchanged session cost the search
+terms of all its text (issue #62).
+
 Every table gets the same guard over the columns that carry content. Columns
 that are pure bookkeeping (`indexed_at`, `updated_at`) are excluded from the
 guard, or every row always differs and the guard does nothing.

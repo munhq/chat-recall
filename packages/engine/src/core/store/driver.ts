@@ -494,8 +494,13 @@ export interface StorageDriver {
    * measured 6 transactions and 40 round trips for a push, 25 of them BEGIN,
    * COMMIT and set_config, and 6 PgBouncer checkouts from a pool of 20.
    * Reentrant: a nested call joins the transaction already open.
+   *
+   * After the commit, bodies go to object storage and objects that no row names are
+   * deleted. `afterCommit: 'background'` returns before that work ends (after-commit.ts).
    */
-  withTransaction<T>(fn: () => Promise<T>): Promise<T>;
+  withTransaction<T>(fn: () => Promise<T>, opts?: { afterCommit?: 'wait' | 'background' }): Promise<T>;
+  /** Move the bodies and archives that an ingest left in their rows to object storage. */
+  moveBodiesToObjects(opts?: { limit?: number }): Promise<{ moved: number; failed: number }>;
   /**
    * One ingest request's writes, in order, in one transaction.
    *

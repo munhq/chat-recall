@@ -9,6 +9,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { ObjectNotFound, resetObjectStore, setObjectStoreForTests } from '@chat-recall/engine/core/store/object-store.js';
+import { afterCommitIdle } from '@chat-recall/engine/core/store/after-commit.js';
 import { gunzipContainer } from '@chat-recall/engine/test-support/archive.js';
 import { buildRawContainer, gzipContainer, WHOLE_ARCHIVE_MAX_CHARS } from '@chat-recall/engine/transcript/index.js';
 
@@ -22,7 +23,7 @@ let token: string;
 let next = 0;
 
 /** The bucket. `fail` makes each read end with an error, as a storage that is down does. */
-const bucket = { objects: new Map<string, Buffer>(), fail: false };
+const bucket = { objects: new Map<string, Buffer>(), fail: false, onRead: async () => {} };
 const objectStore = {
   bucket: 'archives',
   put: async (key: string, body: Buffer) => { bucket.objects.set(key, body); },
@@ -31,6 +32,7 @@ const objectStore = {
   presignPut: (key: string) => `https://bucket.example.com/${key}`,
   getStream: async (key: string) => {
     if (bucket.fail) throw new Error('the storage is down');
+    await bucket.onRead();
     const body = bucket.objects.get(key);
     if (!body) throw new ObjectNotFound(key);
     return (async function* () { for (let i = 0; i < body.length; i += PIECE) yield body.subarray(i, i + PIECE); })();
@@ -42,7 +44,12 @@ const lines = (n: number, pad = '') => Array.from({ length: n }, (_, i) => recor
 const pack = (id: string, text: string[]) => gzipContainer(buildRawContainer({ tool: 'claude', mtime, files: [{ name: `${id}.jsonl`, bytes: Buffer.from(`${text.join('\n')}\n`) }] }));
 const newId = () => `00000000-1111-2222-3333-${String(++next).padStart(12, '0')}`;
 
-const post = (path: string, body: object) => request(app).post(`/api/sync${path}`).set('authorization', `Bearer ${token}`).send(body);
+/** The answer of a request, after the work that it left behind ended. */
+async function post(path: string, body: object) {
+  const res = await request(app).post(`/api/sync${path}`).set('authorization', `Bearer ${token}`).send(body);
+  await afterCommitIdle();
+  return res;
+}
 const objectOf = (url: string) => url.slice('https://bucket.example.com/'.length);
 /** Ask for a key and put the archive into the bucket. */
 async function upload(id: string, gz: Buffer, gzSize = gz.length) {
@@ -78,7 +85,7 @@ afterAll(() => {
   if (prev === undefined) delete process.env.CHAT_RECALL_DATA_DIR; else process.env.CHAT_RECALL_DATA_DIR = prev;
   rmSync(dataDir, { recursive: true, force: true });
 });
-beforeEach(() => { bucket.objects.clear(); bucket.fail = false; mtime += 1000; });
+beforeEach(() => { bucket.objects.clear(); bucket.fail = false; bucket.onRead = async () => {}; mtime += 1000; });
 
 describe('a sync request that names the key of an archive', () => {
   test('stores the same archive and view as an archive in the request', async () => {
@@ -95,6 +102,23 @@ describe('a sync request that names the key of an archive', () => {
     expect((await archive(byKey))!.files[0].text).toBe((await archive(inline))!.files[0].text);
     // SQLite has the bytes in its row, so the object is not needed.
     expect([...bucket.objects.keys()]).toEqual([]);
+  });
+
+  test('reads the archives of one request at the same time', async () => {
+    const ids = [newId(), newId(), newId()];
+    const conversations: object[] = [];
+    for (const id of ids) {
+      const { gz, size } = pack(id, lines(4));
+      conversations.push(conversation(id, { raw_key: await upload(id, gz), raw_size: size }));
+    }
+    let reads = 0;
+    let all!: () => void;
+    const started = new Promise<void>((done) => { all = done; });
+    // Each read waits for the last one to start, so reads one after the other never end.
+    bucket.onRead = async () => { if (++reads === ids.length) all(); await started; };
+    expect((await sync(...conversations)).status).toBe(200);
+    expect(reads).toBe(ids.length);
+    for (const id of ids) expect(await view(id)).toHaveLength(4);
   });
 
   test('reads an archive that is too large for one object line by line', async () => {

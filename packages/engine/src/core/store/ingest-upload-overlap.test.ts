@@ -7,7 +7,8 @@ import { afterEach, describe, expect, test } from 'vitest';
 import { PgStore } from './pg.js';
 import { gunzipText, resetObjectStore, setObjectStoreForTests } from './object-store.js';
 
-const BODY = JSON.stringify({ v: 6, messages: [{ line: 1, role: 'user', content: 'hello' }] });
+// A body above 4 MB, which goes to object storage before the commit.
+const BODY = JSON.stringify({ v: 6, messages: [{ line: 1, role: 'user', content: 'hello '.repeat(800_000) }] });
 const BATCH = {
   chunks: [{
     chunkId: 's1:sync:0', itemId: 's1', sourceType: 'session' as const, title: 't', text: 'hello', chunkType: 'user',

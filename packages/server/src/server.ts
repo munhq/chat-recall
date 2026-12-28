@@ -82,6 +82,7 @@ import { startTrialReminders } from './services/trial-reminders.js';
 import { embedMissingVectors, serverEmbedderConfigured } from './services/vector-backfill-worker.js';
 import { createLogger, setLogContextProvider } from '@chat-recall/engine/core/logger.js';
 import { closePgPools } from '@chat-recall/engine/core/store/pg-pool.js';
+import { afterCommitIdle } from '@chat-recall/engine/core/store/after-commit.js';
 import { DATA_RULES, job, withMigration } from './data/rules.js';
 import { requestContext, attachTenantToContext, logContext } from './middleware/request-context.js';
 import { httpObservability } from './middleware/http-observability.js';
@@ -1513,6 +1514,7 @@ async function shutdown(signal: string): Promise<void> {
     httpServer.close(() => resolve());
   });
   await Promise.allSettled([httpClosed, ...activeWorkers]);
+  await afterCommitIdle();
   try { await closeEvents(); } catch (err) { log.warn({ err }, 'shutdown: the event stream did not close'); }
   try { await closePgPools(); } catch (err) { log.warn({ err }, 'shutdown: pool close failed'); }
   log.info('shutdown: complete');

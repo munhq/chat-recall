@@ -22,7 +22,12 @@ import { openPgPool } from '@chat-recall/engine/core/store/pg-pool.js';
 import { onObjectCall } from '@chat-recall/engine/core/store/object-store.js';
 import { objectCallSeconds, requestCostDbSeconds, requestCostQueries, requestCostSeconds } from '../metrics/registry.js';
 
-export interface CostCtx { dbMs: number; dbQueries: number; objectMs: number; objectCalls: number; }
+export interface CostCtx {
+  dbMs: number; dbQueries: number; objectMs: number; objectCalls: number;
+  /** The slowest statement: its time, and the start of its text. The values of a statement are parameters, so the text holds none. */
+  slowSqlMs: number; slowSql: string;
+}
+const SLOW_SQL_CHARS = 80;
 const costALS = new AsyncLocalStorage<CostCtx>();
 
 /** The cost of the current request so far, or undefined outside one. */
@@ -56,7 +61,15 @@ export async function instrumentPgOnce(): Promise<void> {
       const t0 = performance.now();
       const res = orig.apply(this, args);
       if (res && typeof (res as Promise<unknown>).then === 'function') {
-        const fin = () => { ctx.dbMs += performance.now() - t0; ctx.dbQueries += 1; };
+        const fin = () => {
+          const ms = performance.now() - t0;
+          ctx.dbMs += ms;
+          ctx.dbQueries += 1;
+          if (ms <= ctx.slowSqlMs) return;
+          const sql = typeof args[0] === 'string' ? args[0] : String((args[0] as { text?: unknown })?.text ?? '');
+          ctx.slowSqlMs = ms;
+          ctx.slowSql = sql.slice(0, 4 * SLOW_SQL_CHARS).replace(/\s+/g, ' ').trim().slice(0, SLOW_SQL_CHARS);
+        };
         (res as Promise<unknown>).then(fin, fin);
       } else {
         ctx.dbQueries += 1;   // callback/streaming form — count, can't time
@@ -128,7 +141,7 @@ export function latestPoolStats(): { total: number; idle: number; waiting: numbe
 // ── the middleware ──
 /** Establish a cost context for the request and record a sample on finish. */
 export function costMiddleware(req: Request, res: Response, next: NextFunction): void {
-  const ctx: CostCtx = { dbMs: 0, dbQueries: 0, objectMs: 0, objectCalls: 0 };
+  const ctx: CostCtx = { dbMs: 0, dbQueries: 0, objectMs: 0, objectCalls: 0, slowSqlMs: 0, slowSql: '' };
   const t0 = performance.now();
   costALS.run(ctx, () => {
     res.on('finish', () => {

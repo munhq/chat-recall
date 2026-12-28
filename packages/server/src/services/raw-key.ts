@@ -15,6 +15,7 @@
 import { randomBytes } from 'node:crypto';
 import type { StorageDriver } from '@chat-recall/engine/core/store/driver.js';
 import { ObjectNotFound, rawObjectKey, type RawObjectStore } from '@chat-recall/engine/core/store/object-store.js';
+import { runAfterCommit } from '@chat-recall/engine/core/store/after-commit.js';
 import type { ArchiveBytes } from '@chat-recall/engine/transcript/index.js';
 import { createLogger } from '@chat-recall/engine/core/logger.js';
 import type { UploadReply } from './raw-upload.js';
@@ -29,6 +30,8 @@ export const RAW_KEY_MAX_BYTES = 8 * 1024 * 1024;
 /** The sessions of one sync request at most (CHAT_RECALL_INGEST_MAX_CONVERSATIONS). */
 const MAX_ARCHIVES = 100;
 const URL_EXPIRES_SEC = 3600;
+/** The gzipped bytes that a request reads ahead and holds. A larger archive is read when its turn comes. */
+const READ_AHEAD_BYTES = 4 * 1024 * 1024;
 const STALE_MS = 24 * 60 * 60 * 1000;
 const SWEEP_EVERY_MS = 10 * 60 * 1000;
 const SWEEP_KEYS = 500;
@@ -108,6 +111,30 @@ export class KeyedArchives {
   private readonly kept = new Set<string>();
   /** A read that failed for a reason that a new request can pass. */
   private failure: unknown = null;
+  /** The archives that the request reads ahead. A read that failed gives its error to the reader of the archive. */
+  private readonly ahead = new Map<string, Promise<{ bytes: Buffer } | { error: unknown }>>();
+
+  /**
+   * Start to read the archives while the transaction reads its rows, all at the same
+   * time. One after the other, the reads took 408 ms of the average slow sync on 2026-12-28.
+   */
+  readAhead(keys: string[]): void {
+    const objects = this.objects;
+    if (!objects) return;
+    let room = READ_AHEAD_BYTES;
+    for (const key of keys) {
+      const found = this.records.get(key);
+      if (!found || found.gzSize > room || this.ahead.has(found.objectKey)) continue;
+      room -= found.gzSize;
+      this.ahead.set(found.objectKey, (async () => {
+        try {
+          const parts: Uint8Array[] = [];
+          for await (const chunk of await objects.getStream(found.objectKey)) parts.push(chunk);
+          return { bytes: Buffer.concat(parts) };
+        } catch (error) { return { error }; }
+      })());
+    }
+  }
 
   /** Lock the keys of a request. Call it in the transaction of the ingest. */
   static async lock(store: StorageDriver, objects: RawObjectStore | null, keys: string[]): Promise<KeyedArchives> {
@@ -130,7 +157,9 @@ export class KeyedArchives {
   private async *bytes(objects: DirectStore, { objectKey, gzSize }: KeyRecord): AsyncGenerator<Uint8Array> {
     let size = 0;
     try {
-      for await (const chunk of await objects.getStream(objectKey)) { size += chunk.byteLength; yield chunk; }
+      const held = await this.ahead.get(objectKey);
+      if (held && 'error' in held) throw held.error;
+      for await (const chunk of held ? [held.bytes] : await objects.getStream(objectKey)) { size += chunk.byteLength; yield chunk; }
     } catch (e) {
       if (!(e instanceof ObjectNotFound)) this.failure = e;
       throw e;
@@ -155,9 +184,10 @@ export class KeyedArchives {
   /** The gzipped bytes of all the archives. */
   get gzBytes(): number { return [...this.records.values()].reduce((n, r) => n + (r?.gzSize ?? 0), 0); }
 
-  /** Delete the objects that no row names. Call it after the commit. */
-  async deleteRest(): Promise<void> {
+  /** Delete the objects that no row names, in the background. Call it after the commit. */
+  deleteRest(): void {
     const rest = [...this.records.values()].flatMap((r) => (r && !this.kept.has(r.objectKey) ? [r.objectKey] : []));
-    if (this.objects && rest.length > 0) await deleteObjects(this.objects, rest);
+    const objects = this.objects;
+    if (objects && rest.length > 0) runAfterCommit([{ run: () => deleteObjects(objects, rest) }]);
   }
 }

@@ -1,6 +1,7 @@
 import { Readable } from 'node:stream';
 import { gunzipPieces } from '../gunzip-pieces.js';
-import { randomBytes } from 'crypto';
+import { AsyncLocalStorage } from 'node:async_hooks';
+import { createHash, randomBytes } from 'crypto';
 import { tenantQuery, tenantTx, bulkInsert, tenantQueryRo, viewerGuc, withViewerOn } from './pg-pool.js';
 import { writeSessionMetaRows, readStaleMarkers, writeComputeRows, writeToolTitleRows, writeOutcomeRows } from './caches.js';
 import { upsertKgEntities, importKgTriples } from './knowledge-graph.js';
@@ -39,6 +40,7 @@ import { getObjectStore, rawObjectKey, contentObjectKey, contentDigest, gzipText
 import { messagesOf, VISIT_SEGMENTS, TAIL_SOURCE_TYPE, TAIL_INLINE_MAX_BYTES, TAIL_COMPACT_MAX_SEGMENTS, TAIL_COMPACT_MAX_BYTES, TAIL_COMPACT_IDLE_MS, TAIL_SEGMENT_TARGET_BYTES, tailRowId, parseTailRowId, tailStateOf, mergeEnvelopeWithTails, pageEnvelope, peekEnvelopeTail, markerTail, planPageRead, rebuildTailId, repairTailId, splitInRowRebuild, scanEnvelopeText, INGEST_PARSE_MAX_BYTES, splitIntoPages, TAIL_REPAGE_MIN_BASE_BYTES, type EnvelopePage, type TailBody, type TailState } from './session-tails.js';
 import { cachedSample, FTS_RANK_CAP, sampleWords, searchUsesIndex, selectiveTerms, type WordSample } from './fts-terms.js';
 import { embedPolicy, trivialSessionPredicateSql } from './embed-policy.js';
+import { runAfterCommit, runHooks, type CommitHook } from './after-commit.js';
 
 type Args<M extends keyof MemoryStore> = MemoryStore[M] extends (...a: infer A) => any ? A : never;
 type Ret<M extends keyof MemoryStore> = MemoryStore[M] extends (...a: any) => infer R ? Awaited<R> : never;
@@ -119,6 +121,21 @@ const INDEX_CHECKED = new Set<string>();
 
 /** A stored body above this size is read in pieces of this size. */
 const BODY_PIECE_CHARS = 8 * 1024 * 1024;
+/**
+ * Inside the transaction of an ingest, a body or an archive up to this size is
+ * committed in its row and goes to object storage after the commit. The upload of
+ * one body took 0.5 to 1.0 s on 2026-12-28, and the request waited for it (issue #62).
+ * It is below BODY_PIECE_CHARS, so each reader takes such a body with one read of its row.
+ */
+const ROW_FIRST_MAX_BYTES = 4 * 1024 * 1024;
+/**
+ * The work that waits for the commit of a transaction opened by `tx`. A delete of an
+ * old object ran before that commit, found the old row that still named the object,
+ * and kept it: each rewrite of a body outside an ingest left one object behind.
+ */
+const TX_HOOKS = new AsyncLocalStorage<CommitHook[]>();
+/** Bodies that one pass moves at the same time. */
+const MOVES_AT_ONCE = 4;
 /** The archive bytes that one statement of rawSessions sends. */
 const RAW_BATCH_BYTES = 8 * 1024 * 1024;
 
@@ -132,6 +149,11 @@ const VISIBLE_SESSIONS = `WITH sessions AS MATERIALIZED (
 interface CachedContentRow { id: string; sourceType: string; mtime: number; content: string; messageCount?: number }
 /** A content row whose body is stored: in object storage under `objectKey`, or in `contentJson`. */
 interface PreparedContent { r: CachedContentRow; body: string; contentJson: string; objectKey: string; hash: string; bytes: number }
+/** The stored row has the body of the new row, and object storage holds it. */
+const SAME_STORED_BODY = `content_cache.object_key <> '' AND excluded.object_key = '' AND excluded.content_hash <> '' AND content_cache.content_hash = excluded.content_hash`;
+const md5 = (text: string): string => createHash('md5').update(text, 'utf8').digest('hex');
+/** One text for the values of a chunk that the upsert compares. */
+const chunkMark = (values: unknown[]): string => JSON.stringify(values);
 interface SessionTailRow { sessionId: string; seq: number; mtime: number; tail: TailBody }
 const tailContentRows = (rows: SessionTailRow[]): CachedContentRow[] => rows.map((r) => ({
   id: tailRowId(r.sessionId, r.seq), sourceType: TAIL_SOURCE_TYPE, mtime: r.mtime, content: JSON.stringify(r.tail),
@@ -150,7 +172,7 @@ export class PgStore implements StorageDriver {
   /** The client of the transaction opened by `withTransaction`, while it runs. */
   private pinned: any = null;
   /** Work that must wait for the pinned transaction to commit. See afterCommit. */
-  private committed: Array<() => Promise<void>> = [];
+  private committed: CommitHook[] = [];
 
   constructor(databaseUrl?: string, tenant?: string) {
     this.databaseUrl =
@@ -222,7 +244,7 @@ export class PgStore implements StorageDriver {
    * second one, so a store method that manages its own transaction still works
    * when a caller has already started one.
    */
-  async withTransaction<T>(fn: () => Promise<T>): Promise<T> {
+  async withTransaction<T>(fn: () => Promise<T>, opts: { afterCommit?: 'wait' | 'background' } = {}): Promise<T> {
     if (this.pinned) return fn();
     this.committed = [];
     let result: T;
@@ -240,31 +262,28 @@ export class PgStore implements StorageDriver {
     this.committed = [];
     // The transaction has committed, so its caller has succeeded whatever a
     // hook does next.
-    for (const hook of hooks) {
-      try { await hook(); } catch (e) {
-        const { createLogger } = await import('../logger.js');
-        createLogger('pg').warn({ err: e }, 'after-commit work failed');
-      }
-    }
+    if (opts.afterCommit === 'background') runAfterCommit(hooks);
+    else await runHooks(hooks);
     return result;
   }
   /**
-   * Run `fn` once the data it acts on is committed.
+   * Call `run` once the data it acts on is committed. `held` tells what it keeps in memory.
    *
    * Object storage is outside the transaction. The ingest purged tombstoned
    * sessions inside its one transaction and deleted their archive objects on
    * the spot, so a request that failed after the purge rolled the raw_sessions
    * rows back and left them naming objects that were gone: every later read of
-   * those sessions failed. Inside withTransaction the work is queued and runs
-   * after COMMIT, and it is dropped on ROLLBACK. Outside one, the caller's own
-   * transaction has already committed, so it runs now.
+   * those sessions failed. Inside withTransaction and inside `tx`, the work is
+   * queued and runs after COMMIT, and it is dropped on ROLLBACK. Outside both, the
+   * statement of the caller has committed, so it runs now.
    *
-   * A failure in `fn` is logged and does not reach the caller: the data is
+   * A failure in `run` is logged and does not reach the caller: the data is
    * committed by then, and the request that committed it has succeeded.
    */
-  private async afterCommit(fn: () => Promise<void>): Promise<void> {
-    if (this.pinned) { this.committed.push(fn); return; }
-    await fn();
+  private async afterCommit(run: () => Promise<void>, held: Pick<CommitHook, 'bytes' | 'drop'> = {}): Promise<void> {
+    const queue = this.pinned ? this.committed : TX_HOOKS.getStore();
+    if (queue) { queue.push({ run, ...held }); return; }
+    await run();
   }
   /**
    * Delete archive objects that no committed row names any more.
@@ -307,7 +326,10 @@ export class PgStore implements StorageDriver {
    *  already open, else a fresh transaction of its own. */
   private async tx<T>(fn: (client: any) => Promise<T>): Promise<T> {
     if (this.pinned) return this.onPinned(fn);
-    return tenantTx(this.pool, this.tenant, fn);
+    const hooks: CommitHook[] = [];
+    const result = await TX_HOOKS.run(hooks, () => tenantTx(this.pool, this.tenant, fn));
+    await runHooks(hooks);
+    return result;
   }
 
   private async q(sql: string, params: unknown[] = []): Promise<any[]> {
@@ -1903,6 +1925,7 @@ export class PgStore implements StorageDriver {
     for (const c of valid) byId.set(c.chunkId, c);
     const rows = [...byId.entries()].sort((a, b) => a[0].localeCompare(b[0])).map(([, v]) => v);
     const a = currentAuthor();
+    const stored = mode === 'replace' ? await this.storedChunkRows(client, rows) : new Map<string, string>();
     // #10 follow-up: carry the trivial-session decision onto the chunk row. The
     // metadata rows are written before the chunks in the same ingest transaction
     // (writeIngestBatch step 1 before step 5), so this read sees the current
@@ -1922,11 +1945,14 @@ export class PgStore implements StorageDriver {
     }
     await bulkInsert(client, 'memory_chunks',
       ['tenant', 'chunk_id', 'item_id', 'source_type', 'title', 'text', 'chunk_type', 'project_path', 'project_id', 'file_path', 'mtime', 'author_sub', 'author_device', 'trivial'],
-      rows.map((c) => {
+      rows.flatMap((c) => {
         const resolved = !c.projectId && c.projectPath ? resolveProjectId(c.projectPath) : null;
         const projectId = c.projectId ?? (resolved && resolved.source !== 'ignored' ? resolved.id : '');
         const trivial = c.sourceType === 'session' ? (trivialByItem.get(c.itemId) ?? false) : false;
-        return [this.t, c.chunkId, c.itemId, c.sourceType, c.title, applyChunkPrivacy(c.text), c.chunkType, c.projectPath, projectId, c.filePath, intMs(c.mtime), a.sub, a.device, trivial];
+        const text = applyChunkPrivacy(c.text);
+        // PostgreSQL makes the search terms of each row of an INSERT before it finds that the row did not change.
+        if (stored.get(c.chunkId) === chunkMark([c.title, md5(text), c.chunkType, c.projectPath, projectId, c.filePath, trivial])) return [];
+        return [[this.t, c.chunkId, c.itemId, c.sourceType, c.title, text, c.chunkType, c.projectPath, projectId, c.filePath, intMs(c.mtime), a.sub, a.device, trivial]];
       }),
       `ON CONFLICT (tenant,chunk_id) DO UPDATE SET text=excluded.text, title=excluded.title,
          chunk_type=excluded.chunk_type, project_path=excluded.project_path,
@@ -1942,7 +1968,7 @@ export class PgStore implements StorageDriver {
           OR memory_chunks.file_path    IS DISTINCT FROM excluded.file_path
           OR memory_chunks.trivial      IS DISTINCT FROM excluded.trivial`);
 
-    if (mode === 'replace') {
+    if ([...stored.keys()].some((id) => !byId.has(id))) {
       const items = new Map<string, [string, string]>();
       for (const c of rows) items.set(`${c.sourceType}\u0000${c.itemId}`, [c.sourceType, c.itemId]);
       const its = [...items.values()];
@@ -1956,6 +1982,18 @@ export class PgStore implements StorageDriver {
         dParams);
     }
     return rows.length;
+  }
+
+  /** The stored chunks of the items of `rows`: the id, and the values that the upsert compares. */
+  private async storedChunkRows(client: any, rows: MemoryChunk[]): Promise<Map<string, string>> {
+    const items = new Map(rows.map((c) => [`${c.sourceType}\u0000${c.itemId}`, c]));
+    const r = await client.query(
+      `SELECT c.chunk_id, c.title, md5(c.text) AS text_md5, c.chunk_type, c.project_path, c.project_id, c.file_path, c.trivial
+         FROM unnest($2::text[], $3::text[]) AS i(source_type, item_id)
+         JOIN memory_chunks c ON c.tenant=$1 AND c.source_type=i.source_type AND c.item_id=i.item_id`,
+      [this.t, [...items.values()].map((c) => c.sourceType), [...items.values()].map((c) => c.itemId)]);
+    return new Map(r.rows.map((s: any) => [s.chunk_id as string,
+      chunkMark([s.title, s.text_md5, s.chunk_type, s.project_path, s.project_id, s.file_path, s.trivial])]));
   }
 
   /**
@@ -1977,13 +2015,16 @@ export class PgStore implements StorageDriver {
       const inline = r.sourceType === TAIL_SOURCE_TYPE && Buffer.byteLength(body, 'utf8') < TAIL_INLINE_MAX_BYTES;
       if (!objects || inline) return { r, body, contentJson: body, objectKey: '', hash: '', bytes: 0 };
       const hash = contentDigest(body);
+      const bytes = Buffer.byteLength(body, 'utf8');
+      // The size with no key marks a body that is still to move; see moveBodiesToObjects.
+      if (this.pinned && bytes <= ROW_FIRST_MAX_BYTES) return { r, body, contentJson: body, objectKey: '', hash, bytes };
       return {
         r,
         body,
         contentJson: '',
         objectKey: contentObjectKey(this.t, r.sourceType, r.id, hash),
         hash,
-        bytes: Buffer.byteLength(body, 'utf8'),
+        bytes,
       };
     });
 
@@ -2011,41 +2052,116 @@ export class PgStore implements StorageDriver {
     const list = prepared.map((p) => p.r);
     const objects = getObjectStore();
 
-    // The keys this batch supersedes. Read before the upsert, in the same
-    // transaction, so a concurrent writer's newer key is never deleted here.
-    let prevKeys: string[] = [];
-    if (objects) {
-      const prev = await client.query(
-        `SELECT id, source_type, object_key FROM content_cache WHERE tenant=$1 AND id = ANY($2)`,
-        [this.t, list.map((r) => r.id)]);
-      const wanted = new Set(list.map((r) => `${r.sourceType}\u0000${r.id}`));
-      prevKeys = prev.rows
-        .filter((p: any) => p.object_key && wanted.has(`${p.source_type}\u0000${p.id}`))
-        .map((p: any) => p.object_key as string);
-    }
-
-    await bulkInsert(client, 'content_cache',
+    // The keys this batch supersedes come from the snapshot of the upsert itself, so
+    // a concurrent writer's newer key is never deleted here.
+    const written = await bulkInsert(client, 'content_cache',
       ['tenant', 'id', 'source_type', 'content_json', 'object_key', 'content_hash', 'content_bytes', 'mtime', 'msg_count'],
       prepared.map((p) => [this.t, p.r.id, p.r.sourceType, p.contentJson, p.objectKey, p.hash, p.bytes, intMs(p.r.mtime), p.r.messageCount ?? -1]),
+      // A body that object storage holds already keeps its object.
       `ON CONFLICT (tenant,id,source_type) DO UPDATE
-          SET content_json=excluded.content_json, object_key=excluded.object_key,
+          SET content_json=CASE WHEN ${SAME_STORED_BODY} THEN content_cache.content_json ELSE excluded.content_json END,
+              object_key=CASE WHEN ${SAME_STORED_BODY} THEN content_cache.object_key ELSE excluded.object_key END,
               content_hash=excluded.content_hash, content_bytes=excluded.content_bytes,
               mtime=excluded.mtime, msg_count=excluded.msg_count
-        WHERE content_cache.content_json IS DISTINCT FROM excluded.content_json
-           OR content_cache.object_key   IS DISTINCT FROM excluded.object_key
+        WHERE (NOT (${SAME_STORED_BODY}) AND (content_cache.content_json IS DISTINCT FROM excluded.content_json
+                                           OR content_cache.object_key IS DISTINCT FROM excluded.object_key))
            OR content_cache.mtime        IS DISTINCT FROM excluded.mtime
-           OR content_cache.msg_count    IS DISTINCT FROM excluded.msg_count`);
+           OR content_cache.msg_count    IS DISTINCT FROM excluded.msg_count
+        RETURNING id, source_type, object_key, (SELECT p.object_key FROM content_cache p
+           WHERE p.tenant=content_cache.tenant AND p.id=content_cache.id AND p.source_type=content_cache.source_type) AS prev_key`);
 
     // An updated body lives under a new hash key; the old object is named by no
     // row after the commit, so delete it then. An unchanged body keeps the same
     // key and is never in this set.
-    const live = new Set(prepared.map((p) => p.objectKey).filter(Boolean));
-    const dead = prevKeys.filter((k) => !live.has(k));
+    const dead: string[] = objects
+      ? written.filter((w) => w.prev_key && w.prev_key !== w.object_key).map((w) => w.prev_key as string) : [];
     // A new base replaces everything the old base and its segments held, so the
     // segments of these sessions go with it, and so do their objects.
     const replaced = list.filter((r) => r.sourceType === 'session').map((r) => r.id);
     dead.push(...await this.deleteSessionTails(client, replaced));
     if (dead.length > 0) await this.deleteObjectsAfterCommit(dead);
+    // A row that kept its object, or that did not change, has nothing to move.
+    const inRow = new Set(written.filter((w) => !w.object_key).map((w) => `${w.source_type}\u0000${w.id}`));
+    const moves = prepared.filter((p) => p.bytes > 0 && inRow.has(`${p.r.sourceType}\u0000${p.r.id}`))
+      .map((p) => ({ id: p.r.id, sourceType: p.r.sourceType, hash: p.hash, bytes: p.bytes, body: p.body as string | undefined }));
+    if (moves.length > 0) {
+      await this.afterCommit(
+        async () => { await this.moveEach(moves.map((m) => () => this.moveContentBody(m.id, m.sourceType, m.hash, m.body))); },
+        { bytes: moves.reduce((n, m) => n + m.bytes, 0), drop: () => { for (const m of moves) m.body = undefined; } });
+    }
+  }
+
+  /** Run the moves, MOVES_AT_ONCE at a time. A move that fails leaves its body in the row for the next pass. */
+  private async moveEach(moves: Array<() => Promise<boolean>>): Promise<{ moved: number; failed: number }> {
+    const out = { moved: 0, failed: 0 };
+    for (let i = 0; i < moves.length; i += MOVES_AT_ONCE) {
+      for (const r of await Promise.allSettled(moves.slice(i, i + MOVES_AT_ONCE).map((move) => move()))) {
+        if (r.status === 'fulfilled') { if (r.value) out.moved++; continue; }
+        out.failed++;
+        const { createLogger } = await import('../logger.js');
+        createLogger('pg').warn({ err: r.reason }, 'a stored body was not moved to object storage');
+      }
+    }
+    return out;
+  }
+
+  /**
+   * Put one body from its row into object storage, and leave the key in the row.
+   * The object exists before the row names it, and the row changes only while it
+   * holds the same body. Each move has a key of its own, so a move that finds
+   * another body in the row deletes an object that no row can name. `held` is the
+   * body, when the caller has it.
+   */
+  private async moveContentBody(id: string, sourceType: string, hash: string, held?: string): Promise<boolean> {
+    const objects = getObjectStore();
+    if (!objects) return false;
+    const body = held ?? (await runUnrestricted(() => this.one(
+      `SELECT content_json FROM content_cache
+        WHERE tenant=$1 AND id=$2 AND source_type=$3 AND object_key='' AND content_hash=$4 AND content_json<>''`,
+      [this.t, id, sourceType, hash])))?.content_json as string | undefined;
+    if (!body) return false;
+    const key = contentObjectKey(this.t, sourceType, id, `${hash}.${randomBytes(8).toString('hex')}`);
+    await objects.put(key, await gzipTextAsync(body));
+    const named = await runUnrestricted(() => this.q(
+      `UPDATE content_cache SET object_key=$5, content_json=''
+        WHERE tenant=$1 AND id=$2 AND source_type=$3 AND object_key='' AND content_hash=$4 AND content_json<>'' RETURNING id`,
+      [this.t, id, sourceType, hash, key]));
+    if (named.length === 0) await objects.delete(key);
+    return named.length > 0;
+  }
+
+  /** The same move for one raw archive. The time, the size and the mtime name one stored copy. */
+  private async moveRawArchive(sessionId: string, at: { capturedAt: number; size: number; mtime: number }, held?: Buffer): Promise<boolean> {
+    const objects = getObjectStore();
+    if (!objects) return false;
+    const copy = [this.t, sessionId, at.capturedAt, at.size, at.mtime];
+    const gz = held ?? (await runUnrestricted(() => this.one(
+      `SELECT gz FROM raw_sessions
+        WHERE tenant=$1 AND session_id=$2 AND captured_at=$3 AND size=$4 AND mtime=$5 AND object_key='' AND gz IS NOT NULL`, copy)))?.gz as Buffer | undefined;
+    if (!gz) return false;
+    const key = rawObjectKey(this.t, sessionId, randomBytes(8).toString('hex'));
+    await objects.put(key, gz);
+    const named = await runUnrestricted(() => this.q(
+      `UPDATE raw_sessions SET object_key=$6, gz=NULL
+        WHERE tenant=$1 AND session_id=$2 AND captured_at=$3 AND size=$4 AND mtime=$5 AND object_key='' AND gz IS NOT NULL
+       RETURNING session_id`, [...copy, key]));
+    if (named.length === 0) await objects.delete(key);
+    return named.length > 0;
+  }
+
+  async moveBodiesToObjects(opts: { limit?: number } = {}): Promise<{ moved: number; failed: number }> {
+    if (!getObjectStore()) return { moved: 0, failed: 0 };
+    const limit = opts.limit ?? 200;
+    const bodies = await runUnrestricted(() => this.q(
+      `SELECT id, source_type, content_hash FROM content_cache
+        WHERE tenant=$1 AND object_key='' AND content_bytes > 0 ORDER BY id, source_type LIMIT $2`, [this.t, limit]));
+    const archives = await runUnrestricted(() => this.q(
+      `SELECT session_id, captured_at, size, mtime FROM raw_sessions
+        WHERE tenant=$1 AND object_key='' AND gz IS NOT NULL ORDER BY session_id LIMIT $2`, [this.t, limit]));
+    return this.moveEach([
+      ...bodies.map((r) => () => this.moveContentBody(r.id, r.source_type, r.content_hash)),
+      ...archives.map((r) => () => this.moveRawArchive(r.session_id, { capturedAt: Number(r.captured_at), size: Number(r.size), mtime: Number(r.mtime) })),
+    ]);
   }
 
   private async writeTouchMtime(client: any, rows: Array<{ sessionId: string; mtime: number }>): Promise<void> {
@@ -2618,7 +2734,7 @@ export class PgStore implements StorageDriver {
       // is kept in content_bytes. Summing both keeps the storage meter honest
       // whether the bytes sit in the table or in the bucket.
       return Number((await this.oneRo(
-        `SELECT ${chunks} + (SELECT COALESCE(SUM(length(content_json) + content_bytes),0)::bigint FROM content_cache WHERE tenant=$1) AS b`, [this.t],
+        `SELECT ${chunks} + (SELECT COALESCE(SUM(CASE WHEN content_bytes > 0 THEN content_bytes ELSE length(content_json) END),0)::bigint FROM content_cache WHERE tenant=$1) AS b`, [this.t],
       ))?.b ?? 0);
     } catch {
       // The table shape differs on old deployments: the chunks alone still meter.
@@ -2996,7 +3112,8 @@ export class PgStore implements StorageDriver {
     const gz = 'gz' in src ? src.gz : null;
     if (gz) {
       const objects = getObjectStore();
-      if (objects) {
+      // A small archive of an ingest is committed in its row first; see ROW_FIRST_MAX_BYTES.
+      if (objects && !(this.pinned && gz.length <= ROW_FIRST_MAX_BYTES)) {
         objectKey = rawObjectKey(this.t, sessionId, randomBytes(8).toString('hex'));
         await objects.put(objectKey, gz);
       }
@@ -3005,6 +3122,7 @@ export class PgStore implements StorageDriver {
     // from the statement's snapshot. A writer that committed a newer key after
     // that snapshot leaves its object orphaned, never deleted: every write has a
     // key of its own, so a key that this row no longer names is named by no row.
+    const capturedAt = Date.now();
     const written = await runUnrestricted(() => this.q(
       `WITH prev AS (
          SELECT object_key FROM raw_sessions WHERE tenant=$1 AND session_id=$2
@@ -3017,9 +3135,14 @@ export class PgStore implements StorageDriver {
          project_id=CASE WHEN excluded.project_id <> '' THEN excluded.project_id ELSE raw_sessions.project_id END,
          project_path=CASE WHEN excluded.project_path <> '' THEN excluded.project_path ELSE raw_sessions.project_path END
        RETURNING (SELECT object_key FROM prev) AS prev_key`,
-      [this.t, sessionId, tool, intMs(mtime), uncompressedSize, objectKey ? null : gz, objectKey, Date.now(), projectId, projectPath]));
+      [this.t, sessionId, tool, intMs(mtime), uncompressedSize, objectKey ? null : gz, objectKey, capturedAt, projectId, projectPath]));
     const prevKey: string = written[0]?.prev_key ?? '';
     if (prevKey && prevKey !== objectKey) await this.deleteObjectsAfterCommit([prevKey]);
+    if (gz && !objectKey && getObjectStore()) {
+      let held: Buffer | undefined = gz;
+      const move = () => this.moveRawArchive(sessionId, { capturedAt, size: uncompressedSize, mtime: intMs(mtime) }, held);
+      await this.afterCommit(async () => { await this.moveEach([move]); }, { bytes: gz.length, drop: () => { held = undefined; } });
+    }
     return 'stored';
   }
   /** A repaired copy over the row it was read from; see memory-store.ts. */

@@ -74,12 +74,13 @@ const log = createLogger('sync');
  * that is killed mid-request leaves the last stage it passed as its last line, so
  * the stage that holds the memory is named (issue #27). The line also has the time
  * of the database and of object storage in the request so far, so the difference of
- * two lines says what a stage waited for (issue #62).
+ * two lines says what a stage waited for (issue #62). `slowSql` is the slowest
+ * statement of the request so far, without its values.
  */
 function ingestStage(stage: string, tenant: string): void {
   const m = process.memoryUsage();
   const cost = currentCost();
-  const waited = cost ? { dbMs: Math.round(cost.dbMs), dbQueries: cost.dbQueries, objectMs: Math.round(cost.objectMs), objectCalls: cost.objectCalls } : {};
+  const waited = cost ? { dbMs: Math.round(cost.dbMs), dbQueries: cost.dbQueries, objectMs: Math.round(cost.objectMs), objectCalls: cost.objectCalls, slowSqlMs: Math.round(cost.slowSqlMs), slowSql: cost.slowSql } : {};
   log.info({ stage, tenant, ...waited, rssMb: Math.round(m.rss / 1048576), heapUsedMb: Math.round(m.heapUsed / 1048576), externalMb: Math.round(m.external / 1048576), arrayBuffersMb: Math.round(m.arrayBuffers / 1048576) }, 'ingest stage');
 }
 
@@ -1090,6 +1091,7 @@ router.post('/', async (req, res) => {
           const appendIds = conversations.filter((c) => c.append).map((c) => c.session_id).filter(Boolean);
           const fullIds = conversations.filter((c) => !c.append).map((c) => c.session_id).filter(Boolean);
           keyed = await KeyedArchives.lock(store, getObjectStore(), conversations.flatMap((c) => (typeof c.raw_key === 'string' && c.raw_key ? [c.raw_key] : [])));
+          keyed.readAhead(conversations.flatMap((c) => (c.raw_key && !deadSet.has(c.session_id) ? [c.raw_key] : [])));
           ingestStage('before states', agent.tenant);
           // The state of each appended session and of its staged rebuild (issue #53),
           // in one read.
@@ -1366,7 +1368,7 @@ router.post('/', async (req, res) => {
             });
           }
           await keyed.markTaken(store);
-        });
+        }, { afterCommit: 'background' });
       } finally {
         await metaCache.close();
         await store.close();
@@ -1388,7 +1390,7 @@ router.post('/', async (req, res) => {
         try { pruned = await store.pruneEmptySessions(); } catch { /* best-effort */ }
       }
       // The archives are rows and views now, so an object that no row names is not needed.
-      await keyed.deleteRest();
+      keyed.deleteRest();
       archiveBytes = keyed.gzBytes;
       return { conv, item, link, find, der, kgE, kgT, chunks, dead, pruned, fielded, appendConv, shrinkGuarded, inventory_removed: inventoryRemoved, full_resync_needed: fullResyncNeeded, shrink_guarded: shrinkGuardedIds, rebuild_staged: rebuildStagedIds };
     }));
@@ -1396,22 +1398,23 @@ router.post('/', async (req, res) => {
     const { cliRelease } = await import('../util/cli-release.js');
     // Meter AFTER the write: a batch the server failed to store consumes no
     // quota. Never let the meter fail the sync that already succeeded.
-    try { await recordSyncUsage(agent.tenant, batchBytes + archiveBytes); }
-    catch (err) { log.warn(`sync usage record failed for ${agent.tenant}: ${err instanceof Error ? err.message : String(err)}`); }
+    const metered = recordSyncUsage(agent.tenant, batchBytes + archiveBytes)
+      .catch((err: unknown) => { log.warn(`sync usage record failed for ${agent.tenant}: ${err instanceof Error ? err.message : String(err)}`); });
     // TELL THE CLIENT WHETHER IT MAY REPORT TELEMETRY. It cannot know its own
     // plan — the entitlement lives in the control plane — so it is told here, on
     // a response it already parses, and defaults to NOT eligible when an older
     // server says nothing. The client ALSO honours the user's own opt-out, which
     // this cannot override.
-    let telemetry = false;
-    try { telemetry = await isEntitled(agent.tenant); } catch { telemetry = false; }
+    const eligible = isEntitled(agent.tenant).catch(() => false);
     // THE TENANT'S OWN ingest allowance, not the class ceiling.
     // /api/capabilities is pre-auth so it cannot know the plan, and the ceiling
     // it advertises is scaled down per tenant by the gate. A free tenant told
     // "6" asks for 6 and has 5 shed — the exact 429 storm the advertisement
     // exists to prevent. This response is authenticated, so it can be right.
-    let ingestConcurrency: number | undefined;
-    try { ingestConcurrency = await tenantIngestConcurrency(agent.tenant); } catch { /* client keeps its default */ }
+    // Without a number, the client keeps its default.
+    const allowance = tenantIngestConcurrency(agent.tenant).catch(() => undefined);
+    // The three calls read and write rows that do not depend on each other.
+    const [, telemetry, ingestConcurrency] = await Promise.all([metered, eligible, allowance]);
     // activate — it worked. The only one of the three that predicts whether a
     // tenant stays: an install that never syncs is a signup that never used the
     // product.

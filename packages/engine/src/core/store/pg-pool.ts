@@ -288,6 +288,13 @@ const CONCURRENT_INDEXES: ReadonlyArray<{ name: string; create: string; drops: r
     drops: [],
   },
   {
+    // An ingest commits a body in its row, and the body goes to object storage after the
+    // commit. This index holds only the rows whose body is still to move.
+    name: 'idx_content_to_move',
+    create: `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_content_to_move ON content_cache (tenant, id, source_type) WHERE object_key = '' AND content_bytes > 0`,
+    drops: [],
+  },
+  {
     // A list of sessions counts the unread messages of each one, and a poll takes
     // them. A session keeps its delivered messages for 30 days, and the index on
     // the receiver alone read all of them: 1.2 s for the sessions of one inbox.
@@ -716,7 +723,8 @@ export async function tenantTx<T>(pool: any, tenant: string, fn: (client: any) =
  * a tenantTx). Splits rows so the bound-parameter count stays well under
  * Postgres's 65535 limit. `conflictSql` is appended verbatim (e.g. an
  * `ON CONFLICT … DO UPDATE …`). De-dupe conflict keys BEFORE calling — a single
- * INSERT cannot hit the same ON CONFLICT key twice.
+ * INSERT cannot hit the same ON CONFLICT key twice. The result is the rows of a
+ * `RETURNING` in `conflictSql`.
  */
 export async function bulkInsert(
   client: any,
@@ -724,8 +732,9 @@ export async function bulkInsert(
   columns: string[],
   rows: unknown[][],
   conflictSql = '',
-): Promise<void> {
-  if (rows.length === 0) return;
+): Promise<any[]> {
+  const returned: any[] = [];
+  if (rows.length === 0) return returned;
   const cols = columns.length;
   const maxRows = Math.max(1, Math.floor(60000 / cols));
   const colList = columns.join(',');
@@ -737,6 +746,8 @@ export async function bulkInsert(
       for (const v of row) params.push(v);
       return '(' + columns.map((_, i) => `$${base + i + 1}`).join(',') + ')';
     });
-    await client.query(`INSERT INTO ${table} (${colList}) VALUES ${tuples.join(',')} ${conflictSql}`, params);
+    const r = await client.query(`INSERT INTO ${table} (${colList}) VALUES ${tuples.join(',')} ${conflictSql}`, params);
+    for (const row of r?.rows ?? []) returned.push(row);
   }
+  return returned;
 }

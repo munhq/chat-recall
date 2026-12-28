@@ -102,8 +102,9 @@ gzipped object and the row keeps the key, its digest and its size; rows written
 before, and every row on a deployment with no bucket, keep the body in
 `content_json`, and the read path accepts both shapes. Move existing bodies with
 `npx tsx scripts/backfill-content-to-object-store.ts` (same flags and the same
-verify-before-clearing rule). A failed object write falls back to the column, so
-a bucket outage slows a sync down rather than losing a conversation.
+verify-before-clearing rule). A sync commits a body up to 4 MB in the column first and
+moves it to the bucket after its answer. When the bucket does not answer, the body stays
+in the column, and a job of the worker moves it later (every 10 minutes).
 
 Other server-internal flags (`CHAT_RECALL_EDITION`, `_ROLE`, `_SERVER_MODE`,
 `_TENANT`, `_FEATURE_*`, `_VECTOR_PARTITIONS`, `_TELEMETRY`) tune SaaS/edition

@@ -47,6 +47,11 @@ redacted payload
 5. **Segments.** A segment is a row of `content_cache` with the source type
    `session_tail`. A body under 32 KB stays in the row, and a larger one is an object
    ("Tail segments"). The compaction job merges the segments of a quiet session.
+6. **After the answer.** The request commits a body or an archive up to 4 MB in its row
+   (`ROW_FIRST_MAX_BYTES`), and the answer goes out. The server then puts it into S3 and
+   leaves the key in the row (`moveBodiesToObjects`). A body that did not move, for example
+   after a restart, stays readable in its row, and the compaction job moves it. The
+   objects that no row names are deleted after the answer also.
 
 With no object storage, the request holds the gzipped archive in `raw_b64`. The archives
 and the bodies stay in Postgres, and the collector keeps no archive above 8 MB on the
@@ -63,6 +68,7 @@ server.
 3. **Request.** `POST /api/sync` holds `raw_key` and `raw_size`. The server locks the key
    in the transaction of the ingest, reads the object, and names that object in the row
    (`packages/server/src/services/raw-key.ts`). It does not send the bytes to S3 again.
+   The reads of the archives of one request start together, up to 4 MB in total.
 4. **End.** The last write of the transaction marks the key as read. After the commit, the
    server deletes each object that no row names: an archive that lost against a larger
    stored one, or one that the server repaired or merged.

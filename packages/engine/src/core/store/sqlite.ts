@@ -437,6 +437,8 @@ export class SqliteStore implements StorageDriver {
   // No pooling and no row-level security here, so there is no per-statement
   // transaction to save: the calls already run against one local file.
   async withTransaction<T>(fn: () => Promise<T>): Promise<T> { return fn(); }
+  /** The test driver keeps every body in its row. */
+  async moveBodiesToObjects() { return { moved: 0, failed: 0 }; }
   // No row-level security here, so nothing reads an author back.
   async itemAuthor(_id: string, _sourceType: string) { return null; }
   async sourceToolCounts() {
