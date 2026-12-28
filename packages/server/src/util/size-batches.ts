@@ -1,5 +1,8 @@
-/** The stored bytes that one batch of a request holds in memory. */
-export const BATCH_BYTES = 64 * 1024 * 1024;
+/**
+ * The bytes of the transcripts in one batch. A batch also holds the content and the
+ * computed rows of its sessions, and the heap of a pod is about 256 MB.
+ */
+export const BATCH_BYTES = 16 * 1024 * 1024;
 
 /**
  * Split rows into batches of at most `maxBytes`, in their order. A row that is

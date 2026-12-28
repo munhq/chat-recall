@@ -22,12 +22,15 @@ export interface ListItemsStore {
     sourceType: SourceType,
     limit?: number,
     offset?: number,
+    sinceMs?: number,
   ): Promise<MemoryMetadataRow[]> | MemoryMetadataRow[];
 }
 
 export interface ListItemsPagedOpts {
   /** Hard upper bound on total rows returned. */
   cap: number;
+  /** Only the rows with an mtime at or after this time (epoch ms). */
+  sinceMs?: number;
   /** Label used in the truncation warning (e.g. 'analytics'). */
   context?: string;
 }
@@ -41,9 +44,9 @@ export interface ListItemsPagedOpts {
 export async function listItemsPaged(
   store: ListItemsStore,
   type: SourceType,
-  { cap, context }: ListItemsPagedOpts,
+  { cap, context, sinceMs }: ListItemsPagedOpts,
 ): Promise<MemoryMetadataRow[]> {
-  const rows = await store.listItems(type, cap + 1, 0);
+  const rows = await store.listItems(type, cap + 1, 0, sinceMs);
   if (rows.length <= cap) return rows;
   log.warn(
     { type, cap, context: context ?? null },

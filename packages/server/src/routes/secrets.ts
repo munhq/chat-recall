@@ -267,18 +267,31 @@ router.get('/trend', async (req, res) => {
 router.get('/distinct', async (req, res) => {
   // ?include_dismissed=true to show items the user already actioned;
   // default hides them so the Action Required list stays focused on
-  // unresolved leaks. ?limit=N keeps the first N of the list.
+  // unresolved leaks. ?limit=N keeps N secrets: those that a detector verified
+  // as live come first, and then those with the most findings.
   const limit = Math.max(0, parseInt(req.query.limit as string) || 0);
   const includeDismissed = req.query.include_dismissed === 'true';
   const store = await createStore();
   try {
+    if (limit > 0) {
+      // Only the findings of the secrets in the answer leave the database.
+      const [totals, dismissals] = await Promise.all([store.secretPreviewTotals(), store.getSecretDismissals()]);
+      const shown = includeDismissed ? totals : totals.filter(s => !dismissals.has(s.preview));
+      const first = [...shown]
+        .sort((a, b) => Number(b.verified) - Number(a.verified) || b.occurrences - a.occurrences)
+        .slice(0, limit).map(s => s.preview);
+      const byPreview = new Map((await store.secretFindingsByDistinctSecret(undefined, first)).map(s => [s.preview, s]));
+      const secrets = first.flatMap(preview => byPreview.get(preview) ?? [])
+        .map(s => ({ ...s, dismissal: dismissals.get(s.preview) || null }));
+      return res.json({ secrets, dismissedCount: totals.length - shown.length });
+    }
     const [all, dismissals] = await Promise.all([store.secretFindingsByDistinctSecret(), store.getSecretDismissals()]);
     const enriched = all.map(s => ({
       ...s,
       dismissal: dismissals.get(s.preview) || null,
     }));
     const filtered = includeDismissed ? enriched : enriched.filter(s => !s.dismissal);
-    res.json({ secrets: limit > 0 ? filtered.slice(0, limit) : filtered, dismissedCount: enriched.length - filtered.length });
+    res.json({ secrets: filtered, dismissedCount: enriched.length - filtered.length });
   } finally { await store.close(); }
 });
 

@@ -144,10 +144,15 @@ export async function resolveAgainstIndex(
   }
 
   const paths = await store.listAllProjectIdPaths();
-  const counts = new Map<string, number>();
-  for (const p of await store.listProjectsSummary()) counts.set(p.project_id, p.items);
-  const busiest = (ids: string[]) =>
-    [...new Set(ids)].sort((a, b) => (counts.get(b) ?? 0) - (counts.get(a) ?? 0))[0];
+  // The counts read every item of the tenant, so only a choice between two ids reads them.
+  let counts: Map<string, number> | undefined;
+  const busiest = async (ids: string[]) => {
+    const each = [...new Set(ids)];
+    if (each.length < 2) return each[0];
+    counts ??= new Map((await store.listProjectsSummary()).map((p) => [p.project_id, p.items]));
+    const itemsOf = (id: string) => counts?.get(id) ?? 0;
+    return each.sort((a, b) => itemsOf(b) - itemsOf(a))[0];
+  };
 
   const needle = input.replace(/\/+$/, '');
 
@@ -165,7 +170,7 @@ export async function resolveAgainstIndex(
     ...paths.filter(p => p.project_path.replace(/\/+$/, '') === needle).map(p => p.project_id),
   ].filter(Boolean);
   if (sameDir.length) {
-    const hit = await attempt(busiest(sameDir));
+    const hit = await attempt(await busiest(sameDir));
     if (hit) return hit;
   }
 
@@ -186,12 +191,12 @@ export async function resolveAgainstIndex(
     .map(p => p.project_id)
     .filter(id => deriveDisplayName(id).toLowerCase() === lower);
   if (byName.length) {
-    const hit = await attempt(busiest(byName));
+    const hit = await attempt(await busiest(byName));
     if (hit) return hit;
   }
   const loose = paths.map(p => p.project_id).filter(id => id.toLowerCase().includes(lower));
   if (loose.length) {
-    const hit = await attempt(busiest(loose));
+    const hit = await attempt(await busiest(loose));
     if (hit) return hit;
   }
 

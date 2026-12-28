@@ -190,6 +190,20 @@ function behaviorSuite(label: string, setup: () => Promise<Harness>) {
       expect(await store.kvGet('scope', 'k')).toBeNull();
     });
 
+    test('itemPage gives the rows of listItems in pages', async () => {
+      for (let i = 1; i <= 5; i++) await store.setItem({ ...item(`page-${i}`), mtime: i });
+      const all = await store.listItems('plan', 100);
+      const seen: typeof all = [];
+      for (let more = true; more;) {
+        const page = await store.itemPage('plan', seen.length, 1_000);
+        expect(page.rows.length).toBeGreaterThan(0);
+        expect(page.rows.length).toBeLessThan(5);
+        seen.push(...page.rows);
+        more = page.more;
+      }
+      expect(seen.map((r) => r.id)).toEqual(all.map((r) => r.id));
+    });
+
     test('listItems / getStats / clear / delete / updateProjectPath / querySessionIndex', async () => {
       await store.setItem(item('p1'));
       await store.setItem(item('p2'));

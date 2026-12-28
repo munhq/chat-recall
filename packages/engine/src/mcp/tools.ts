@@ -409,6 +409,11 @@ export async function projectRecommendations(project?: string): Promise<{ projec
   }
 }
 
+/** The end of `work` as a call that gives its value or throws its error, so that the caller reads it later. */
+function settled<T>(work: Promise<T>): Promise<() => T> {
+  return work.then((value) => () => value, (error) => () => { throw error; });
+}
+
 async function remoteGetSoft<T>(path: string, params: Record<string, string | number | boolean | undefined | null> = {}): Promise<{ status: number; data: T | null; message?: string }> {
   const cred = requireRemote();
   const qs = new URLSearchParams();
@@ -2199,7 +2204,7 @@ Complements recall_memory_search: search finds candidates, this reads the specif
       },
       {
         name: 'recall_reclassify',
-        description: 'Re-run the memory classifier over already-indexed chunks so classifier improvements reach old data. Idempotent — only rewrites tags that actually changed.',
+        description: 'Re-run the memory classifier over already-indexed chunks so classifier improvements reach old data. Idempotent — only rewrites tags that actually changed. The sweep runs on the server after the answer; call again for the result of the last sweep.',
         inputSchema: inputSchemaOf(RecallReclassifySchema),
       },
   ];
@@ -2551,8 +2556,17 @@ async function dispatchTool(request: { params: { name: string; arguments?: unkno
         // memory-system breakdown formerly served by recall_memory_status:
         // items/chunks per source type, per tool, link count). Local
         // index-path / vector fields don't exist server-side and are dropped.
-        const status = await remoteGet<{ totalChunks: number; totalSessions: number; projects: Record<string, number> }>('/api/status');
-        const sync = await remoteGet<{ sessions: number; sourceTypes: Record<string, number>; rawArchived: number; newestSessionAgeMs: number | null }>('/api/status/sync');
+        type MemoryStatus = {
+          totalChunks: number; totalItems: number; linkCount: number;
+          bySourceType: Record<string, { items: number; chunks: number }>;
+          bySourceAndTool: Record<string, Record<string, number>>;
+        };
+        const [status, sync, memory] = await Promise.all([
+          remoteGet<{ totalChunks: number; totalSessions: number; projects: Record<string, number> }>('/api/status'),
+          remoteGet<{ sessions: number; sourceTypes: Record<string, number>; rawArchived: number; newestSessionAgeMs: number | null }>('/api/status/sync'),
+          // An older server has no /api/memory/status.
+          remoteGet<MemoryStatus>('/api/memory/status').catch(() => null),
+        ]);
 
         const lines = [
           'Chat-Recall Server Status',
@@ -2581,14 +2595,6 @@ async function dispatchTool(request: { params: { name: string; arguments?: unkno
         // Memory-system breakdown (absorbed from recall_memory_status).
         // Best-effort: an older server without /api/memory/status still gets
         // the basic status block plus the sync sourceTypes fallback.
-        type MemoryStatus = {
-          totalChunks: number; totalItems: number; linkCount: number;
-          bySourceType: Record<string, { items: number; chunks: number }>;
-          bySourceAndTool: Record<string, Record<string, number>>;
-        };
-        let memory: MemoryStatus | null = null;
-        try { memory = await remoteGet<MemoryStatus>('/api/memory/status'); } catch { /* older server */ }
-
         if (memory) {
           lines.push(`Memory items: ${memory.totalItems} · links: ${memory.linkCount}`);
           const bySource = Object.entries(memory.bySourceType || {});
@@ -3282,7 +3288,13 @@ async function dispatchTool(request: { params: { name: string; arguments?: unkno
           summary?: string;
           project_path?: string; projectPath?: string;
         };
-        const metaSoft = await remoteGetSoft<Meta>(`/api/conversations/${enc}/metadata`);
+        // One round trip for the three parts. The outcome and the links are read
+        // only when the metadata names a known session.
+        const [metaSoft, outcomeRead, relatedRead] = await Promise.all([
+          remoteGetSoft<Meta>(`/api/conversations/${enc}/metadata`),
+          settled(remoteGetSoft<Outcome>(`/api/conversations/${enc}/outcome`)),
+          settled(remoteGetSoft<Related>(`/api/conversations/${enc}/related`)),
+        ]);
         if (!metaSoft.data) {
           return { content: [{ type: 'text', text:
             metaSoft.message || (metaSoft.status === 404
@@ -3300,7 +3312,7 @@ async function dispatchTool(request: { params: { name: string; arguments?: unkno
           blockers: Array<{ kind: string; text: string }>;
           claimReaction: { claim?: { text: string }; reaction?: { text: string; markers: string[] } };
         };
-        const outcomeSoft = await remoteGetSoft<Outcome>(`/api/conversations/${enc}/outcome`);
+        const outcomeSoft = outcomeRead();
         const outcome = outcomeSoft.data; // null if 202 (not yet computed) / 404
 
         // ── Related (linked tasks/plans for this session) ─────────────
@@ -3310,8 +3322,7 @@ async function dispatchTool(request: { params: { name: string; arguments?: unkno
           projectPlans: RelatedItem[];
           projectClaudeMd: RelatedItem | null;
         };
-        const relatedSoft = await remoteGetSoft<Related>(`/api/conversations/${enc}/related`);
-        const related = relatedSoft.data;
+        const related = relatedRead().data;
         const linkedTasks = (related?.links ?? []).filter(l => l.sourceType === 'task');
 
         // ── Build output ──────────────────────────────────────────────
@@ -3527,7 +3538,13 @@ async function dispatchTool(request: { params: { name: string; arguments?: unkno
             lastWeek: { sessions: number; cost: number; cacheRate: number };
           };
         };
-        const a = await remoteGet<Analytics>('/api/analytics');
+        // The breakdown of the current week and the graph are optional: an older
+        // server without since_hours gives the all-time breakdown.
+        const [a, thisWeek, kg] = await Promise.all([
+          remoteGet<Analytics>('/api/analytics'),
+          params.weeks_back === 0 ? remoteGet<Analytics>('/api/analytics?since_hours=168').catch(() => null) : null,
+          remoteGet<{ entities: number; current_facts: number; relationship_types: string[] }>('/api/kg/stats').catch(() => null),
+        ]);
 
         // Resolve which week the caller asked for. weeks_back 0/1 map directly
         // to periodComparison; older weeks come from the weeklyTrends series
@@ -3595,14 +3612,8 @@ async function dispatchTool(request: { params: { name: string; arguments?: unkno
 
         // Project/model breakdowns: genuinely week-scoped for the current
         // week, all-time (and labelled so) for historical weeks.
-        let breakdown: Pick<Analytics, 'projects' | 'models'> = a;
-        let breakdownLabel = 'all-time';
-        if (params.weeks_back === 0) {
-          try {
-            breakdown = await remoteGet<Analytics>('/api/analytics?since_hours=168');
-            breakdownLabel = 'this week';
-          } catch { /* older server without since_hours — keep all-time */ }
-        }
+        const breakdown: Pick<Analytics, 'projects' | 'models'> = thisWeek ?? a;
+        const breakdownLabel = thisWeek ? 'this week' : 'all-time';
 
         if (breakdown.projects.length > 0) {
           lines.push(`## Top Projects (${breakdownLabel})\n`);
@@ -3623,14 +3634,11 @@ async function dispatchTool(request: { params: { name: string; arguments?: unkno
         }
 
         // Knowledge-graph snapshot (server-side) — re-added from the local digest.
-        try {
-          const kg = await remoteGet<{ entities: number; current_facts: number; relationship_types: string[] }>('/api/kg/stats');
-          if (kg.entities > 0) {
-            lines.push('## Knowledge Graph\n');
-            lines.push(`${kg.entities} entities · ${kg.current_facts} current facts · ${kg.relationship_types.length} relationship types`);
-            lines.push('');
-          }
-        } catch { /* kg optional */ }
+        if (kg && kg.entities > 0) {
+          lines.push('## Knowledge Graph\n');
+          lines.push(`${kg.entities} entities · ${kg.current_facts} current facts · ${kg.relationship_types.length} relationship types`);
+          lines.push('');
+        }
 
         return { content: [{ type: 'text', text: lines.join('\n') }] };
       }
@@ -4135,12 +4143,14 @@ async function dispatchTool(request: { params: { name: string; arguments?: unkno
         const rows: Array<{ scope: string; rec: EngineRec }> = [];
         // Account scope is unconditional: it needs no code index, so this tool
         // still answers on a machine that has never run codeindex.
-        const acct = await remoteGet<{ recommendations: EngineRec[] }>('/api/recommendations');
+        const [acct, byProject] = await Promise.all([
+          remoteGet<{ recommendations: EngineRec[] }>('/api/recommendations'),
+          params.include_projects ? projectRecommendations(params.project) : { projects: [], note: undefined },
+        ]);
         for (const rec of partitionRecs(acct.recommendations ?? []).instruction) {
           rows.push({ scope: 'account', rec });
         }
 
-        const byProject = params.include_projects ? await projectRecommendations(params.project) : { projects: [] };
         for (const { projectId, recommendations } of byProject.projects) {
           for (const rec of partitionRecs(recommendations).instruction) rows.push({ scope: projectId, rec });
         }
@@ -5578,8 +5588,15 @@ async function dispatchTool(request: { params: { name: string; arguments?: unkno
       case 'recall_reclassify': {
         RecallReclassifySchema.parse(args ?? {});
         requireRemote();
-        const r = await remotePost<{ message?: string; scanned?: number; updated?: number; error?: string }>('/api/memory/reclassify', {});
+        const r = await remotePost<{ message?: string; scanned?: number; updated?: number; error?: string; running?: boolean; last?: { scanned: number; updated: number; finishedAt: number } | null }>('/api/memory/reclassify', {});
         if (r.error) return { content: [{ type: 'text', text: `Reclassify unavailable: ${r.error}` }] };
+        if (r.running) {
+          const last = r.last
+            ? ` The last sweep ended at ${new Date(r.last.finishedAt).toISOString()}: scanned ${r.last.scanned}, updated ${r.last.updated}.`
+            : '';
+          return { content: [{ type: 'text', text: `${r.message ?? 'Reclassify sweep started'}. It runs on the server.${last}` }] };
+        }
+        // An older server answers when its sweep is complete.
         return { content: [{ type: 'text', text: `${r.message ?? 'Reclassify complete'} — scanned ${r.scanned ?? 0}, updated ${r.updated ?? 0}.` }] };
       }
 

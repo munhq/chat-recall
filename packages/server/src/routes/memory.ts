@@ -14,6 +14,7 @@ import { MemoryService } from '../services/memory.js';
 import { createStore, classifyChunk } from '../imports.js';
 import type { SourceType } from '../imports.js';
 import { createLogger } from '@chat-recall/engine/core/logger.js';
+import { currentTenant } from '@chat-recall/engine/core/store/tenant-context.js';
 import { TenantTtlCache } from '../util/tenant-cache.js';
 import { tenantLimits, searchWindow, windowMeta } from '../util/billing.js';
 import { countLockedOlder } from './search.js';
@@ -44,7 +45,7 @@ const log = createLogger('memory');
  * has already said no.
  */
 export function scopeOpenTasks(
-  tasks: Array<{ projectId?: string | null; status: string; linkedFindingId?: string | null }>,
+  tasks: Array<{ projectId?: string | null; status: string; linked: boolean; count: number }>,
   projectFilter?: string,
 ): { total: number; auto: number; scope?: string } {
   const needle = projectFilter?.toLowerCase();
@@ -54,10 +55,11 @@ export function scopeOpenTasks(
       return pid === '' || pid.includes(needle);
     })
     : tasks;
-  const open = inScope.filter((t) => t.status !== 'done' && t.status !== 'rejected');
+  const open = inScope.filter((t) => t.status !== 'done' && t.status !== 'rejected' && t.status !== 'closed');
+  const sum = (some: typeof open) => some.reduce((n, t) => n + t.count, 0);
   return {
-    total: open.length,
-    auto: open.filter((t) => t.linkedFindingId).length,
+    total: sum(open),
+    auto: sum(open.filter((t) => t.linked)),
     ...(projectFilter ? { scope: projectFilter } : {}),
   };
 }
@@ -329,10 +331,24 @@ router.post('/reindex', async (req, res) => {
   }
 });
 
+interface ReclassifyResult { scanned: number; updated: number; finishedAt: number }
+/** The sweeps that run in this process and the results of the last ones, by tenant. */
+const reclassifyRuns = new Map<string, Promise<void>>();
+const reclassifyResults = new Map<string, ReclassifyResult>();
+
 // POST /api/memory/reclassify — re-run the current classifier over already-
 // indexed chunks so classifier improvements reach old data (the reclassify
 // sweep). Idempotent; only rewrites tags that actually changed.
+//
+// The sweep reads every chunk of the tenant: 1.2 s for 40,000 chunks, and no
+// answer in 5 s on a busy runner. So the request starts it and answers 202. A
+// request during a sweep starts no second one. `last` is the result of the last
+// sweep in this process.
 router.post('/reclassify', async (req, res) => {
+  const tenant = currentTenant() ?? 'default';
+  const answer = (message: string) =>
+    res.status(202).json({ message, running: true, last: reclassifyResults.get(tenant) ?? null });
+  if (reclassifyRuns.has(tenant)) return answer('A reclassify sweep is in progress');
   try {
     const { createStore } = await import('../imports.js');
     // A LEAKED STORE, ON EVERY EXIT PATH. This opened a store and closed it
@@ -347,15 +363,26 @@ router.post('/reclassify', async (req, res) => {
       reclassifyChunks?: (batch?: number) => Promise<{ scanned: number; updated: number }>;
       close: () => Promise<void>;
     };
-    try {
-      if (typeof store.reclassifyChunks !== 'function') {
-        return res.status(501).json({ error: 'reclassify not supported by this storage backend' });
-      }
-      const result = await store.reclassifyChunks();
-      res.json({ message: 'Reclassify sweep complete', ...result });
-    } finally {
+    if (typeof store.reclassifyChunks !== 'function') {
       await store.close();
+      return res.status(501).json({ error: 'reclassify not supported by this storage backend' });
     }
+    // A second request can come during the wait for the store.
+    if (reclassifyRuns.has(tenant)) {
+      await store.close();
+      return answer('A reclassify sweep is in progress');
+    }
+    const sweep = store.reclassifyChunks()
+      .then((result) => {
+        reclassifyResults.set(tenant, { ...result, finishedAt: Date.now() });
+        log.info({ tenant, ...result }, 'reclassify sweep complete');
+      })
+      .catch((err: unknown) => log.error({ err, tenant }, 'reclassify sweep failed'))
+      .finally(() => store.close())
+      .catch((err: unknown) => log.error({ err, tenant }, 'reclassify store close failed'))
+      .finally(() => { reclassifyRuns.delete(tenant); });
+    reclassifyRuns.set(tenant, sweep);
+    answer('Reclassify sweep started');
   } catch (error) {
     log.error({ err: error }, 'memory reclassify error');
     res.status(500).json({ error: error instanceof Error ? error.message : 'Reclassify failed' });
@@ -448,8 +475,7 @@ router.get('/wake-up', async (req, res) => {
     // asking. Best-effort: the sqlite test driver has no board and returns [].
     let openTasks: { total: number; auto: number; scope?: string } | undefined;
     try {
-      const tasks = await store.listTeamTasks({});
-      openTasks = scopeOpenTasks(tasks, projectFilter);
+      openTasks = scopeOpenTasks(await store.teamTaskCounts(), projectFilter);
     } catch { /* board unavailable — wake-up still answers */ }
 
     // RECOMMENDATIONS RIDE ALONG TOO, and this is the point of the bundle.

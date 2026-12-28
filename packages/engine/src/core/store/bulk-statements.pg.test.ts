@@ -16,7 +16,7 @@ const opts = { backend: 'postgres', databaseUrl: PG_URL, tenant: T } as never;
   let store: Awaited<ReturnType<typeof createStore>>;
   let admin: pg.Pool;
   const TABLES = ['kg_triples', 'kg_entities', 'team_tasks', 'memory_chunks', 'memory_metadata',
-    'code_findings', 'code_hotspots', 'code_actions', 'code_projects', 'session_tombstones'];
+    'code_findings', 'code_hotspots', 'code_actions', 'code_projects', 'session_tombstones', 'secret_findings'];
 
   const session = (id: string, projectId: string, mtime: number) => store.setItem({
     id, sourceType: 'session', title: id, projectPath: '/home/user/code/example', projectId,
@@ -109,6 +109,75 @@ const opts = { backend: 'postgres', databaseUrl: PG_URL, tenant: T } as never;
     expect(signals.get('a')?.hotspots).toEqual([]);
     expect(signals.get('b')?.hotspots.map((h) => h.file)).toEqual(['z.ts']);
     expect(signals.get('b')?.sessionIds).toEqual([]);
+  });
+
+  describe('a read of more than 500 rows', () => {
+    const N = 1_203;
+    const PLAIN = { id: 'wide-7', preview: 'a, "quoted"\n{line}\\' };
+    beforeAll(async () => {
+      await admin.query(
+        `INSERT INTO memory_metadata (tenant, id, source_type, title, project_id, content_preview, mtime, indexed_at, extra_json)
+         SELECT $1, 'wide-'||g, 'plan', 'title '||g, 'git:example.com/acme/wide', CASE WHEN g=7 THEN $2 ELSE '' END, g, g, '{"n":'||g||'}'
+           FROM generate_series(1, ${N}) g`, [T, PLAIN.preview]);
+    });
+
+    test('gives each row, its values and the order of the rows', async () => {
+      const rows = await store.listItems('plan', 10_000);
+      expect(rows.map((r) => r.mtime)).toEqual(Array.from({ length: N }, (_, i) => N - i));
+      expect(rows.find((r) => r.id === PLAIN.id)).toEqual((await store.listItems('plan', 10, N - 10)).find((r) => r.id === PLAIN.id));
+      expect(rows.find((r) => r.id === PLAIN.id)!.content_preview).toBe(PLAIN.preview);
+    });
+
+    test('is correct when a value holds the separator', async () => {
+      await admin.query(`UPDATE memory_metadata SET title=E'a\\x1fb' WHERE tenant=$1 AND id='wide-9'`, [T]);
+      const rows = await store.listItems('plan', 10_000);
+      expect(rows).toHaveLength(N);
+      expect(rows.find((r) => r.id === 'wide-9')!.title).toBe('a\x1fb');
+    });
+
+    test('keeps null, numbers and booleans', async () => {
+      const id = await store.createTeamTask({ title: 'linked', createdBy: 'alice', linkedFindingId: 'cf_1' });
+      const [card] = (await store.teamTasksByFindingIds()).filter((t) => t.id === id.id);
+      expect(card).toEqual((await store.getTeamTask(id.id))!.task);
+      expect(card.due).toBeNull();
+    });
+
+    test('ends a page at the limit of bytes and tells whether rows follow', async () => {
+      const first = await store.itemPage('plan', 0, 1);
+      expect(first.rows.map((r) => r.mtime)).toEqual([N]);
+      expect(first.more).toBe(true);
+      const seen: number[] = [];
+      for (let more = true; more;) {
+        const page = await store.itemPage('plan', seen.length, 100_000);
+        seen.push(...page.rows.map((r) => r.mtime));
+        more = page.more;
+      }
+      expect(seen).toEqual(Array.from({ length: N }, (_, i) => N - i));
+    });
+  });
+
+  test('the board counts its cards by project, state and link', async () => {
+    const projectId = 'git:example.com/acme/counts';
+    await store.createTeamTask({ title: 'one', projectId, createdBy: 'alice' });
+    await store.createTeamTask({ title: 'two', projectId, createdBy: 'alice' });
+    await store.createTeamTask({ title: 'three', projectId, createdBy: 'alice', linkedFindingId: 'cf_2' });
+    const rows = (await store.teamTaskCounts()).filter((r) => r.projectId === projectId);
+    expect(rows.sort((a, b) => b.count - a.count)).toEqual([
+      { projectId, status: 'todo', linked: false, count: 2 },
+      { projectId, status: 'todo', linked: true, count: 1 },
+    ]);
+  });
+
+  test('the findings of two secrets are the findings of these two', async () => {
+    await session('leak', 'git:example.com/acme/example-app', 5);
+    await admin.query(
+      `INSERT INTO secret_findings (tenant, session_id, detector, rule, line, preview, scanned_at)
+       SELECT $1, 'leak', 'regex', 'rule', g, 'preview-'||g, g FROM generate_series(1, 5) g`, [T]);
+    const all = await store.secretFindingsByDistinctSecret();
+    const two = await store.secretFindingsByDistinctSecret(undefined, ['preview-2', 'preview-4']);
+    expect(two.map((s) => s.preview).sort()).toEqual(['preview-2', 'preview-4']);
+    for (const secret of two) expect(secret).toEqual(all.find((s) => s.preview === secret.preview));
+    await admin.query(`DELETE FROM secret_findings WHERE tenant=$1`, [T]);
   });
 
   test('a lifted tombstone is named, and an id with no tombstone is not', async () => {

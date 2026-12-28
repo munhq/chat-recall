@@ -26,6 +26,8 @@ vi.mock('../imports.js', () => ({
       if (state.throwOnList && state.purged.length > 0) throw new Error('boom');
       return state.rows.slice(offset, offset + limit);
     },
+    // Two rows in a page, so an export of three rows reads a second page.
+    itemPage: async (_type: string, offset: number) => ({ rows: state.rows.slice(offset, offset + 2), more: state.rows.length > offset + 2 }),
     purgeSession: async (id: string) => {
       state.purged.push(id);
       state.rows = state.rows.filter((r) => r.id !== id);

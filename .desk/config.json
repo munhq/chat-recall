@@ -1065,11 +1065,10 @@
       "POST /api/memory/reclassify": {
         "queries": 174,
         "blocks": 45000,
-        "p95Ms": 2000,
         "grows": [
           "queries"
         ],
-        "reason": "The request reads every chunk of the tenant (#81)"
+        "reason": "The request starts a sweep that reads every chunk of the tenant (#81)"
       },
       "POST /api/memory/reindex": {},
       "POST /api/memory/search": {
@@ -1255,11 +1254,10 @@
       "TOOL recall_reclassify": {
         "queries": 173,
         "blocks": 45000,
-        "p95Ms": 2000,
         "grows": [
           "queries"
         ],
-        "reason": "The request reads every chunk of the tenant (#81)"
+        "reason": "The request starts a sweep that reads every chunk of the tenant (#81)"
       },
       "TOOL recall_recommendation_apply": {
         "blocks": 1400,

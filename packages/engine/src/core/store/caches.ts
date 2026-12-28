@@ -49,7 +49,7 @@ export interface MetadataCacheDriver {
   getRawComputeRow: AsyncMethod<MetadataCache['getRawComputeRow']>;
   /**
    * The rows of one kind for many sessions, in the order of the ids. A session
-   * with no row is left out. Postgres sends them in batches of about 64 MB, so a
+   * with no row is left out. Postgres sends them in batches of about 8 MB, so a
    * tenant with large diffs does not fill the memory of the server.
    */
   rawComputeRows(sessionIds: readonly string[], kind: string): AsyncIterable<RawComputeRow>;
@@ -76,8 +76,11 @@ export interface MetadataCacheDriver {
 
 export interface RawComputeRow { session_id: string; mtime: number; payload_json: string | null; payload_gz: Buffer | null }
 
-/** The payload bytes that one statement of rawComputeRows sends. */
-const COMPUTE_BATCH_BYTES = 64 * 1024 * 1024;
+/**
+ * The stored bytes that one statement of rawComputeRows sends. A caller unpacks one
+ * row at a time, and a payload has 20,000,000 characters at most (setCompute).
+ */
+const COMPUTE_BATCH_BYTES = 8 * 1024 * 1024;
 
 type MArgs<M extends keyof MetadataCache> = MetadataCache[M] extends (...a: infer A) => any ? A : never;
 

@@ -93,6 +93,8 @@ export interface TeamTask {
   createdAt: number;
   updatedAt: number;
 }
+/** The number of cards of one project with one status. `linked` says whether they come from a finding. */
+export interface TeamTaskCount { projectId: string; status: TeamTaskStatus; linked: boolean; count: number; }
 export interface TeamTaskComment { id: string; taskId: string; authorSub: string; body: string; createdAt: number; }
 
 /**
@@ -254,6 +256,12 @@ export interface CodeProjectSignals {
   sessionIds: string[];
 }
 
+/** The bytes that `itemPage` counts for the short columns of a row. */
+export const ITEM_ROW_BYTES = 400;
+/** The bytes of a row, as `itemPage` counts them. */
+export const itemBytes = (row: MemoryMetadataRow): number =>
+  ITEM_ROW_BYTES + Buffer.byteLength(row.extra_json) + Buffer.byteLength(row.content_preview);
+
 export interface StorageDriver {
   // ── metadata / items ──
   setItem: AsyncMethod<MemoryStore['setItem']>;
@@ -265,6 +273,11 @@ export interface StorageDriver {
   listDiaryEntries(agent: string, limit: number): Promise<MemoryMetadataRow[]>;
   needsUpdate: AsyncMethod<MemoryStore['needsUpdate']>;
   listItems: AsyncMethod<MemoryStore['listItems']>;
+  /**
+   * The rows of `listItems` from `offset`, up to about `maxBytes` of text and at
+   * least one row. `more` tells whether rows follow.
+   */
+  itemPage(sourceType: SourceType, offset: number, maxBytes: number): Promise<{ rows: MemoryMetadataRow[]; more: boolean }>;
   listItemsByProject: AsyncMethod<MemoryStore['listItemsByProject']>;
   listItemsByProjectId: AsyncMethod<MemoryStore['listItemsByProjectId']>;
   listAllProjectIdPaths: AsyncMethod<MemoryStore['listAllProjectIdPaths']>;
@@ -301,6 +314,8 @@ export interface StorageDriver {
    * open cards come before the closed ones.
    */
   listTeamTasks(opts?: { projectId?: string; project?: string; assigneeSub?: string; status?: TeamTaskStatus; linkedSessionIds?: readonly string[]; limit?: number }): Promise<TeamTask[]>;
+  /** The numbers of cards, counted by the database. */
+  teamTaskCounts(): Promise<TeamTaskCount[]>;
   /** `comments` limits the answer to the newest ones. */
   getTeamTask(id: string, opts?: { comments?: number }): Promise<{ task: TeamTask; comments: TeamTaskComment[] } | null>;
   updateTeamTask(id: string, patch: UpdateTeamTaskPatch): Promise<TeamTask | null>;
@@ -423,7 +438,7 @@ export interface StorageDriver {
   appendSessionTails(rows: Array<{ sessionId: string; seq: number; mtime: number; tail: import('./session-tails.js').TailBody }>): Promise<void>;
   /**
    * The raw archives of many sessions, in the order of the ids. Postgres sends
-   * them in batches of about 64 MB. A session with no archive is left out.
+   * them in batches of about 8 MB. A session with no archive is left out.
    */
   rawSessions(sessionIds: readonly string[]): AsyncIterable<RawSessionArchive>;
   /**
@@ -542,6 +557,8 @@ export interface StorageDriver {
 
   // ── tombstones / purge ──
   addTombstone: AsyncMethod<MemoryStore['addTombstone']>;
+  /** Each session with its time, newest first. */
+  listSessionTimes(): Promise<Array<{ id: string; mtime: number }>>;
   listTombstones: AsyncMethod<MemoryStore['listTombstones']>;
   removeTombstone: AsyncMethod<MemoryStore['removeTombstone']>;
   purgeSession: AsyncMethod<MemoryStore['purgeSession']>;

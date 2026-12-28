@@ -168,8 +168,7 @@ router.get('/', async (req, res) => {
 
     // Iterate ALL session items from MemoryStore (Claude + Gemini + OpenCode + Codex).
     // The helper caps the read at 10k and log.warns when a tenant exceeds the cap (analytics truncated, newest kept).
-    const allItems = (await listItemsPaged(store, 'session' as SourceType, { cap: 10_000, context: 'analytics' }))
-      .filter(i => !sinceMs || (i.mtime ?? 0) >= sinceMs);
+    const allItems = await listItemsPaged(store, 'session' as SourceType, { cap: 10_000, context: 'analytics', sinceMs: sinceMs ?? undefined });
     // Also get Claude sessions from filesystem for those not yet in the store
     const storeIds = new Set(allItems.map(i => i.id));
     const claudeOnlyEntries: Array<{ sessionId: string; filePath: string; projectPath: string; created: string; modified: string; fileMtime: number }> = [];

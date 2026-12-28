@@ -653,9 +653,10 @@ export class MemoryStore {
    * never leave the database.
    *
    * `projectPath` keeps the secrets with a finding in a session of that path.
-   * Each one keeps its sessions in the other projects.
+   * Each one keeps its sessions in the other projects. `previews` keeps the
+   * secrets that it names.
    */
-  secretFindingsByDistinctSecret(projectPath?: string): Array<{
+  secretFindingsByDistinctSecret(projectPath?: string, previews?: readonly string[]): Array<{
     preview: string;
     rules: Array<{ detector: string; rule: string }>;
     detectors: string[];
@@ -679,7 +680,8 @@ export class MemoryStore {
           SELECT f.preview FROM secret_findings f
           JOIN memory_metadata s ON s.id = f.session_id AND s.source_type='session'
           WHERE s.project_path = @projectPath))
-    `).all({ projectPath: projectPath ?? null }) as Array<{ preview: string; detector: string; rule: string; session_id: string; line: number; scanned_at: number; verified: number | null; project_path: string }>;
+        AND (@previews IS NULL OR sf.preview IN (SELECT value FROM json_each(@previews)))
+    `).all({ projectPath: projectPath ?? null, previews: previews ? JSON.stringify(previews) : null }) as Array<{ preview: string; detector: string; rule: string; session_id: string; line: number; scanned_at: number; verified: number | null; project_path: string }>;
 
     type Acc = {
       preview: string;

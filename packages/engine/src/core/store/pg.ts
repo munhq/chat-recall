@@ -20,11 +20,11 @@ import type {
   SourceType, MemoryItem, MemoryLink, MemoryChunk, MemoryMetadataRow, MemoryLinkRow, MemorySearchResult,
 } from '../../types/memory.js';
 import type {
-  StorageDriver, RawSessionArchive, TopicSessions, TeamTask, TeamTaskComment, CreateTeamTaskInput, UpdateTeamTaskPatch,
+  StorageDriver, RawSessionArchive, TopicSessions, TeamTask, TeamTaskComment, TeamTaskCount, CreateTeamTaskInput, UpdateTeamTaskPatch,
   LiveSession, LiveSessionUpdate, SessionMessage, SendSessionMessagesInput,
   CodeProjectSignals,
 } from './driver.js';
-import { SessionOwnedElsewhereError, isFolderAddress, normalizeFolder, LIVE_SESSION_STALE_MS } from './driver.js';
+import { ITEM_ROW_BYTES, itemBytes, SessionOwnedElsewhereError, isFolderAddress, normalizeFolder, LIVE_SESSION_STALE_MS } from './driver.js';
 import { isPresenceSession, isMessageKind, DEFAULT_MESSAGE_KIND } from '../session-messages.js';
 import { resolveProjectId } from '../project-resolver.js';
 import { METADATA_VERSION } from '../model-pricing.js';
@@ -48,7 +48,7 @@ type Ret<M extends keyof MemoryStore> = MemoryStore[M] extends (...a: any) => in
 export function intMs(x: unknown): number { return Math.floor(Number(x) || 0); }
 
 /** (database, tenant) pairs whose row this process has already written. */
-const TENANT_BOOTSTRAPPED = new Set<string>();
+const TENANT_BOOTSTRAPPED = new Map<string, Promise<unknown>>();
 
 /**
  * How many trigram candidates the typo fallback will rank.
@@ -85,11 +85,36 @@ const TRGM_CANDIDATE_CAP = 2000;
  */
 const FTS_CANDIDATE_CAP = 500;
 
+/** The rows in one part of `qrWide`. A read of more rows than this one uses it. */
+const WIDE_ROWS = 500;
+
+/** How `qrWide` reads the text of a column. */
+type WideColumns = Record<string, 'text' | 'number' | 'boolean'>;
+const WIDE_VALUE = { text: (v: string) => v, number: Number, boolean: (v: string) => v === 'true' };
+
+const ITEM_COLUMNS: WideColumns = {
+  id: 'text', source_type: 'text', title: 'text', project_path: 'text', project_id: 'text',
+  content_preview: 'text', file_path: 'text', mtime: 'number', indexed_at: 'number', extra_json: 'text',
+};
+/** The columns that `rowToTeamTask` reads. */
+const TASK_COLUMNS: WideColumns = {
+  id: 'text', project_id: 'text', title: 'text', description: 'text', status: 'text', assignee_sub: 'text',
+  created_by: 'text', blocks: 'text', blocked_by: 'text', linked_session_id: 'text', linked_finding_id: 'text',
+  linked_finding_identity: 'text', closed_reason: 'text', done_evidence_json: 'text', due: 'number',
+  created_at: 'number', updated_at: 'number',
+};
+/** The columns that `pgRowToCodeFinding` reads. */
+const CODE_FINDING_COLUMNS: WideColumns = {
+  id: 'text', project_id: 'text', category: 'text', severity: 'text', file: 'text', line: 'number', rule: 'text',
+  title: 'text', snippet: 'text', why: 'text', agent_prompt: 'text', status: 'text', first_seen_at: 'number',
+  last_seen_at: 'number', extra_json: 'text',
+};
+
 /** The databases whose search index this process has checked. */
 const INDEX_CHECKED = new Set<string>();
 
 /** The archive bytes that one statement of rawSessions sends. */
-const RAW_BATCH_BYTES = 64 * 1024 * 1024;
+const RAW_BATCH_BYTES = 8 * 1024 * 1024;
 
 /**
  * The sessions that the viewer can see, read one time. A join on memory_metadata
@@ -153,10 +178,16 @@ export class PgStore implements StorageDriver {
     // (BEGIN, two set_config, the INSERT, COMMIT) to insert a row that was
     // already there, and one PgBouncer checkout out of a pool of 20.
     const bootKey = `${this.databaseUrl}\u0000${this.tenant}`;
-    if (!TENANT_BOOTSTRAPPED.has(bootKey)) {
-      await this.q(`INSERT INTO tenants (tenant, display_name, created_at) VALUES ($1, $1, $2) ON CONFLICT DO NOTHING`, [this.tenant, Date.now()]);
-      TENANT_BOOTSTRAPPED.add(bootKey);
+    //
+    // Requests that start at the same time share the insert. The next store tries
+    // again after an insert that failed.
+    let inserted = TENANT_BOOTSTRAPPED.get(bootKey);
+    if (!inserted) {
+      inserted = this.q(`INSERT INTO tenants (tenant, display_name, created_at) VALUES ($1, $1, $2) ON CONFLICT DO NOTHING`, [this.tenant, Date.now()]);
+      TENANT_BOOTSTRAPPED.set(bootKey, inserted);
+      inserted.catch(() => TENANT_BOOTSTRAPPED.delete(bootKey));
     }
+    await inserted;
   }
 
   /**
@@ -282,6 +313,38 @@ export class PgStore implements StorageDriver {
     const r = await tenantQueryRo(this.roPool, this.pool, this.tenant, sql, params);
     return r.rows;
   }
+  /**
+   * A read of many rows. PostgreSQL joins the values of a column for WIDE_ROWS rows
+   * into one text, and this function splits it. node-postgres makes one message and
+   * one parse for each row: 22 ms of processor time for 10,000 sessions, and 11 ms
+   * with this read. The rows and their order are those of `qr`. `columns` names each
+   * column that the caller reads. `primary` reads from the write pool.
+   */
+  private async qrWide(sql: string, params: unknown[], columns: WideColumns, { primary = false } = {}): Promise<any[]> {
+    const run = (text: string) => (primary ? this.q(text, params) : this.qr(text, params));
+    const names = Object.keys(columns);
+    const texts = names.map((name) => `string_agg(COALESCE(${name}::text, E'\\x1e'), E'\\x1f') AS ${name}`);
+    const parts = await run(
+      `SELECT ${texts.join(', ')}, string_agg(wide_place::text, ',') AS wide_place
+         FROM (SELECT t.*, row_number() OVER () - 1 AS wide_place FROM (${sql}) t) placed
+        GROUP BY wide_place / ${WIDE_ROWS}`);
+    const split = parts.map((part) => ({
+      places: part.wide_place.split(','),
+      values: names.map((name): string[] => part[name].split('\x1f')),
+    }));
+    // A value that holds the separator gives its column too many values. The plain read then answers.
+    if (split.some(({ places, values }) => values.some((column) => column.length !== places.length))) return run(sql);
+    const read = names.map((name) => WIDE_VALUE[columns[name]]);
+    const rows: any[] = [];
+    for (const { places, values } of split) {
+      for (let i = 0; i < places.length; i++) {
+        const row: Record<string, unknown> = {};
+        for (let k = 0; k < names.length; k++) row[names[k]] = values[k][i] === '\x1e' ? null : read[k](values[k][i]);
+        rows[Number(places[i])] = row;
+      }
+    }
+    return rows;
+  }
   private async one(sql: string, params: unknown[] = []): Promise<any> {
     return (await this.q(sql, params))[0];
   }
@@ -383,10 +446,23 @@ export class PgStore implements StorageDriver {
   async listItems(sourceType: SourceType, limit = 100, offset = 0, sinceMs?: number): Promise<MemoryMetadataRow[]> {
     // `sinceMs` is the free tier's list window (mtime >= floor); undefined keeps
     // the unwindowed query byte-identical for paid/self-host callers.
+    const read = (sql: string, params: unknown[]) => (limit > WIDE_ROWS ? this.qrWide(sql, params, ITEM_COLUMNS) : this.qr(sql, params));
     if (sinceMs && Number.isFinite(sinceMs)) {
-      return this.qr(`SELECT ${PgStore.COLS} FROM memory_metadata WHERE tenant=$1 AND source_type=$2 AND mtime>=$3 ORDER BY mtime DESC LIMIT $4 OFFSET $5`, [this.t, sourceType, sinceMs, limit, offset]);
+      return read(`SELECT ${PgStore.COLS} FROM memory_metadata WHERE tenant=$1 AND source_type=$2 AND mtime>=$3 ORDER BY mtime DESC LIMIT $4 OFFSET $5`, [this.t, sourceType, sinceMs, limit, offset]);
     }
-    return this.qr(`SELECT ${PgStore.COLS} FROM memory_metadata WHERE tenant=$1 AND source_type=$2 ORDER BY mtime DESC LIMIT $3 OFFSET $4`, [this.t, sourceType, limit, offset]);
+    return read(`SELECT ${PgStore.COLS} FROM memory_metadata WHERE tenant=$1 AND source_type=$2 ORDER BY mtime DESC LIMIT $3 OFFSET $4`, [this.t, sourceType, limit, offset]);
+  }
+
+  async itemPage(sourceType: SourceType, offset: number, maxBytes: number): Promise<{ rows: MemoryMetadataRow[]; more: boolean }> {
+    // `upto` is the text up to and with a row, so a page always holds its first row.
+    const rows: MemoryMetadataRow[] = await this.qrWide(
+      `SELECT ${PgStore.COLS}
+         FROM (SELECT i.*, sum(bytes) OVER (ROWS UNBOUNDED PRECEDING) AS upto
+                 FROM (SELECT ${PgStore.COLS}, ${ITEM_ROW_BYTES} + octet_length(extra_json) + octet_length(content_preview) AS bytes
+                         FROM memory_metadata WHERE tenant=$1 AND source_type=$2 ORDER BY mtime DESC OFFSET $3) i) sized
+        WHERE upto - bytes < $4`, [this.t, sourceType, offset, maxBytes], ITEM_COLUMNS);
+    // The read ended at the limit, or at the last row.
+    return { rows, more: rows.reduce((bytes, row) => bytes + itemBytes(row), 0) >= maxBytes };
   }
 
   async listItemsByProject(sourceType: SourceType, projectPath: string, limit = 10): Promise<MemoryMetadataRow[]> {
@@ -424,7 +500,8 @@ export class PgStore implements StorageDriver {
   }
 
   async listAllSessionsForPrecompute(): Promise<Ret<'listAllSessionsForPrecompute'>> {
-    const rows = await this.qr(`SELECT id, mtime, (extra_json::jsonb->>'tool') AS tool FROM memory_metadata WHERE tenant=$1 AND source_type='session' ORDER BY mtime DESC`, [this.t]);
+    const rows = await this.qrWide(`SELECT id, mtime, (extra_json::jsonb->>'tool') AS tool FROM memory_metadata WHERE tenant=$1 AND source_type='session' ORDER BY mtime DESC`, [this.t],
+      { id: 'text', mtime: 'number', tool: 'text' });
     return rows.map(r => ({ id: r.id, mtime: r.mtime || 0, tool: r.tool || 'claude' })) as any;
   }
 
@@ -558,13 +635,21 @@ export class PgStore implements StorageDriver {
     if (opts.linkedSessionIds) { params.push(opts.linkedSessionIds); where.push(`linked_session_id = ANY($${params.length})`); }
     let order = 'updated_at DESC';
     if (opts.limit) { params.push(opts.limit); order = `(status IN ('done','rejected','closed')), updated_at DESC LIMIT $${params.length}`; }
-    const rows = await this.qr(`SELECT * FROM team_tasks WHERE ${where.join(' AND ')} ORDER BY ${order}`, params);
+    const rows = await this.qrWide(`SELECT * FROM team_tasks WHERE ${where.join(' AND ')} ORDER BY ${order}`, params, TASK_COLUMNS);
     return rows.map((r) => this.rowToTeamTask(r));
+  }
+
+  async teamTaskCounts(): Promise<TeamTaskCount[]> {
+    const rows = await this.qr(
+      `SELECT project_id, status, COALESCE(linked_finding_id, '') <> '' AS linked, COUNT(*)::int AS n
+         FROM team_tasks WHERE tenant=$1 GROUP BY 1, 2, 3`, [this.t]);
+    return rows.map((r: any) => ({ projectId: r.project_id, status: r.status, linked: r.linked, count: r.n }));
   }
 
   async getTeamTask(id: string, opts: { comments?: number } = {}): Promise<{ task: TeamTask; comments: TeamTaskComment[] } | null> {
     const t = await this.one(`SELECT * FROM team_tasks WHERE tenant=$1 AND id=$2`, [this.t, id]);
     if (!t) return null;
+    if (opts.comments === 0) return { task: this.rowToTeamTask(t), comments: [] };
     // The newest comments, in the order in which people wrote them.
     const comments = (await this.qr(
       `SELECT * FROM (SELECT * FROM team_task_comments WHERE tenant=$1 AND task_id=$2 ORDER BY created_at DESC LIMIT $3) newest ORDER BY created_at ASC`,
@@ -600,7 +685,7 @@ export class PgStore implements StorageDriver {
     if (ids && ids.length === 0) return [];
     const rows = ids
       ? await this.qr(`SELECT * FROM team_tasks WHERE tenant=$1 AND linked_finding_id = ANY($2)`, [this.t, ids])
-      : await this.qr(`SELECT * FROM team_tasks WHERE tenant=$1 AND linked_finding_id IS NOT NULL`, [this.t]);
+      : await this.qrWide(`SELECT * FROM team_tasks WHERE tenant=$1 AND linked_finding_id IS NOT NULL`, [this.t], TASK_COLUMNS);
     return rows.map((r) => this.rowToTeamTask(r));
   }
 
@@ -1272,12 +1357,12 @@ export class PgStore implements StorageDriver {
     // The row policy of content_cache looks for the parent of each row, 30,000
     // blocks for 10,000 sessions. So the comparison runs with no viewer, and the
     // second read keeps the sessions that the viewer can see.
-    const empty = await runUnrestricted(() => this.qr(
+    const empty = await runUnrestricted(() => this.qrWide(
       `SELECT m.id FROM memory_metadata m
         WHERE m.tenant = $1 AND m.source_type = 'session'
           AND NOT EXISTS (SELECT 1 FROM content_cache c WHERE c.tenant = m.tenant AND c.id = m.id AND c.source_type = 'session'
                              AND (c.content_json <> '' OR c.object_key <> ''))`,
-      [this.t]));
+      [this.t], { id: 'text' }));
     if (empty.length === 0) return [];
     const rows = await this.qr(
       `SELECT id FROM memory_metadata WHERE tenant=$1 AND source_type='session' AND id = ANY($2)`,
@@ -1506,11 +1591,12 @@ export class PgStore implements StorageDriver {
   }
 
   async secretFindingsBySession(): Promise<Ret<'secretFindingsBySession'>> {
-    return this.qr(
+    return this.qrWide(
       `${VISIBLE_SESSIONS}
        SELECT sf.session_id, sf.detector, sf.n, m.project_path, m.title, m.mtime
        FROM (SELECT session_id, detector, COUNT(*)::int AS n FROM secret_findings WHERE tenant=$1 GROUP BY session_id, detector) sf
-       LEFT JOIN sessions m ON m.id=sf.session_id`, [this.t]) as any;
+       LEFT JOIN sessions m ON m.id=sf.session_id`, [this.t],
+      { session_id: 'text', detector: 'text', n: 'number', project_path: 'text', title: 'text', mtime: 'number' }) as any;
   }
 
   /**
@@ -1560,22 +1646,27 @@ export class PgStore implements StorageDriver {
   }
 
   async secretPreviewTotals(): Promise<Ret<'secretPreviewTotals'>> {
-    return this.qr(
+    return this.qrWide(
       `SELECT preview, COUNT(*)::int AS occurrences, COALESCE(bool_or(verified=1), false) AS verified
-       FROM secret_findings WHERE tenant=$1 AND preview IS NOT NULL AND preview<>'' GROUP BY preview ORDER BY preview`, [this.t]) as any;
+       FROM secret_findings WHERE tenant=$1 AND preview IS NOT NULL AND preview<>'' GROUP BY preview ORDER BY preview`, [this.t],
+      { preview: 'text', occurrences: 'number', verified: 'boolean' }) as any;
   }
 
   async secretFindingsByDistinctSecret(...a: Args<'secretFindingsByDistinctSecret'>): Promise<Ret<'secretFindingsByDistinctSecret'>> {
-    const [projectPath] = a;
-    const rows = await this.qr(
+    const [projectPath, previews] = a;
+    const params: unknown[] = [this.t];
+    const param = (value: unknown) => `$${params.push(value)}`;
+    const rows = await this.qrWide(
       `WITH sessions AS MATERIALIZED (
          SELECT id, project_path FROM memory_metadata WHERE tenant=$1 AND source_type='session')
        SELECT sf.preview, sf.detector, sf.rule, sf.session_id, sf.line, sf.scanned_at, sf.verified, m.project_path
        FROM secret_findings sf LEFT JOIN sessions m ON m.id=sf.session_id
        WHERE sf.tenant=$1 AND sf.preview IS NOT NULL AND sf.preview<>''
+       ${previews === undefined ? '' : `AND sf.preview = ANY(${param(previews)})`}
        ${projectPath === undefined ? '' : `AND sf.preview IN (
          SELECT f.preview FROM secret_findings f JOIN sessions s ON s.id=f.session_id
-         WHERE f.tenant=$1 AND s.project_path=$2)`}`, projectPath === undefined ? [this.t] : [this.t, projectPath]);
+         WHERE f.tenant=$1 AND s.project_path=${param(projectPath)})`}`, params,
+      { preview: 'text', detector: 'text', rule: 'text', session_id: 'text', line: 'number', scanned_at: 'number', verified: 'number', project_path: 'text' });
     // Identical JS aggregation to MemoryStore.secretFindingsByDistinctSecret.
     type Acc = { preview: string; rulePairs: Set<string>; detectors: Set<string>; sessions: Map<string, { project: string; lines: Set<number> }>; occurrences: number; firstSeen: number; lastSeen: number; verifiedFlags: Set<number>; };
     const map = new Map<string, Acc>();
@@ -2391,6 +2482,8 @@ export class PgStore implements StorageDriver {
         for (const r of rows) {
           scanned++;
           lastId = r.chunk_id;
+          // The other requests of the process get their turn during a batch.
+          if (scanned % 200 === 0) await new Promise((next) => setImmediate(next));
           const nt = reclassifyChunkType(r.chunk_type, r.text);
           if (nt !== r.chunk_type) changed.push([r.chunk_id, nt]);
         }
@@ -2502,8 +2595,13 @@ export class PgStore implements StorageDriver {
     await this.q(`INSERT INTO session_tombstones (tenant, session_id, deleted_at) VALUES ($1,$2,$3) ON CONFLICT DO NOTHING`,
       [this.t, sessionId, Date.now()]);
   }
+  async listSessionTimes(): Promise<Array<{ id: string; mtime: number }>> {
+    return this.qrWide(`SELECT id, mtime FROM memory_metadata WHERE tenant=$1 AND source_type='session' ORDER BY mtime DESC`, [this.t],
+      { id: 'text', mtime: 'number' });
+  }
   async listTombstones(): Promise<Array<{ session_id: string; deleted_at: number }>> {
-    const rows = await this.q(`SELECT session_id, deleted_at FROM session_tombstones WHERE tenant=$1`, [this.t]);
+    const rows = await this.qrWide(`SELECT session_id, deleted_at FROM session_tombstones WHERE tenant=$1`, [this.t],
+      { session_id: 'text', deleted_at: 'number' }, { primary: true });
     return rows.map((r: any) => ({ session_id: r.session_id, deleted_at: Number(r.deleted_at) }));
   }
   /**
@@ -2877,7 +2975,8 @@ export class PgStore implements StorageDriver {
     }
   }
   async listRawSessionVersions(): Promise<Array<{ session_id: string; mtime: number; size: number }>> {
-    const rows = await this.qr(`SELECT session_id, mtime, size FROM raw_sessions WHERE tenant=$1`, [this.t]);
+    const rows = await this.qrWide(`SELECT session_id, mtime, size FROM raw_sessions WHERE tenant=$1`, [this.t],
+      { session_id: 'text', mtime: 'number', size: 'number' });
     return rows.map((r: any) => ({ session_id: r.session_id, mtime: Number(r.mtime), size: Number(r.size) }));
   }
   /**
@@ -3147,8 +3246,8 @@ export class PgStore implements StorageDriver {
   }
   async codeFindingsByIds(ids: string[]): Promise<Ret<'listCodeFindings'>> {
     if (!ids.length) return [] as Ret<'listCodeFindings'>;
-    const rows = await this.qr(
-      `SELECT * FROM code_findings WHERE tenant=$1 AND id = ANY($2)`, [this.t, ids]);
+    const rows = await this.qrWide(
+      `SELECT * FROM code_findings WHERE tenant=$1 AND id = ANY($2)`, [this.t, ids], CODE_FINDING_COLUMNS);
     return rows.map(pgRowToCodeFinding) as Ret<'listCodeFindings'>;
   }
   async listCodeFindings(projectId?: string, opts: Args<'listCodeFindings'>[1] = {}): Promise<Ret<'listCodeFindings'>> {
@@ -3157,9 +3256,9 @@ export class PgStore implements StorageDriver {
     if (opts.severity) { params.push(opts.severity); where.push(`severity=$${params.length}`); }
     if (opts.category) { params.push(opts.category); where.push(`category=$${params.length}`); }
     params.push(opts.limit ?? 500);
-    const rows = await this.qr(`SELECT * FROM code_findings WHERE ${where.join(' AND ')}
+    const rows = await this.qrWide(`SELECT * FROM code_findings WHERE ${where.join(' AND ')}
       ORDER BY CASE severity WHEN 'critical' THEN 0 WHEN 'high' THEN 1 WHEN 'medium' THEN 2 WHEN 'low' THEN 3 ELSE 4 END, last_seen_at DESC
-      LIMIT $${params.length}`, params);
+      LIMIT $${params.length}`, params, CODE_FINDING_COLUMNS);
     return rows.map(pgRowToCodeFinding) as Ret<'listCodeFindings'>;
   }
   async codeFindingsSummary(projectId?: string): Promise<Ret<'codeFindingsSummary'>> {

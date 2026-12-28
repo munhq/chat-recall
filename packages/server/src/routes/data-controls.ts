@@ -23,6 +23,9 @@
  * tombstone, so the next CLI sync does not helpfully restore what was just
  * removed — without that, "delete" means "delete until the daemon notices".
  */
+import { Readable } from 'node:stream';
+import { pipeline } from 'node:stream/promises';
+import { createGzip } from 'node:zlib';
 import express from 'express';
 import {
   getRetentionDays, setRetentionDays, parseRetentionDays, countOlderThan,
@@ -39,6 +42,13 @@ const router = express.Router();
 const DELETE_ALL_PHRASE = 'delete everything';
 
 /**
+ * The text of the rows that one page of the export holds in memory. A page after
+ * the first reads the rows of the pages before it again, so a page is large:
+ * 10,000 sessions in pages of 200 took 215 statements and 807 ms.
+ */
+const EXPORT_PAGE_BYTES = 8 * 1024 * 1024;
+
+/**
  * Stream the caller's sessions as NDJSON — one JSON object per line.
  *
  * NDJSON rather than one big array because a large history should not have to
@@ -52,30 +62,39 @@ router.get('/export', async (req, res) => {
   res.setHeader('content-type', 'application/x-ndjson; charset=utf-8');
   res.setHeader('content-disposition', `attachment; filename="chat-recall-export-${stamp}.ndjson"`);
   let written = 0;
-  try {
-    // Each page after the first reads the rows of the pages before it again, so
-    // a page is large: 10,000 sessions in pages of 200 took 215 statements and
-    // 807 ms. One row more than the page tells whether another page follows.
-    const PAGE = 20_000;
-    for (let offset = 0; ; offset += PAGE) {
-      const rows = await store.listItems('session', PAGE + 1, offset);
-      const page = rows.slice(0, PAGE).filter((row) => !project || row.project_id === project);
-      // One write for each 200 rows: a write for each row is one small packet each.
-      for (let i = 0; i < page.length; i += 200) {
-        res.write(page.slice(i, i + 200).map((row) => JSON.stringify(row) + '\n').join(''));
+  async function* lines(): AsyncGenerator<string> {
+    try {
+      for (let offset = 0, more = true; more;) {
+        const page = await store.itemPage('session', offset, EXPORT_PAGE_BYTES);
+        // One write for each 200 rows: a write for each row is one small packet each.
+        for (let i = 0; i < page.rows.length; i += 200) {
+          const part = page.rows.slice(i, i + 200).filter((row) => !project || row.project_id === project);
+          written += part.length;
+          if (part.length) yield part.map((row) => JSON.stringify(row) + '\n').join('');
+        }
+        offset += page.rows.length;
+        more = page.more;
       }
-      written += page.length;
-      if (rows.length <= PAGE) break;
+      log.info({ written, project }, 'data export');
+    } catch (e) {
+      // Headers are already sent, so an error cannot become a JSON 500. End the
+      // stream with a marker line instead: a partial export that SAYS it is
+      // partial is recoverable, and a silent truncation is not.
+      log.error({ err: (e as Error).message, written }, 'export failed mid-stream');
+      yield JSON.stringify({ _error: 'export truncated', written }) + '\n';
     }
-    res.end();
-    log.info({ written, project }, 'data export');
+  }
+  try {
+    // The next part waits until the client took the parts before it.
+    const source = Readable.from(lines(), { highWaterMark: 1 });
+    res.vary('accept-encoding');
+    if (req.acceptsEncodings('gzip')) {
+      res.setHeader('content-encoding', 'gzip');
+      // Level 1: the text of 10,000 sessions is about 5 MB, and the answer has to be fast.
+      await pipeline(source, createGzip({ level: 1 }), res);
+    } else await pipeline(source, res);
   } catch (e) {
-    // Headers are already sent, so an error cannot become a JSON 500. End the
-    // stream with a marker line instead: a partial export that SAYS it is
-    // partial is recoverable, and a silent truncation is not.
-    log.error({ err: (e as Error).message, written }, 'export failed mid-stream');
-    res.write(JSON.stringify({ _error: 'export truncated', written }) + '\n');
-    res.end();
+    log.info({ err: (e as Error).message, written }, 'the client closed the export');
   } finally {
     await store.close();
   }

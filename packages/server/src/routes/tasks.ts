@@ -259,7 +259,7 @@ router.patch('/:id', async (req, res) => {
     const existingTask = await (async () => {
       try {
         const store = await createStore();
-        try { return (await store.getTeamTask(req.params.id))?.task ?? null; } finally { await store.close(); }
+        try { return (await store.getTeamTask(req.params.id, { comments: 0 }))?.task ?? null; } finally { await store.close(); }
       } catch { return null; }
     })();
     // DONE MUST BE EARNED.

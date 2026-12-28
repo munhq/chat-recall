@@ -14,6 +14,7 @@ import { isEmptyBatch, emptyCounts, type IngestBatch, type IngestCounts, type In
 import { TAIL_SOURCE_TYPE, tailRowId, tailStateOf, mergeEnvelopeWithTails, pageEnvelope, peekEnvelopeTail, markerTail, rebuildTailId, splitInRowRebuild, scanEnvelopeText, type EnvelopePage, type TailBody, type TailState } from './session-tails.js';
 
 import type { LiveSession, StorageDriver } from './driver.js';
+import { itemBytes } from './driver.js';
 import type { MemoryMetadataRow, SourceType } from '../../types/memory.js';
 
 type Args<M extends keyof MemoryStore> = MemoryStore[M] extends (...a: infer A) => any ? A : never;
@@ -44,6 +45,13 @@ export class SqliteStore implements StorageDriver {
   }
   async needsUpdate(...a: Args<'needsUpdate'>) { return this.inner.needsUpdate(...a); }
   async listItems(...a: Args<'listItems'>) { return this.inner.listItems(...a); }
+  async itemPage(sourceType: SourceType, offset: number, maxBytes: number) {
+    const found = this.inner.listItems(sourceType, 1_001, offset);
+    let bytes = 0;
+    const end = found.slice(0, 1_000).findIndex((row) => (bytes += itemBytes(row)) >= maxBytes);
+    const rows = found.slice(0, end < 0 ? 1_000 : end + 1);
+    return { rows, more: rows.length < found.length };
+  }
   async listItemsByProject(...a: Args<'listItemsByProject'>) { return this.inner.listItemsByProject(...a); }
   async listItemsByProjectId(...a: Args<'listItemsByProjectId'>) { return this.inner.listItemsByProjectId(...a); }
   async listAllProjectIdPaths(...a: Args<'listAllProjectIdPaths'>) { return this.inner.listAllProjectIdPaths(...a); }
@@ -64,6 +72,7 @@ export class SqliteStore implements StorageDriver {
   async createTeamTask(): Promise<never> { throw new Error('team tasks require the Postgres backend (cloud/team mode)'); }
   async setTeamTaskIdentities(): Promise<void> {}
   async listTeamTasks(): Promise<[]> { return []; }
+  async teamTaskCounts(): Promise<[]> { return []; }
   async getTeamTask(): Promise<null> { return null; }
   async updateTeamTask(): Promise<null> { return null; }
   async addTeamTaskComment(): Promise<null> { return null; }
@@ -383,6 +392,7 @@ export class SqliteStore implements StorageDriver {
 
   // ── tombstones / purge ──
   async addTombstone(...a: Args<'addTombstone'>) { return this.inner.addTombstone(...a); }
+  async listSessionTimes() { return this.inner.listAllSessionsForPrecompute().map(({ id, mtime }) => ({ id, mtime })); }
   async listTombstones(...a: Args<'listTombstones'>) { return this.inner.listTombstones(...a); }
   async removeTombstone(...a: Args<'removeTombstone'>) { return this.inner.removeTombstone(...a); }
   async purgeSession(...a: Args<'purgeSession'>) { return this.inner.purgeSession(...a); }

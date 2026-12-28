@@ -20,10 +20,10 @@
 import { describe, test, expect } from 'vitest';
 import { scopeOpenTasks } from './memory.js';
 
-type Task = { id: string; projectId: string; status: string; linkedFindingId: string | null };
+type Task = { id: string; projectId: string; status: string; linked: boolean; count: number };
 
 const T = (id: string, projectId: string, status = 'todo', finding: string | null = null): Task =>
-  ({ id, projectId, status, linkedFindingId: finding });
+  ({ id, projectId, status, linked: finding !== null, count: 1 });
 
 const BOARD: Task[] = [
   T('1', 'git:github.com/munhq/chat-recall', 'todo', 'ca_1'),
@@ -62,6 +62,15 @@ describe('wake-up task scope', () => {
     // recall_tasks excludes them; if the wake-up did not, one session would see
     // two different backlog numbers in one payload.
     expect(scopeOpenTasks([T('a', 'p', 'rejected'), T('b', 'p', 'todo')], 'p').total).toBe(1);
+  });
+
+  test('closed cards never count: they were shut without the work', () => {
+    expect(scopeOpenTasks([T('a', 'p', 'closed', 'ca_1'), T('b', 'p', 'todo')], 'p')).toEqual({ total: 1, auto: 0, scope: 'p' });
+  });
+
+  test('a row counts as many cards as the database found', () => {
+    expect(scopeOpenTasks([{ projectId: 'p', status: 'todo', linked: true, count: 7 }, { projectId: 'p', status: 'done', linked: true, count: 9 }]))
+      .toEqual({ total: 7, auto: 7 });
   });
 
   test('no filter reports the whole tenant, and says so by omitting scope', () => {
