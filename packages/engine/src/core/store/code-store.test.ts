@@ -17,6 +17,7 @@ import { tmpdir } from 'os';
 import { join } from 'path';
 
 import { createStore, type StorageDriver } from './index.js';
+import { buildRecommendations } from '../code/recommendations.js';
 import { codeActionId } from '../../types/code-intel.js';
 import type { CodeProjectInput } from '../../types/code-intel.js';
 
@@ -68,6 +69,30 @@ function suite(label: string, setup: () => Promise<Harness>) {
       expect(listed).toHaveLength(1);
       const { map, ...rest } = p!;
       expect(listed[0]).toEqual(rest);                 // every field but the map
+    });
+
+    test('the signals give the same recommendations as all rows of the project, and hold only the rows to show', async () => {
+      const p = project({ health: { ...project().health, aiAuthoredPct: 0.9 } });
+      await store.upsertCodeProject(p);
+      const finding = (category: string, severity: string, n: number) => ({ category, severity, rule: `rule-${n}`, file: `src/${category}-${n}.ts`, line: n, title: `${category} ${n}`, why: 'A long text', agentPrompt: 'A longer text' });
+      await store.replaceCodeFindings(p.projectId, [
+        ...[1, 2, 3, 4, 5, 6].map((n) => finding('security', 'critical', n)), finding('security', 'low', 7),
+        ...[1, 2].map((n) => finding('duplication', 'medium', n)), finding('clone', 'medium', 3),
+      ] as never);
+      await store.replaceCodeHotspots(p.projectId, [1, 2, 3, 4, 5].map((n) => ({ file: `src/hot-${n}.ts`, churn: n, complexity: n, score: n / 10 })) as never);
+      const [{ sessionIds, ...signal }] = await store.codeProjectSignals();
+      expect(signal).toMatchObject({ criticalSecurity: 6, hotspotCount: 5 });
+      expect(signal.findings.map((f) => f.category === 'security')).toEqual([true, true, true, true, false, false, false]);
+      expect(Object.keys(signal.findings[0]).sort()).toEqual(['category', 'file', 'line', 'rule', 'severity', 'title']);
+      expect(signal.hotspots.map((h) => h.file)).toEqual(['src/hot-5.ts', 'src/hot-4.ts', 'src/hot-3.ts']);
+      const whole = buildRecommendations({
+        project: (await store.getCodeProject(p.projectId))!, summary: await store.codeFindingsSummary(p.projectId),
+        findings: await store.listCodeFindings(p.projectId, { limit: 500 }), hotspots: await store.listCodeHotspots(p.projectId, 50),
+      });
+      // Findings of one index have the same time, so the four that are shown can differ.
+      const text = (recs: typeof whole) => recs.map((r) => ({ ...r, evidence: r.evidence.length }));
+      expect(whole.length).toBeGreaterThan(2);
+      expect(text(buildRecommendations(signal))).toEqual(text(whole));
     });
 
     test('the signals of a project hold its import cycles and no other part of the map', async () => {

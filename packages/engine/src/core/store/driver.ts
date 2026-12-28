@@ -18,6 +18,7 @@
 
 import type { IngestBatch, IngestCounts, IngestMetaWriter, IngestSideWriters } from './ingest-batch.js';
 import type { MemoryStore } from '../memory-store.js';
+import type { RecommendationEvidence } from '../code/recommendations.js';
 import type { MemoryMetadataRow, SourceType } from '../../types/memory.js';
 
 /** Any method → the same method returning a Promise of its (awaited) result. */
@@ -248,12 +249,10 @@ export interface TopicSessions {
   samples: Array<{ id: string; project: string; text: string }>;
 }
 
-export interface CodeProjectSignals {
+export interface CodeProjectSignals extends RecommendationEvidence {
   /** `map` holds the import cycles only: a recommendation reads no other part. */
   project: ReturnType<MemoryStore['listCodeProjects']>[number] & { map: { buckets: { cycles: string[][] } } };
   summary: ReturnType<MemoryStore['codeFindingsSummary']>;
-  findings: ReturnType<MemoryStore['listCodeFindings']>;
-  hotspots: ReturnType<MemoryStore['listCodeHotspots']>;
   sessionIds: string[];
 }
 

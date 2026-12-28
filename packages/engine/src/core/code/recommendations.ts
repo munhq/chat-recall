@@ -15,8 +15,8 @@
 
 import { createHash } from 'crypto';
 import type {
-  CodeProjectInput, CodeFindingInput, CodeFindingRow,
-  CodeHotspotInput, CodeHotspotRow, CodeFindingsSummary,
+  CodeProjectInput, CodeFindingInput,
+  CodeHotspotInput, CodeFindingsSummary,
 } from '../../types/code-intel.js';
 
 export type RecommendationKind = 'rule' | 'skill' | 'label' | 'reset' | 'review';
@@ -45,11 +45,44 @@ export interface BehaviorSignal {
   topCorrections?: string[];
 }
 
+/** The columns of a finding and of a hotspot that a recommendation shows. */
+export type EvidenceFinding = Pick<CodeFindingInput, 'category' | 'severity' | 'rule' | 'file' | 'line' | 'title'>;
+export type EvidenceHotspot = Pick<CodeHotspotInput, 'file' | 'churn' | 'complexity'>;
+/** What the recommendations of a project need of its findings and hotspots: the rows they show, and the counts. */
+export interface RecommendationEvidence {
+  /** The first critical security findings, then the first duplications and clones. */
+  findings: EvidenceFinding[];
+  hotspots: EvidenceHotspot[];
+  criticalSecurity: number;
+  hotspotCount: number;
+}
+export const EVIDENCE = { findings: 4, hotspots: 3 } as const;
+/** The rows of one project that a recommendation reads, at most. The counts stop there too. */
+export const PROJECT_ROWS = { findings: 500, hotspots: 50 } as const;
+
+const isCriticalSecurity = (f: EvidenceFinding) => f.category === 'security' && f.severity === 'critical';
+const isCopy = (f: EvidenceFinding) => f.category === 'duplication' || f.category === 'clone';
+
+/** The evidence of one project from its rows, in their order. */
+export function recommendationEvidence(findings: EvidenceFinding[], hotspots: EvidenceHotspot[]): RecommendationEvidence {
+  const critical = findings.filter(isCriticalSecurity);
+  const shown = [...critical.slice(0, EVIDENCE.findings), ...findings.filter(isCopy).slice(0, EVIDENCE.findings)];
+  return {
+    findings: shown.map(({ category, severity, rule, file, line, title }) => ({ category, severity, rule, file, line: line ?? null, title })),
+    hotspots: hotspots.slice(0, EVIDENCE.hotspots).map(({ file, churn, complexity }) => ({ file, churn, complexity })),
+    criticalSecurity: critical.length,
+    hotspotCount: hotspots.length,
+  };
+}
+
 export interface RecommendationInput {
   project: Omit<CodeProjectInput, 'map'> & { map?: { buckets?: { cycles?: string[][] } } };
   summary: CodeFindingsSummary;
-  findings: Array<CodeFindingInput | CodeFindingRow>;
-  hotspots: Array<CodeHotspotInput | CodeHotspotRow>;
+  findings: EvidenceFinding[];
+  hotspots: EvidenceHotspot[];
+  /** The counts, when `findings` and `hotspots` hold only the rows to show. */
+  criticalSecurity?: number;
+  hotspotCount?: number;
   behavior?: BehaviorSignal;
   /**
    * Recommendation ids already applied, so a done one stops being recommended.
@@ -81,15 +114,15 @@ export function buildRecommendations(input: RecommendationInput): Recommendation
   const byCat = summary.byCategory || {};
 
   // 1. Leaked secrets → a hard rule + rotate. Highest signal.
-  const secFindings = findings.filter((f) => f.category === 'security');
-  const criticalSec = secFindings.filter((f) => f.severity === 'critical');
-  if (criticalSec.length > 0) {
+  const criticalSec = findings.filter(isCriticalSecurity);
+  const criticalCount = input.criticalSecurity ?? criticalSec.length;
+  if (criticalCount > 0) {
     recs.push({
       id: recId(pid, 'rule', 'no-hardcoded-secrets'),
       kind: 'rule', severity: 'high',
       title: 'Add a "never hardcode secrets" rule + rotate the exposed ones',
-      rationale: `${criticalSec.length} critical security finding(s) (e.g. hardcoded secrets) are in this codebase. A standing rule stops the AI re-introducing them.`,
-      evidence: criticalSec.slice(0, 4).map((f) => `${f.rule} @ ${f.file}${f.line ? ':' + f.line : ''}`),
+      rationale: `${criticalCount} critical security finding(s) (e.g. hardcoded secrets) are in this codebase. A standing rule stops the AI re-introducing them.`,
+      evidence: criticalSec.slice(0, EVIDENCE.findings).map((f) => `${f.rule} @ ${f.file}${f.line ? ':' + f.line : ''}`),
       action: { type: 'append_claude_md', payload: { text: 'Never hardcode secrets, API keys, or credentials. Load them from environment variables or a secret manager. If a secret is ever committed, rotate it immediately.' } },
     });
   }
@@ -102,20 +135,21 @@ export function buildRecommendations(input: RecommendationInput): Recommendation
       kind: 'rule', severity: 'medium',
       title: 'Add a "search before you write" reuse rule',
       rationale: `${dupCount} duplication/copy-paste finding(s) — the AI keeps reinventing utilities that already exist.`,
-      evidence: findings.filter((f) => f.category === 'duplication' || f.category === 'clone').slice(0, 4).map((f) => f.title),
+      evidence: findings.filter(isCopy).slice(0, EVIDENCE.findings).map((f) => f.title),
       action: { type: 'append_claude_md', payload: { text: 'Before writing a new helper/utility, search for an existing one (use codeindex find_symbol / find_word). Consolidate duplicates into a single shared module rather than copy-pasting.' } },
     });
   }
 
   // 3. AI-authored × hotspots → label engineering-grade + a test rule.
   const aiPct = project.health?.aiAuthoredPct ?? 0;
-  if (aiPct >= 0.4 && hotspots.length >= 3 && project.label !== 'engineering') {
+  const hotspotCount = input.hotspotCount ?? hotspots.length;
+  if (aiPct >= 0.4 && hotspotCount >= 3 && project.label !== 'engineering') {
     recs.push({
       id: recId(pid, 'label', 'engineering-grade'),
       kind: 'label', severity: 'medium',
       title: 'Label this project engineering-grade (AI-authored + churny)',
-      rationale: `${Math.round(aiPct * 100)}% of files are AI-authored and there are ${hotspots.length} hotspots — changes here are statistically where bugs land. An engineering-grade label raises the bar (tests + review).`,
-      evidence: hotspots.slice(0, 3).map((h) => `${h.file} (churn ${h.churn}, cx ${h.complexity})`),
+      rationale: `${Math.round(aiPct * 100)}% of files are AI-authored and there are ${hotspotCount} hotspots — changes here are statistically where bugs land. An engineering-grade label raises the bar (tests + review).`,
+      evidence: hotspots.slice(0, EVIDENCE.hotspots).map((h) => `${h.file} (churn ${h.churn}, cx ${h.complexity})`),
       action: { type: 'set_label', payload: { label: 'engineering' } },
     });
   }

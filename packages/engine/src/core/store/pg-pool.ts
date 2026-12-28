@@ -258,6 +258,14 @@ const CONCURRENT_INDEXES: ReadonlyArray<{ name: string; create: string; drops: r
     drops: ['idx_mm_tenant_projid'],
   },
   {
+    // The newest sessions of each project (codeProjectSignals) from the index alone: the author is in it for
+    // the row policy. The table gave one block for each session, 13,000 blocks for 10,000 sessions.
+    // The query repeats the condition on project_id, so the planner takes this index for that query only.
+    name: 'idx_mm_project_sessions',
+    create: 'CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_mm_project_sessions ON memory_metadata (tenant, project_id, mtime DESC, id, author_sub) WHERE source_type = \'session\' AND project_id <> \'\'',
+    drops: [],
+  },
+  {
     // The board takes the first open actions of all projects by priority.
     name: 'idx_code_actions_rank',
     create: 'CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_code_actions_rank ON code_actions (tenant, status, pri, updated_at DESC)',

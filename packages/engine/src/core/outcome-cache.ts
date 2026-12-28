@@ -166,6 +166,12 @@ export class OutcomeCache {
     `).all(sinceMs).map(rowToDaySummary);
   }
 
+  /** The ids of the sessions that ended before their work was done. */
+  interruptedIds(): Set<string> {
+    const rows = this.db.prepare(`SELECT session_id FROM session_outcome_cache WHERE status = 'interrupted'`).all() as Array<{ session_id: string }>;
+    return new Set(rows.map((r) => r.session_id));
+  }
+
   /** Bulk lookup — single SQL query, returned as a Map for O(1) callsite use. */
   getMany(sessionIds: string[]): Map<string, CachedOutcome> {
     const out = new Map<string, CachedOutcome>();

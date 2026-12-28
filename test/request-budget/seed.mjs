@@ -123,7 +123,7 @@ export async function seed(sql, items, { now = Date.now(), home = '/home/user' }
     const markers = `'{"sessionId":"' || ${key} || '","prompts":[{"line":1,"ts":' || (${time}) || ',"text":"' || ${sentence()} || '","markers":[],"intensity":0}],"summary":${counts}}'`;
     const outcome = `'{"sessionId":"' || ${key} || '","found":true,"status":"shipped","reason":"1 commit","startMs":' || (${time}) || ',"endMs":' || (${time}) || ',"decisions":[],"blockers":[],"claimReaction":{},"prompts":[],"promptMarkers":${counts},"commits":${commits},"fileCount":1,"filesChanged":["' || ${file()} || '"],"totalLinesAdded":1,"totalLinesRemoved":1}'`;
     for (const [kindOf, payload] of [['diff', diff], ['commits', `'${commits}'`], ['markers', markers], ['outcome', outcome]]) await put('compute_cache', { ...both, kind: quote(kindOf), payload_json: payload, computed_at: time }, count);
-    await put('session_outcome_cache', { ...tenant, session_id: key, tool: `'claude'`, status: pick(['shipped', 'edited', 'explored', 'abandoned']), reason: `'1 commit'`, file_mtime: time, file_size: '1000', file_count: '1', lines_added: '1', lines_removed: '1', commits: '1', is_full: '1', classified_at: time, ...by }, count);
+    await put('session_outcome_cache', { ...tenant, session_id: key, tool: `'claude'`, status: pick(['shipped', 'edited', 'explored', 'abandoned', 'interrupted']), reason: `'1 commit'`, file_mtime: time, file_size: '1000', file_count: '1', lines_added: '1', lines_removed: '1', commits: '1', is_full: '1', classified_at: time, ...by }, count);
     await put('raw_sessions', { ...both, tool: `'claude'`, size: '1000', gz: `'\\x${ARCHIVE}'::bytea`, captured_at: time, project_id: projectId(), project_path: projectPath() }, count);
     await put('secret_findings', { ...tenant, session_id: key, detector: `'gitleaks'`, rule: `'rule-' || g % 20`, line: '3', preview: `'preview-' || g % 1000`, scanned_at: time, verified: `CASE WHEN g % 10 = 0 THEN 1 END`, ...author }, count);
     await put('memory_links', { ...tenant, source_type: `'session'`, source_id: key, target_type: `'plan'`, target_id: id('plan', `1 + (g - 1) % ${some(1000)}`), link_type: `'created'`, created_at: time }, count);
@@ -168,6 +168,13 @@ export async function seed(sql, items, { now = Date.now(), home = '/home/user' }
   const code = { ...tenant, project_id: quote(PROJECT), ...by };
   await put('code_findings', { ...code, id: id('finding'), category: pick(['security', 'quality', 'tests']), severity: pick(['critical', 'high', 'medium', 'low']), file: `'src/file-' || g % 500 || '.ts'`, line: 'g % 300', rule: `'rule-' || g % 30`, title: `'Finding ' || g`, first_seen_at: now, last_seen_at: now }, n);
   await put('code_hotspots', { ...code, id: id('hotspot'), file: `'src/file-' || g || '.ts'`, churn: 'g % 90', complexity: 'g % 70', score: '(g % 100) / 100.0', lines: '300', last_seen_at: now }, n);
+  // Every other project has 500 findings and 30 hotspots with their texts. The collector keeps at most 40 clones, 40
+  // duplications, 120 dead symbols and 150 unwraps of a project.
+  const place = '((g - 1) / 99)';
+  const others = { ...tenant, project_id: projectId('1 + g % 99 + 1'), ...by };
+  const text = `repeat(md5(g::text) || ' ', 24)`;
+  await put('code_findings', { ...others, id: id('other-finding'), category: `CASE WHEN ${place} < 60 THEN 'security' WHEN ${place} < 100 THEN 'duplication' WHEN ${place} < 140 THEN 'clone' WHEN ${place} < 260 THEN 'dead_code' WHEN ${place} < 410 THEN 'unwrap' ELSE 'literal' END`, severity: `CASE WHEN ${place} < 5 THEN 'critical' ELSE ${pick(['high', 'medium', 'low'], place)} END`, file: `'src/file-' || g || '.ts'`, line: 'g % 300', rule: `'rule-' || g % 30`, title: `'Finding ' || g`, why: `'Why ' || ${text}`, agent_prompt: `'Repair ' || ${text}`, first_seen_at: now, last_seen_at: now }, n > 1 ? 99 * 500 : 0);
+  await put('code_hotspots', { ...others, id: id('other-hotspot'), file: `'src/file-' || g || '.ts'`, churn: 'g % 90', complexity: 'g % 70', score: '(g % 100) / 100.0', lines: '300', last_seen_at: now }, n > 1 ? 99 * 30 : 0);
   await put('code_actions', { ...code, id: id('action'), pri: '1 + g % 5', category: `'security'`, title: `'Action ' || g`, fix: `'Change it'`, created_at: now, updated_at: now }, n);
 
   // The tasks of the team. The first one has `items` comments.

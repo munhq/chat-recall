@@ -536,6 +536,8 @@ CREATE TABLE IF NOT EXISTS session_outcome_cache (
   last_scanned_offset BIGINT NOT NULL DEFAULT 0,
   PRIMARY KEY (tenant, session_id)
 );
+-- The interrupted sessions of a tenant (PgOutcomeCache.interruptedIds) come from the index alone.
+CREATE INDEX IF NOT EXISTS idx_session_outcome_status ON session_outcome_cache(tenant, status, session_id);
 
 -- KnowledgeGraph
 CREATE TABLE IF NOT EXISTS kg_entities (
@@ -701,6 +703,10 @@ CREATE TABLE IF NOT EXISTS code_findings (
   PRIMARY KEY (tenant, id)
 );
 CREATE INDEX IF NOT EXISTS idx_code_findings_proj ON code_findings(tenant, project_id, severity);
+-- The counts of the findings of each project, and the newest of one kind (codeProjectSignals).
+CREATE INDEX IF NOT EXISTS idx_code_findings_kind ON code_findings(tenant, project_id, category, severity, last_seen_at DESC);
+-- The newest findings of one severity in all projects (services/auto-tasks.ts).
+CREATE INDEX IF NOT EXISTS idx_code_findings_recent ON code_findings(tenant, severity, last_seen_at DESC);
 
 CREATE TABLE IF NOT EXISTS code_hotspots (
   tenant       TEXT NOT NULL DEFAULT 'default',

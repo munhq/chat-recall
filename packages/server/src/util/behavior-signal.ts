@@ -23,9 +23,8 @@ export async function interruptedSessions(ids: string[]): Promise<Set<string> | 
   try {
     const oc = await createOutcomeCache();
     try {
-      const out = new Set<string>();
-      for (const [id, r] of await oc.getMany(ids)) if (r && r.status === 'interrupted') out.add(id);
-      return out;
+      const interrupted = await oc.interruptedIds();
+      return new Set(ids.filter((id) => interrupted.has(id)));
     } finally { await oc.close(); }
   } catch {
     return undefined;

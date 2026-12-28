@@ -27,6 +27,7 @@ import type {
   CodeProjectSignals,
 } from './driver.js';
 import { ITEM_ROW_BYTES, itemBytes, SessionOwnedElsewhereError, isFolderAddress, normalizeFolder, LIVE_SESSION_STALE_MS } from './driver.js';
+import { EVIDENCE, PROJECT_ROWS } from '../code/recommendations.js';
 import { isPresenceSession, isMessageKind, DEFAULT_MESSAGE_KIND } from '../session-messages.js';
 import { resolveProjectId } from '../project-resolver.js';
 import { METADATA_VERSION } from '../model-pricing.js';
@@ -3496,9 +3497,11 @@ export class PgStore implements StorageDriver {
     if (projectId) { params.push(projectId); where.push(`project_id=$${params.length}`); }
     if (opts.severity) { params.push(opts.severity); where.push(`severity=$${params.length}`); }
     if (opts.category) { params.push(opts.category); where.push(`category=$${params.length}`); }
+    // With one severity, idx_code_findings_recent gives the rows in order and the read stops at the limit.
+    const bySeverity = opts.severity ? '' : `CASE severity WHEN 'critical' THEN 0 WHEN 'high' THEN 1 WHEN 'medium' THEN 2 WHEN 'low' THEN 3 ELSE 4 END,`;
     params.push(opts.limit ?? 500);
     const rows = await this.qrWide(`SELECT * FROM code_findings WHERE ${where.join(' AND ')}
-      ORDER BY CASE severity WHEN 'critical' THEN 0 WHEN 'high' THEN 1 WHEN 'medium' THEN 2 WHEN 'low' THEN 3 ELSE 4 END, last_seen_at DESC
+      ORDER BY ${bySeverity} last_seen_at DESC
       LIMIT $${params.length}`, params, CODE_FINDING_COLUMNS);
     return rows.map(pgRowToCodeFinding) as Ret<'listCodeFindings'>;
   }
@@ -3520,17 +3523,47 @@ export class PgStore implements StorageDriver {
     return sum;
   }
 
+  /**
+   * The findings that the recommendations show, from the counts of each project. The counts name the groups that
+   * exist, so the index gives the newest rows of those groups only. A project has up to 500 findings with their
+   * texts: on 2026-12-28 those of 446 projects ended a server at its heap limit.
+   */
+  private async evidenceFindings(projects: Array<Array<{ project_id: string; category: string; severity: string; c: number }>>): Promise<any[]> {
+    const rank = (severity: string) => { const n = ['critical', 'high', 'medium', 'low'].indexOf(severity); return n < 0 ? 4 : n; };
+    const groups = projects.flatMap((own) => {
+      const copies = own.filter((g) => g.category === 'duplication' || g.category === 'clone');
+      const needed = copies.filter((g) => copies.filter((o) => rank(o.severity) < rank(g.severity)).reduce((n, o) => n + o.c, 0) < EVIDENCE.findings);
+      return [...own.filter((g) => g.category === 'security' && g.severity === 'critical'), ...needed];
+    });
+    const rows = await this.qr(
+      `SELECT f.* FROM unnest($2::text[], $3::text[], $4::text[]) AS g(project_id, category, severity)
+         CROSS JOIN LATERAL (
+           SELECT project_id, category, severity, rule, file, line, title, last_seen_at FROM code_findings
+            WHERE tenant=$1 AND project_id=g.project_id AND category=g.category AND severity=g.severity
+            ORDER BY last_seen_at DESC LIMIT $5) f`,
+      [this.t, groups.map((g) => g.project_id), groups.map((g) => g.category), groups.map((g) => g.severity), EVIDENCE.findings]);
+    rows.sort((a, b) => rank(a.severity) - rank(b.severity) || Number(b.last_seen_at) - Number(a.last_seen_at));
+    const shown = new Map<string, number>();
+    const first = (r: any) => {
+      const key = `${r.category === 'security'} ${r.project_id}`;
+      const n = (shown.get(key) ?? 0) + 1;
+      shown.set(key, n);
+      return n <= EVIDENCE.findings;
+    };
+    return [...rows.filter((r) => r.category === 'security'), ...rows.filter((r) => r.category !== 'security')].filter(first);
+  }
+
   async codeProjectSignals(): Promise<CodeProjectSignals[]> {
-    const [projects, counts, findings, hotspots, sessions] = await Promise.all([
+    const [projects, counts, hotspots, sessions] = await Promise.all([
       this.codeProjectListRows({ cycles: true }),
       this.qr(`SELECT project_id, severity, category, COUNT(*)::int AS c FROM code_findings WHERE tenant=$1 GROUP BY project_id, severity, category`, [this.t]),
-      this.qr(`SELECT * FROM (SELECT f.*, row_number() OVER (PARTITION BY project_id
-                 ORDER BY CASE severity WHEN 'critical' THEN 0 WHEN 'high' THEN 1 WHEN 'medium' THEN 2 WHEN 'low' THEN 3 ELSE 4 END, last_seen_at DESC) AS place
-                 FROM code_findings f WHERE tenant=$1) ranked WHERE place <= 500 ORDER BY project_id, place`, [this.t]),
-      this.qr(`SELECT * FROM (SELECT h.*, row_number() OVER (PARTITION BY project_id ORDER BY score DESC) AS place
-                 FROM code_hotspots h WHERE tenant=$1) ranked WHERE place <= 50 ORDER BY project_id, place`, [this.t]),
+      this.qr(`SELECT p.project_id, p.total, h.file, h.churn, h.complexity
+                 FROM (SELECT project_id, count(*)::int AS total FROM code_hotspots WHERE tenant=$1 GROUP BY project_id) p
+                CROSS JOIN LATERAL (SELECT file, churn, complexity, score FROM code_hotspots
+                                     WHERE tenant=$1 AND project_id=p.project_id ORDER BY score DESC LIMIT $2) h
+                ORDER BY p.project_id, h.score DESC`, [this.t, EVIDENCE.hotspots]),
       this.qr(`SELECT project_id, id FROM (SELECT project_id, id, row_number() OVER (PARTITION BY project_id ORDER BY mtime DESC) AS place
-                 FROM memory_metadata WHERE tenant=$1 AND source_type='session'
+                 FROM memory_metadata WHERE tenant=$1 AND source_type='session' AND project_id <> ''
                   AND project_id IN (SELECT project_id FROM code_projects WHERE tenant=$1)) ranked
                 WHERE place <= 200 ORDER BY project_id, place`, [this.t]),
     ]);
@@ -3539,14 +3572,17 @@ export class PgStore implements StorageDriver {
       for (const r of rows) { const own = out.get(r.project_id); if (own) own.push(r); else out.set(r.project_id, [r]); }
       return out;
     };
-    const [c, f, h, s] = [counts, findings, hotspots, sessions].map(of);
+    const [c, h, s] = [counts, hotspots, sessions].map(of);
+    const f = of(await this.evidenceFindings([...c.values()]));
     return projects.map((r) => {
       const id = r.project_id as string;
       return {
         project: { ...pgRowToCodeProjectListed(r), map: { buckets: { cycles: pgJson<string[][]>(r.cycles, []) } } },
         summary: PgStore.findingsSummary(c.get(id) ?? []),
-        findings: (f.get(id) ?? []).map(pgRowToCodeFinding) as Ret<'listCodeFindings'>,
-        hotspots: (h.get(id) ?? []).map(pgRowToCodeHotspot) as Ret<'listCodeHotspots'>,
+        findings: (f.get(id) ?? []).map(({ category, severity, rule, file, line, title }) => ({ category, severity, rule, file, line: line ?? null, title })),
+        hotspots: (h.get(id) ?? []).map(({ file, churn, complexity }) => ({ file, churn, complexity })),
+        criticalSecurity: Math.min(PROJECT_ROWS.findings, (c.get(id) ?? []).find((n) => n.category === 'security' && n.severity === 'critical')?.c ?? 0),
+        hotspotCount: Math.min(PROJECT_ROWS.hotspots, h.get(id)?.[0].total ?? 0),
         sessionIds: (s.get(id) ?? []).map((r) => r.id),
       };
     });

@@ -10,6 +10,7 @@
  */
 
 import { MemoryStore } from '../memory-store.js';
+import { PROJECT_ROWS, recommendationEvidence } from '../code/recommendations.js';
 import { isEmptyBatch, emptyCounts, type IngestBatch, type IngestCounts, type IngestMetaWriter, type IngestSideWriters } from './ingest-batch.js';
 import { messagesOf, TAIL_SOURCE_TYPE, tailRowId, tailStateOf, mergeEnvelopeWithTails, pageEnvelope, peekEnvelopeTail, markerTail, rebuildTailId, splitInRowRebuild, scanEnvelopeText, type EnvelopePage, type TailBody, type TailState } from './session-tails.js';
 
@@ -545,8 +546,9 @@ export class SqliteStore implements StorageDriver {
     return this.inner.listCodeProjects().map((project) => ({
       project: { ...project, map: { buckets: { cycles: this.inner.getCodeProject(project.projectId)?.map?.buckets?.cycles ?? [] } } },
       summary: this.inner.codeFindingsSummary(project.projectId),
-      findings: this.inner.listCodeFindings(project.projectId, { limit: 500 }),
-      hotspots: this.inner.listCodeHotspots(project.projectId, 50),
+      ...recommendationEvidence(
+        this.inner.listCodeFindings(project.projectId, { limit: PROJECT_ROWS.findings }),
+        this.inner.listCodeHotspots(project.projectId, PROJECT_ROWS.hotspots)),
       sessionIds: this.inner.listItemsByProjectId('session', project.projectId, 200).map((s) => s.id),
     }));
   }
