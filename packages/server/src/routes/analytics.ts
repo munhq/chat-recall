@@ -167,8 +167,7 @@ router.get('/', async (req, res) => {
     const contextUtilBuckets = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0]; // 0-10%, 10-20%, ..., 90-100%
 
     // Iterate ALL session items from MemoryStore (Claude + Gemini + OpenCode + Codex).
-    // Paged in 1000-row chunks with a 10k cap so memory stays flat; the helper
-    // log.warns when a tenant exceeds the cap (analytics truncated, newest kept).
+    // The helper caps the read at 10k and log.warns when a tenant exceeds the cap (analytics truncated, newest kept).
     const allItems = (await listItemsPaged(store, 'session' as SourceType, { cap: 10_000, context: 'analytics' }))
       .filter(i => !sinceMs || (i.mtime ?? 0) >= sinceMs);
     // Also get Claude sessions from filesystem for those not yet in the store
@@ -731,7 +730,6 @@ router.get('/patterns', async (_req, res) => {
     // amortizes those per-session reads.
     const metaCache = await createMetadataCache();
     try {
-      // Paged (1000-row chunks) with the pre-existing 5k cap — flat memory.
       const items = await listItemsPaged(store, 'session' as SourceType, { cap: 5000, context: 'analytics-patterns' });
 
       // ── Hot files: how many distinct sessions touched this file? ─────
@@ -756,24 +754,17 @@ router.get('/patterns', async (_req, res) => {
         return { item, files };
       });
 
-      // Batch the diff reads (concurrency-limited) so a cold cache stays ~1s
-      // rather than ~7s of sequential decompressions. Shrinks over time as
-      // sessions re-sync and carry filesModified directly.
-      const needDiff = parsed.filter((p) => p.files.length === 0);
-      const DIFF_CONCURRENCY = 40;
-      for (let i = 0; i < needDiff.length; i += DIFF_CONCURRENCY) {
-        await Promise.all(needDiff.slice(i, i + DIFF_CONCURRENCY).map(async (p) => {
-          try {
-            const row = await metaCache.getRawComputeRow(p.item.id, 'diff');
-            if (!row) return;
-            const diff = row.payload_gz
-              ? JSON.parse(gunzipSync(row.payload_gz).toString('utf-8'))
-              : (row.payload_json ? JSON.parse(row.payload_json) : null);
-            if (diff && Array.isArray(diff.files)) {
-              p.files = diff.files.map((f: { file?: string }) => f.file || '').filter(Boolean);
-            }
-          } catch { /* corrupt/missing diff row — this session just has no files */ }
-        }));
+      // Shrinks over time as sessions re-sync and carry filesModified directly.
+      const needDiff = new Map(parsed.filter((p) => p.files.length === 0).map((p) => [p.item.id, p]));
+      for await (const row of metaCache.rawComputeRows([...needDiff.keys()], 'diff')) {
+        try {
+          const diff = row.payload_gz
+            ? JSON.parse(gunzipSync(row.payload_gz).toString('utf-8'))
+            : (row.payload_json ? JSON.parse(row.payload_json) : null);
+          if (diff && Array.isArray(diff.files)) {
+            needDiff.get(row.session_id)!.files = diff.files.map((f: { file?: string }) => f.file || '').filter(Boolean);
+          }
+        } catch { /* corrupt diff row — this session just has no files */ }
       }
 
       for (const { item, files } of parsed) {
@@ -878,35 +869,12 @@ router.get('/patterns', async (_req, res) => {
         const kw = ['authentication', 'oauth', 'login', 'database', 'migration', 'docker', 'kubernetes',
                     'deploy', 'test', 'ci', 'refactor', 'api', 'rate limit', 'cache', 'queue',
                     'webhook', 'config', 'session', 'memory', 'embedding', 'vector', 'search'];
-        for (const k of kw) {
-          // True session count: COUNT(DISTINCT item_id) instead of "topK
-          // unique items from a 150-row LIMIT" (which capped every popular
-          // keyword at ~30 — the bug Insights surfaced as identical counts).
-          const sessionCount = await store.countDistinctItemsMatching(k, {
-            sourceTypes: ['session' as SourceType],
-          });
-          if (sessionCount < 2) continue;
-
-          // Sample 4 ranked hits for the topic snippet preview. We still
-          // want ranked rows here, just a small batch — so cap at topK=8.
-          const hits = await store.searchFTS(k, { topK: 8, sourceTypes: ['session' as SourceType] });
-          const seen = new Set<string>();
-          const samples: { id: string; project: string; snippet: string }[] = [];
-          for (const h of hits) {
-            if (seen.has(h.itemId)) continue;
-            seen.add(h.itemId);
-            samples.push({
-              id: h.itemId,
-              project: h.projectPath,
-              snippet: (h.text || h.title || '').replace(/\s+/g, ' ').slice(0, 140),
-            });
-            if (samples.length >= 4) break;
-          }
-
+        for (const t of await store.topicSessions(kw, 4)) {
+          if (t.sessionCount < 2) continue;
           topics.push({
-            topic: k,
-            sessionCount,
-            sampleSessions: samples,
+            topic: t.topic,
+            sessionCount: t.sessionCount,
+            sampleSessions: t.samples.map((h) => ({ id: h.id, project: h.project, snippet: h.text.replace(/\s+/g, ' ').slice(0, 140) })),
           });
         }
       } catch { /* FTS not available */ }

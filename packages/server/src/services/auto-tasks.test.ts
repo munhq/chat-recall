@@ -68,6 +68,13 @@ vi.mock('../imports.js', async (importOriginal) => ({
       if (t) Object.assign(t, patch);   // mirror the pg driver's RETURNING *
       return null;
     },
+    setTeamTaskIdentities: async (items: Array<{ id: string; identity: string }>) => {
+      for (const { id, identity } of items) {
+        state.updated.push({ id, patch: { linkedFindingIdentity: identity } });
+        const t = state.tasks.find((x) => x.id === id);
+        if (t) t.linkedFindingIdentity = identity;
+      }
+    },
     addTeamTaskComment: async (id: string) => { state.comments.push(id); return null; },
     close: async () => {},
   }),

@@ -139,22 +139,19 @@ type AskRef = { id: string; session: string; label: string | null; kind: Message
 async function withAsks<T extends LiveSession>(
   store: StorageDriver, owner: string, sessions: readonly T[],
 ): Promise<Array<T & { waitingFor: AskRef[]; owes: AskRef[] }>> {
-  const open = await store.listOpenAsks(owner);
-  const labels = new Map<string, string | null>();
-  const labelOf = async (id: string): Promise<string | null> => {
-    if (!labels.has(id)) labels.set(id, (await store.getLiveSession(owner, id))?.label ?? null);
-    return labels.get(id) ?? null;
-  };
-  const ref = async (m: SessionMessage, other: string): Promise<AskRef> => ({
-    id: m.id, session: other, label: await labelOf(other), kind: m.kind, topic: m.topic, createdAt: m.createdAt,
+  const shown = new Set(sessions.map((s) => s.sessionId));
+  const open = (await store.listOpenAsks(owner)).filter((m) => shown.has(m.toSession) || (m.fromSession !== null && shown.has(m.fromSession)));
+  const named = await store.getLiveSessions(owner, open.flatMap((m) => [m.toSession, ...(m.fromSession ? [m.fromSession] : [])]));
+  const ref = (m: SessionMessage, other: string): AskRef => ({
+    id: m.id, session: other, label: named.get(other)?.label ?? null, kind: m.kind, topic: m.topic, createdAt: m.createdAt,
   });
-  const out: Array<T & { waitingFor: AskRef[]; owes: AskRef[] }> = [];
-  for (const s of sessions) {
-    const waitingFor = await Promise.all(open.filter((m) => m.fromSession === s.sessionId).map((m) => ref(m, m.toSession)));
-    const owes = await Promise.all(open.filter((m) => m.toSession === s.sessionId && m.fromSession).map((m) => ref(m, m.fromSession!)));
-    out.push({ ...s, waitingFor, owes });
+  const asks = new Map(sessions.map((s) => [s.sessionId, { waitingFor: [] as AskRef[], owes: [] as AskRef[] }]));
+  for (const m of open) {
+    if (!m.fromSession) continue;
+    asks.get(m.fromSession)?.waitingFor.push(ref(m, m.toSession));
+    asks.get(m.toSession)?.owes.push(ref(m, m.fromSession));
   }
-  return out;
+  return sessions.map((s) => ({ ...s, ...asks.get(s.sessionId)! }));
 }
 
 /**
@@ -178,13 +175,14 @@ async function withOrigin(
   store: StorageDriver, owner: string, messages: readonly SessionMessage[], recipient: string, toProject?: string | null,
 ): Promise<Array<SessionMessage & { from: MessageOrigin | null; toProject: string | null }>> {
   if (!messages.length) return [];
-  const to = toProject !== undefined ? toProject : (await store.getLiveSession(owner, recipient))?.project ?? null;
-  const origins = new Map<string, MessageOrigin | null>();
-  for (const id of new Set(messages.map((m) => m.fromSession).filter((f): f is string => !!f))) {
-    const s = await store.getLiveSession(owner, id);
-    origins.set(id, s ? { label: s.label, project: s.project, cwd: s.cwd } : null);
-  }
-  return messages.map((m) => ({ ...m, from: m.fromSession ? origins.get(m.fromSession) ?? null : null, toProject: to }));
+  const senders = messages.map((m) => m.fromSession).filter((f): f is string => !!f);
+  const known = await store.getLiveSessions(owner, toProject === undefined ? [...senders, recipient] : senders);
+  const to = toProject !== undefined ? toProject : known.get(recipient)?.project ?? null;
+  const originOf = (id: string): MessageOrigin | null => {
+    const s = known.get(id);
+    return s ? { label: s.label, project: s.project, cwd: s.cwd } : null;
+  };
+  return messages.map((m) => ({ ...m, from: m.fromSession ? originOf(m.fromSession) : null, toProject: to }));
 }
 
 /** A session, as an error message names it, with what tells the reader which one it is. */
@@ -223,10 +221,8 @@ const WAIT_STEP_MS = 1000;
 /** The senders' names, so a hook can show "worker-a" in place of an id. */
 async function senderLabels(store: StorageDriver, owner: string, messages: readonly SessionMessage[]): Promise<Record<string, string>> {
   const labels: Record<string, string> = {};
-  for (const from of new Set(messages.map((m) => m.fromSession).filter((f): f is string => !!f))) {
-    const label = (await store.getLiveSession(owner, from))?.label;
-    if (label) labels[from] = label;
-  }
+  const senders = messages.map((m) => m.fromSession).filter((f): f is string => !!f);
+  for (const [id, session] of await store.getLiveSessions(owner, senders)) if (session.label) labels[id] = session.label;
   return labels;
 }
 
@@ -242,7 +238,7 @@ async function cardsBySession(store: StorageDriver, sessions: readonly LiveSessi
   const ids = new Set(sessions.map((s) => s.sessionId));
   const out = new Map<string, Card[]>();
   if (!ids.size) return out;
-  for (const t of await store.listTeamTasks({ status: 'in_progress' })) {
+  for (const t of await store.listTeamTasks({ status: 'in_progress', linkedSessionIds: [...ids] })) {
     if (!t.linkedSessionId || !ids.has(t.linkedSessionId)) continue;
     const list = out.get(t.linkedSessionId) ?? [];
     list.push({ id: t.id, title: t.title, status: t.status });
@@ -263,7 +259,9 @@ function handle(fn: (req: express.Request, res: express.Response, store: Storage
     try {
       await fn(req, res, store);
     } catch (e) {
-      if (e instanceof HttpError) res.status(e.status).json({ error: e.message, ...e.extra });
+      // The status of an open poll is sent already, so only the connection can say that it failed.
+      if (res.headersSent) res.destroy();
+      else if (e instanceof HttpError) res.status(e.status).json({ error: e.message, ...e.extra });
       else if (e instanceof SessionOwnedElsewhereError) res.status(403).json({ error: e.message });
       else res.status(500).json({ error: e instanceof Error ? e.message : 'live session request failed' });
     } finally {
@@ -376,21 +374,34 @@ router.post('/wait', handle(async (req, res, store) => {
   const timeoutMs = Math.max(1, Math.min(25, Number(req.body?.timeoutSecs) || 25)) * 1000;
   const deadline = Date.now() + timeoutMs;
   let closed = false;
-  res.on('close', () => { closed = true; });
+  let wake = (): void => {};
+  res.on('close', () => { closed = true; wake(); });
+  const answer = (body: Record<string, unknown>) => (res.headersSent ? void res.end(JSON.stringify(body)) : void res.json(body));
   for (;;) {
     const state = await store.touchLiveSession(owner, sessionId);
-    if (state === null) throw new HttpError(404, `No session ${sessionId} for this account.`);
-    if (state === 'ended') { res.json({ ended: true, messages: [] }); return; }
+    // A session that goes away while the poll is open has ended: the status is sent already.
+    if (state === null && !res.headersSent) throw new HttpError(404, `No session ${sessionId} for this account.`);
+    if (state === null || state === 'ended') return answer({ ended: true, messages: [] });
     const messages = await store.takeSessionMessages(owner, sessionId);
     if (messages.length) {
-      res.json({
+      return answer({
         ended: false, messages: await withOrigin(store, owner, messages, sessionId),
         labels: await senderLabels(store, owner, messages),
       });
-      return;
     }
-    if (closed || Date.now() + WAIT_STEP_MS > deadline) { res.json({ ended: false, messages: [] }); return; }
-    await new Promise((r) => setTimeout(r, WAIT_STEP_MS));
+    if (closed || Date.now() + WAIT_STEP_MS > deadline) return answer({ ended: false, messages: [] });
+    // The headers go out before the wait, so a proxy and the endpoint check
+    // see at once that the server accepted the poll.
+    if (!res.headersSent) {
+      res.status(200).type('application/json');
+      res.flushHeaders();
+    }
+    // The caller can go away during the wait. The poll then ends with no more reads.
+    await new Promise<void>((done) => {
+      const step = setTimeout(done, WAIT_STEP_MS);
+      wake = () => { clearTimeout(step); done(); };
+    });
+    if (closed) return;
   }
 }));
 

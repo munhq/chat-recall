@@ -1,0 +1,10 @@
+{
+  "name": "request-budget-tools",
+  "version": "1.0.0",
+  "private": true,
+  "description": "The tools of scripts/request-budget.sh: public packages only, because the gate of a landing has no registry token.",
+  "dependencies": {
+    "@embedded-postgres/linux-x64": "17.12.0-beta.19",
+    "typescript": "6.0.3"
+  }
+}

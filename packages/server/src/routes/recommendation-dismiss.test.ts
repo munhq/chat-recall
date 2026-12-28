@@ -33,6 +33,8 @@ vi.mock('../imports.js', async (importOriginal) => ({
     // 'classify-project' recommendation, which is what the dismissal tests below
     // dismiss — no findings needed to produce it.
     getCodeProject: async (id: string) => (project ? { ...project, projectId: id } : null),
+    codeProjectSignals: async () => (project
+      ? [{ project, summary: { total: 0, byCategory: {}, bySeverity: {} }, findings: [], hotspots: [], sessionIds: [] }] : []),
     codeFindingsSummary: async () => ({ total: 0, byCategory: {}, bySeverity: {} }),
     listCodeFindings: async () => [],
     listCodeHotspots: async () => [],
@@ -165,6 +167,20 @@ describe('the listing keeps dismissed recommendations reachable', () => {
     expect(after.body.dismissed[0].title).toMatch(/Label this project/);
     expect(after.body.dismissed[0].dismissal.reason).toBe('labels are set by our provisioning, not by hand');
     expect(after.body.dismissed[0].dismissal.by).toBe('alice');
+  });
+
+  test('project=* answers for every project, without what a person dismissed', async () => {
+    project = unlabelled;
+    const id = await recIdFor('label', 'classify-project');
+    const ids = async () => {
+      const r = await request(app()).get('/api/code/recommendations?project=*');
+      expect(r.status).toBe(200);
+      expect(r.body.projects.map((p: { projectId: string }) => p.projectId)).toEqual([PID]);
+      return r.body.projects[0].recommendations.map((x: { id: string }) => x.id);
+    };
+    expect(await ids()).toContain(id);
+    await request(app()).post(`/api/code/recommendations/${id}/dismiss`).send({ project: PID, reason: 'not here' });
+    expect(await ids()).not.toContain(id);
   });
 
   test('undismiss returns it to the live list', async () => {

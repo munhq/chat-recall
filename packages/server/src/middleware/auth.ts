@@ -332,7 +332,7 @@ export async function requireUser(req: Request, res: Response): Promise<{ sub: s
  * per server replica (each replica has its own cache), which is acceptable for
  * a manual "revoke device" action.
  */
-const AGENT_TOKEN_TTL_MS = 30_000;
+const AGENT_TOKEN_TTL_MS = Number(process.env.CHAT_RECALL_AGENT_TOKEN_TTL_MS) || 30_000;
 const agentTokenCache = new Map<string, { tenant: string; userId: string; authorSub: string | null; authorDevice: string; expires: number }>();
 
 async function resolveAgentToken(tok: string): Promise<{ tenant: string; userId: string; authorSub: string | null; authorDevice: string } | null> {
@@ -375,7 +375,7 @@ async function resolveAgentToken(tok: string): Promise<{ tenant: string; userId:
  * without it a machine can quietly go dark, or sit on a CLI too old to know how
  * to self-update, and nothing in the product can say so.
  */
-const DEVICE_TOUCH_TTL_MS = 60_000;
+const DEVICE_TOUCH_TTL_MS = Number(process.env.CHAT_RECALL_DEVICE_TOUCH_MS) || 60_000;
 const deviceTouchedAt = new Map<string, number>();
 
 /** Header value, trimmed + length-capped (never trust a client string raw). */

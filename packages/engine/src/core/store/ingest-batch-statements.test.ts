@@ -23,6 +23,8 @@ import { pgAdminUrl } from '../../test-support/pg-urls.js';
 const PG_URL = process.env.DATABASE_URL || process.env.CHAT_RECALL_DATABASE_URL;
 const T = 'ingest_stmt_team';
 
+const INDEX_BUILD = /INDEX CONCURRENTLY|pg_index|pg_(try_)?advisory_|_timeout = '?0/;
+
 /** Round trips made while `fn` runs, and how many of them opened a transaction. */
 async function counted<T>(fn: () => Promise<T>): Promise<{ result: T; statements: number; transactions: number }> {
   const targets = [pg.Pool.prototype, (pg as any).Client.prototype];
@@ -31,7 +33,9 @@ async function counted<T>(fn: () => Promise<T>): Promise<{ result: T; statements
   targets.forEach((t: any, i) => {
     t.query = function (...args: any[]) {
       const sql = typeof args[0] === 'string' ? args[0] : args[0]?.text ?? '';
-      statements++;
+      // The first start on a database builds its indexes in the background, on a
+      // connection of its own. Those statements belong to no batch.
+      if (!INDEX_BUILD.test(sql)) statements++;
       if (/^\s*BEGIN/i.test(sql)) transactions++;
       return originals[i].apply(this, args);
     };

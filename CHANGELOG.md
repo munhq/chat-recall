@@ -4,10 +4,15 @@ All notable changes are tracked here, newest first. Versioning follows [SemVer](
 
 ## [Unreleased]
 ### Changed
+- **Server: each endpoint, page and MCP tool answers in 150 ms with 10,000 records** (munhq/chat-recall#75). The check `request-budget` calls all 296 of them before each landing. `POST /api/memory/reclassify` and `recall_reclassify` read every chunk of the tenant and have a limit of 2 s until munhq/chat-recall#81.
+- **Server: the row policies of the code tables and of `memory_chunks` look for the parent one time.** They ran a lookup for each row: a list of 10,000 findings read 40,238 blocks and now reads 1,180. The first start after the update replaces both policies and builds the new indexes in the background.
+- **Server: `GET /api/tasks` gives at most 1,000 cards** and says with `truncated` that there are more. `limit` takes up to 10,000. `POST /api/kg/query` gives the newest facts of each direction, and has `limit` and `truncated` too.
 - **Server: the sign-in, the sign-up, the password reset and the request for a new code need a Turnstile token** when `TURNSTILE_SITE_KEY` and `TURNSTILE_SECRET_KEY` are both set. The web forms show the widget. The device sign-in of the CLI and the OAuth of the MCP clients ask for no token. With either key absent nothing changes.
 - **Server: with SMTP set, a new account gets its session after the 6-digit code** (`@munhq/auth` 0.5). A sign-in with an unconfirmed address opens the code screen and sends a new code. A server with no SMTP gives the session at once, as before.
+- **Server: lookups of the plan that run at the same time share one read.** `GET /api/billing` asked four questions in parallel with an empty cache, and each one read the same entitlement row.
 
 ### Fixed
+- **Server: a `CODE_TASKS.md` with many tasks is written again.** An index held the whole file as its key, so the request failed with `index row size 3200 exceeds btree version 4 maximum 2704`.
 - **Server: each server span has the name `<method> <route template>`**, for example `GET /api/conversations/:id`, and the attribute `http.route`. A request with no route gets `unmatched`. Before, every span had the name `GET` or `POST`, so the traces could not show which route was slow.
 - **The message waiter ends in an Antigravity subagent.** `agy` gives each subagent its own conversation id, and the hook started one waiter for each id. A waiter lives as long as the `agy` process: on one machine 7 `agy` processes held 112 waiters with about 5 GB of memory, and 104 of them belonged to subagents. The waiter now reads the parent of the conversation from `conversation_summaries.db` and ends when there is one. A subagent still gets its messages at its own turns.
 

@@ -31,7 +31,7 @@ export {
 // async factories over instantiating the concrete classes directly.
 export { createStore, type StorageDriver } from './core/store/index.js';
 export { createVectorStore, type VectorStore } from './core/store/vector.js';
-export { createMetadataCache, createOutcomeCache, type MetadataCacheDriver, type OutcomeCacheDriver } from './core/store/caches.js';
+export { createMetadataCache, createOutcomeCache, decodeComputePayload, type MetadataCacheDriver, type OutcomeCacheDriver } from './core/store/caches.js';
 export { createKnowledgeGraph, type KnowledgeGraphDriver } from './core/store/knowledge-graph.js';
 export { createControlPlane, type ControlPlane, type Membership, type TeamMember, type ArtifactMeta, type ArtifactBody, type Entitlement, type EntitlementStatus } from './core/store/control-plane.js';
 export { closePgPools } from './core/store/pg-pool.js';

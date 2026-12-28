@@ -501,6 +501,29 @@ Two extension points, both registry-driven:
 - **Adding a new content type** (e.g. another file format to index) — implement `MemorySource` (`discover` → `parse` → `extractLinks`) and register it in the `SourceRegistry`.
 - **Adding a new AI tool** (a seventh backend alongside Claude/OpenCode/Codex/Antigravity/Cursor/Hermes) — implement `ToolBackend` (paths, ID handling, `readEvents`, `fileToolMap`, `extractEditDelta`) and register it in `packages/engine/src/core/backends/index.ts`. All paths are env-overridable via `CHAT_RECALL_{CLAUDE,CODEX,AGY,CURSOR,CURSOR_IDE,HERMES}_HOME` / `CHAT_RECALL_OPENCODE_DB`.
 
+## Request budgets
+
+The check `request-budget` runs before each landing. It calls every endpoint, method, page and MCP tool of the server with 1 record and with 10,000 records. A landing stops when one of them is slower than 150 ms (p95), makes more queries with more records, is over another limit, gives an error or has no test call.
+
+Run the check on the runners:
+
+```bash
+desk try --only request-budget
+```
+
+The section `routes` of `.desk/config.json` holds the list of the routes and their limits. The folder `test/request-budget` holds the data and the calls. `sh scripts/request-budget.sh --list` compares the list with the code and starts no server.
+
+When you add an endpoint, a page or an MCP tool, do these steps:
+
+1. Add its name to `routes.sources[0].routes` in `.desk/config.json`, such as `GET /api/items/:id` or `TOOL recall_items`. Add the same name to `routes.budgets` with `{}`, which is the default limits.
+2. If the route has a parameter or a needed query, add its path to `PATHS` in `test/request-budget/calls.mjs`. If it is a write, add its body to `BODIES`. If it is an MCP tool, add its arguments to `ARGS`.
+3. If the route reads a new table, add 10,000 rows of that table to `test/request-budget/seed.mjs`.
+4. Run the check. If the route is over a limit, find the query that causes it with `EXPLAIN (ANALYZE, BUFFERS)` and correct it.
+5. If the correction needs its own change, open an issue that names the cause. Then set the limit in `routes.budgets` with a `reason` that names the issue, such as `#123`.
+6. If the route waits for an event, such as a stream or a long poll, add it to `routes.waits` with the reason.
+
+A test call sends no mail and calls no paid service: `test/request-budget/services.mjs` answers for them.
+
 ## Requirements
 
 - Node.js 22 or later. The Docker image and CI run 24.

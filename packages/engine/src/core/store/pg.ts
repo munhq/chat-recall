@@ -20,8 +20,9 @@ import type {
   SourceType, MemoryItem, MemoryLink, MemoryChunk, MemoryMetadataRow, MemoryLinkRow, MemorySearchResult,
 } from '../../types/memory.js';
 import type {
-  StorageDriver, TeamTask, TeamTaskComment, CreateTeamTaskInput, UpdateTeamTaskPatch,
+  StorageDriver, RawSessionArchive, TopicSessions, TeamTask, TeamTaskComment, CreateTeamTaskInput, UpdateTeamTaskPatch,
   LiveSession, LiveSessionUpdate, SessionMessage, SendSessionMessagesInput,
+  CodeProjectSignals,
 } from './driver.js';
 import { SessionOwnedElsewhereError, isFolderAddress, normalizeFolder, LIVE_SESSION_STALE_MS } from './driver.js';
 import { isPresenceSession, isMessageKind, DEFAULT_MESSAGE_KIND } from '../session-messages.js';
@@ -86,6 +87,16 @@ const FTS_CANDIDATE_CAP = 500;
 
 /** The databases whose search index this process has checked. */
 const INDEX_CHECKED = new Set<string>();
+
+/** The archive bytes that one statement of rawSessions sends. */
+const RAW_BATCH_BYTES = 64 * 1024 * 1024;
+
+/**
+ * The sessions that the viewer can see, read one time. A join on memory_metadata
+ * looked for the session of each finding: 30,000 blocks for 10,000 findings.
+ */
+const VISIBLE_SESSIONS = `WITH sessions AS MATERIALIZED (
+         SELECT id, project_path, title, mtime FROM memory_metadata WHERE tenant=$1 AND source_type='session')`;
 
 export class PgStore implements StorageDriver {
   private pool: any;
@@ -327,6 +338,19 @@ export class PgStore implements StorageDriver {
   async getItem(id: string, sourceType: SourceType): Promise<MemoryMetadataRow | null> {
     return (await this.one(`SELECT ${PgStore.COLS} FROM memory_metadata WHERE tenant=$1 AND id=$2 AND source_type=$3`, [this.t, id, sourceType])) || null;
   }
+  async getItems(ids: readonly string[], sourceType: SourceType): Promise<Map<string, MemoryMetadataRow>> {
+    if (ids.length === 0) return new Map();
+    const rows: MemoryMetadataRow[] = await this.qr(
+      `SELECT ${PgStore.COLS} FROM memory_metadata WHERE tenant=$1 AND source_type=$2 AND id = ANY($3)`, [this.t, sourceType, ids]);
+    return new Map(rows.map((r) => [r.id, r]));
+  }
+  async listDiaryEntries(agent: string, limit: number): Promise<MemoryMetadataRow[]> {
+    return this.qr(
+      `SELECT ${PgStore.COLS} FROM memory_metadata
+        WHERE tenant=$1 AND source_type='diary'
+          AND regexp_replace(lower(extra_json::jsonb->>'agent'), '[^a-z0-9_-]', '_', 'g')=$2
+        ORDER BY mtime DESC LIMIT $3`, [this.t, agent, limit]);
+  }
   /**
    * Who owns this item.
    *
@@ -378,7 +402,21 @@ export class PgStore implements StorageDriver {
   }
 
   async listAllProjectIdPaths(): Promise<Ret<'listAllProjectIdPaths'>> {
-    return this.qr(`SELECT DISTINCT ON (project_id) project_id, project_path FROM memory_metadata WHERE tenant=$1 AND project_id<>'' AND project_path<>'' ORDER BY project_id, mtime DESC`, [this.t]) as any;
+    // The index idx_mm_project_newest gives the next project id and the newest row
+    // of each project, so the cost follows the number of projects. A pass over
+    // every row of a tenant with 10,000 sessions took 76 ms.
+    return this.qr(
+      `WITH RECURSIVE ids AS (
+         (SELECT project_id FROM memory_metadata WHERE tenant=$1 AND project_id>'' ORDER BY project_id LIMIT 1)
+         UNION ALL
+         SELECT (SELECT m.project_id FROM memory_metadata m WHERE m.tenant=$1 AND m.project_id>ids.project_id ORDER BY m.project_id LIMIT 1)
+           FROM ids WHERE ids.project_id IS NOT NULL
+       )
+       SELECT ids.project_id, newest.project_path FROM ids CROSS JOIN LATERAL (
+         SELECT m.project_path FROM memory_metadata m
+          WHERE m.tenant=$1 AND m.project_id=ids.project_id AND m.project_path<>'' ORDER BY m.mtime DESC LIMIT 1
+       ) newest
+       WHERE ids.project_id IS NOT NULL ORDER BY ids.project_id`, [this.t]) as any;
   }
 
   async listProjectsSummary(): Promise<Ret<'listProjectsSummary'>> {
@@ -494,27 +532,43 @@ export class PgStore implements StorageDriver {
   async createTeamTask(input: CreateTeamTaskInput): Promise<TeamTask> {
     const id = 't_' + randomBytes(9).toString('hex');
     const now = Date.now();
-    await this.q(
+    const [row] = await this.q(
       `INSERT INTO team_tasks (tenant,id,project_id,title,description,status,assignee_sub,created_by,blocks,blocked_by,linked_session_id,linked_finding_id,linked_finding_identity,due,created_at,updated_at)
-       VALUES ($1,$2,$3,$4,$5,'todo',$6,$7,'[]','[]',$8,$9,$10,$11,$12,$12)`,
+       VALUES ($1,$2,$3,$4,$5,'todo',$6,$7,'[]','[]',$8,$9,$10,$11,$12,$12) RETURNING *`,
       [this.t, id, input.projectId || '', input.title, input.description || '', input.assigneeSub ?? null, input.createdBy, input.linkedSessionId ?? null, input.linkedFindingId ?? null, input.linkedFindingIdentity ?? null, input.due ?? null, now],
     );
-    return (await this.getTeamTask(id))!.task;
+    return this.rowToTeamTask(row);
   }
 
-  async listTeamTasks(opts: { projectId?: string; assigneeSub?: string; status?: TeamTask['status'] } = {}): Promise<TeamTask[]> {
+  async setTeamTaskIdentities(items: ReadonlyArray<{ id: string; identity: string }>): Promise<void> {
+    if (items.length === 0) return;
+    await this.q(
+      `UPDATE team_tasks t SET linked_finding_identity=v.identity, updated_at=$4
+         FROM unnest($2::text[], $3::text[]) AS v(id, identity)
+        WHERE t.tenant=$1 AND t.id=v.id`,
+      [this.t, items.map((i) => i.id), items.map((i) => i.identity), Date.now()]);
+  }
+
+  async listTeamTasks(opts: { projectId?: string; project?: string; assigneeSub?: string; status?: TeamTask['status']; linkedSessionIds?: readonly string[]; limit?: number } = {}): Promise<TeamTask[]> {
     const where = ['tenant=$1']; const params: unknown[] = [this.t];
     if (opts.projectId) { params.push(opts.projectId); where.push(`project_id=$${params.length}`); }
     if (opts.assigneeSub) { params.push(opts.assigneeSub); where.push(`assignee_sub=$${params.length}`); }
     if (opts.status) { params.push(opts.status); where.push(`status=$${params.length}`); }
-    const rows = await this.qr(`SELECT * FROM team_tasks WHERE ${where.join(' AND ')} ORDER BY updated_at DESC`, params);
+    if (opts.project) { params.push(opts.project); where.push(`(COALESCE(project_id, '')='' OR strpos(lower(project_id), lower($${params.length})) > 0)`); }
+    if (opts.linkedSessionIds) { params.push(opts.linkedSessionIds); where.push(`linked_session_id = ANY($${params.length})`); }
+    let order = 'updated_at DESC';
+    if (opts.limit) { params.push(opts.limit); order = `(status IN ('done','rejected','closed')), updated_at DESC LIMIT $${params.length}`; }
+    const rows = await this.qr(`SELECT * FROM team_tasks WHERE ${where.join(' AND ')} ORDER BY ${order}`, params);
     return rows.map((r) => this.rowToTeamTask(r));
   }
 
-  async getTeamTask(id: string): Promise<{ task: TeamTask; comments: TeamTaskComment[] } | null> {
+  async getTeamTask(id: string, opts: { comments?: number } = {}): Promise<{ task: TeamTask; comments: TeamTaskComment[] } | null> {
     const t = await this.one(`SELECT * FROM team_tasks WHERE tenant=$1 AND id=$2`, [this.t, id]);
     if (!t) return null;
-    const comments = (await this.qr(`SELECT * FROM team_task_comments WHERE tenant=$1 AND task_id=$2 ORDER BY created_at ASC`, [this.t, id]))
+    // The newest comments, in the order in which people wrote them.
+    const comments = (await this.qr(
+      `SELECT * FROM (SELECT * FROM team_task_comments WHERE tenant=$1 AND task_id=$2 ORDER BY created_at DESC LIMIT $3) newest ORDER BY created_at ASC`,
+      [this.t, id, opts.comments ?? null]))
       .map((c: any) => ({ id: c.id, taskId: c.task_id, authorSub: c.author_sub, body: c.body, createdAt: Number(c.created_at) || 0 }));
     return { task: this.rowToTeamTask(t), comments };
   }
@@ -633,6 +687,16 @@ export class PgStore implements StorageDriver {
         WHERE s.tenant=$1 AND s.owner_sub=$2 AND s.session_id=$3`,
       [this.t, ownerSub, sessionId]);
     return r ? this.rowToLiveSession(r) : null;
+  }
+
+  async getLiveSessions(ownerSub: string, sessionIds: readonly string[]): Promise<Map<string, LiveSession>> {
+    const ids = [...new Set(sessionIds)];
+    if (ids.length === 0) return new Map();
+    const rows = await this.q(
+      `SELECT ${PgStore.LIVE_SESSION_COLUMNS} FROM live_sessions s
+        WHERE s.tenant=$1 AND s.owner_sub=$2 AND s.session_id = ANY($3)`,
+      [this.t, ownerSub, ids]);
+    return new Map(rows.map((r) => [r.session_id as string, this.rowToLiveSession(r)]));
   }
 
   async listLiveSessions(
@@ -1205,12 +1269,19 @@ export class PgStore implements StorageDriver {
    * the objects that held the conversations had been deleted by the purge.
    */
   async listSessionsWithoutContent(): Promise<string[]> {
-    const rows = await this.qr(
+    // The row policy of content_cache looks for the parent of each row, 30,000
+    // blocks for 10,000 sessions. So the comparison runs with no viewer, and the
+    // second read keeps the sessions that the viewer can see.
+    const empty = await runUnrestricted(() => this.qr(
       `SELECT m.id FROM memory_metadata m
-         LEFT JOIN content_cache c ON c.tenant = m.tenant AND c.id = m.id AND c.source_type = 'session'
         WHERE m.tenant = $1 AND m.source_type = 'session'
-          AND (c.id IS NULL OR (c.content_json = '' AND c.object_key = ''))`,
-      [this.t]);
+          AND NOT EXISTS (SELECT 1 FROM content_cache c WHERE c.tenant = m.tenant AND c.id = m.id AND c.source_type = 'session'
+                             AND (c.content_json <> '' OR c.object_key <> ''))`,
+      [this.t]));
+    if (empty.length === 0) return [];
+    const rows = await this.qr(
+      `SELECT id FROM memory_metadata WHERE tenant=$1 AND source_type='session' AND id = ANY($2)`,
+      [this.t, empty.map((r: any) => r.id as string)]);
     return rows.map((r: any) => r.id as string);
   }
 
@@ -1426,17 +1497,20 @@ export class PgStore implements StorageDriver {
   }
 
   async secretFindingsSummary(): Promise<Ret<'secretFindingsSummary'>> {
-    const totals = await this.qr(`SELECT detector, COUNT(*)::int AS findings, COUNT(DISTINCT session_id)::int AS sessions FROM secret_findings WHERE tenant=$1 GROUP BY detector ORDER BY detector`, [this.t]);
-    const topRules = await this.qr(`SELECT detector, rule, COUNT(*)::int AS n FROM secret_findings WHERE tenant=$1 GROUP BY detector, rule ORDER BY n DESC LIMIT 30`, [this.t]);
-    const sessionsWithFindings = (await this.oneRo(`SELECT COUNT(DISTINCT session_id)::int AS n FROM secret_findings WHERE tenant=$1`, [this.t])).n;
-    return { totals, topRules, sessionsWithFindings } as any;
+    const [totals, topRules, counted] = await Promise.all([
+      this.qr(`SELECT detector, COUNT(*)::int AS findings, COUNT(DISTINCT session_id)::int AS sessions FROM secret_findings WHERE tenant=$1 GROUP BY detector ORDER BY detector`, [this.t]),
+      this.qr(`SELECT detector, rule, COUNT(*)::int AS n FROM secret_findings WHERE tenant=$1 GROUP BY detector, rule ORDER BY n DESC LIMIT 30`, [this.t]),
+      this.oneRo(`SELECT COUNT(DISTINCT session_id)::int AS n FROM secret_findings WHERE tenant=$1`, [this.t]),
+    ]);
+    return { totals, topRules, sessionsWithFindings: counted.n } as any;
   }
 
   async secretFindingsBySession(): Promise<Ret<'secretFindingsBySession'>> {
     return this.qr(
-      `SELECT sf.session_id, sf.detector, COUNT(*)::int AS n, m.project_path, m.title, m.mtime
-       FROM secret_findings sf LEFT JOIN memory_metadata m ON m.tenant=sf.tenant AND m.id=sf.session_id AND m.source_type='session'
-       WHERE sf.tenant=$1 GROUP BY sf.session_id, sf.detector, m.project_path, m.title, m.mtime`, [this.t]) as any;
+      `${VISIBLE_SESSIONS}
+       SELECT sf.session_id, sf.detector, sf.n, m.project_path, m.title, m.mtime
+       FROM (SELECT session_id, detector, COUNT(*)::int AS n FROM secret_findings WHERE tenant=$1 GROUP BY session_id, detector) sf
+       LEFT JOIN sessions m ON m.id=sf.session_id`, [this.t]) as any;
   }
 
   /**
@@ -1479,23 +1553,29 @@ export class PgStore implements StorageDriver {
   }
 
   async secretFindingsByRule(): Promise<Ret<'secretFindingsByRule'>> {
-    const rules = await this.qr(
-      `SELECT detector, rule, COUNT(*)::int AS occurrences, COUNT(DISTINCT preview)::int AS "distinctSecrets", COUNT(DISTINCT session_id)::int AS sessions
-       FROM secret_findings WHERE tenant=$1 GROUP BY detector, rule ORDER BY "distinctSecrets" DESC, occurrences DESC`, [this.t]);
-    const out = [];
-    for (const r of rules) {
-      const ss = await this.qr(`SELECT DISTINCT session_id FROM secret_findings WHERE tenant=$1 AND detector=$2 AND rule=$3 LIMIT 3`, [this.t, r.detector, r.rule]);
-      const pv = await this.qr(`SELECT DISTINCT preview FROM secret_findings WHERE tenant=$1 AND detector=$2 AND rule=$3 LIMIT 5`, [this.t, r.detector, r.rule]);
-      out.push({ ...r, sampleSessions: ss.map(x => x.session_id), samplePreviews: pv.map(x => x.preview) });
-    }
-    return out as any;
+    return this.qr(
+      `SELECT detector, rule, COUNT(*)::int AS occurrences, COUNT(DISTINCT preview)::int AS "distinctSecrets", COUNT(DISTINCT session_id)::int AS sessions,
+              (array_agg(DISTINCT session_id))[1:3] AS "sampleSessions", (array_agg(DISTINCT preview))[1:5] AS "samplePreviews"
+       FROM secret_findings WHERE tenant=$1 GROUP BY detector, rule ORDER BY "distinctSecrets" DESC, occurrences DESC`, [this.t]) as any;
   }
 
-  async secretFindingsByDistinctSecret(): Promise<Ret<'secretFindingsByDistinctSecret'>> {
+  async secretPreviewTotals(): Promise<Ret<'secretPreviewTotals'>> {
+    return this.qr(
+      `SELECT preview, COUNT(*)::int AS occurrences, COALESCE(bool_or(verified=1), false) AS verified
+       FROM secret_findings WHERE tenant=$1 AND preview IS NOT NULL AND preview<>'' GROUP BY preview ORDER BY preview`, [this.t]) as any;
+  }
+
+  async secretFindingsByDistinctSecret(...a: Args<'secretFindingsByDistinctSecret'>): Promise<Ret<'secretFindingsByDistinctSecret'>> {
+    const [projectPath] = a;
     const rows = await this.qr(
-      `SELECT sf.preview, sf.detector, sf.rule, sf.session_id, sf.line, sf.scanned_at, sf.verified, m.project_path
-       FROM secret_findings sf LEFT JOIN memory_metadata m ON m.tenant=sf.tenant AND m.id=sf.session_id AND m.source_type='session'
-       WHERE sf.tenant=$1 AND sf.preview IS NOT NULL AND sf.preview<>''`, [this.t]);
+      `WITH sessions AS MATERIALIZED (
+         SELECT id, project_path FROM memory_metadata WHERE tenant=$1 AND source_type='session')
+       SELECT sf.preview, sf.detector, sf.rule, sf.session_id, sf.line, sf.scanned_at, sf.verified, m.project_path
+       FROM secret_findings sf LEFT JOIN sessions m ON m.id=sf.session_id
+       WHERE sf.tenant=$1 AND sf.preview IS NOT NULL AND sf.preview<>''
+       ${projectPath === undefined ? '' : `AND sf.preview IN (
+         SELECT f.preview FROM secret_findings f JOIN sessions s ON s.id=f.session_id
+         WHERE f.tenant=$1 AND s.project_path=$2)`}`, projectPath === undefined ? [this.t] : [this.t, projectPath]);
     // Identical JS aggregation to MemoryStore.secretFindingsByDistinctSecret.
     type Acc = { preview: string; rulePairs: Set<string>; detectors: Set<string>; sessions: Map<string, { project: string; lines: Set<number> }>; occurrences: number; firstSeen: number; lastSeen: number; verifiedFlags: Set<number>; };
     const map = new Map<string, Acc>();
@@ -1943,6 +2023,18 @@ export class PgStore implements StorageDriver {
     if (chunks.length === 0) return 0;
     return this.tx((client) => this.writeChunkRows(client, chunks, 'replace'));
   }
+  async subagentChunks(sessionIds: readonly string[], needle: string, opts: { kind?: string; limit: number }): Promise<Array<{ session_id: string; chunk_id: string; text: string; chunk_type: string }>> {
+    if (sessionIds.length === 0) return [];
+    const rows = await this.qr(
+      `SELECT c.item_id AS session_id, c.chunk_id, c.text, c.chunk_type
+         FROM unnest($2::text[]) WITH ORDINALITY AS i(id, ord)
+         JOIN memory_chunks c ON c.tenant=$1 AND c.source_type='session' AND c.item_id=i.id
+        WHERE c.chunk_type LIKE 'subagent:%' AND ($4::text IS NULL OR c.chunk_type = 'subagent:' || $4)
+          AND strpos(lower(c.text), lower($3)) > 0
+        ORDER BY i.ord, COALESCE(substring(c.chunk_id FROM ':([0-9]+)$')::bigint, 0) LIMIT $5`,
+      [this.t, sessionIds, needle, opts.kind ?? null, opts.limit]);
+    return rows as any;
+  }
   async listChunksByItem(sourceType: string, itemId: string): Promise<Array<{ chunk_id: string; title: string; text: string; chunk_type: string; mtime: number }>> {
     const rows = await this.qr(
       `SELECT chunk_id, title, text, chunk_type, mtime FROM memory_chunks WHERE tenant=$1 AND source_type=$2 AND item_id=$3`,
@@ -2304,9 +2396,11 @@ export class PgStore implements StorageDriver {
         }
         if (changed.length) {
           await this.tx(async (client) => {
-            for (const [id, nt] of changed) {
-              await client.query(`UPDATE memory_chunks SET chunk_type=$3 WHERE tenant=$1 AND chunk_id=$2`, [this.t, id, nt]);
-            }
+            await client.query(
+              `UPDATE memory_chunks c SET chunk_type=n.chunk_type
+                 FROM unnest($2::text[], $3::text[]) AS n(chunk_id, chunk_type)
+                WHERE c.tenant=$1 AND c.chunk_id=n.chunk_id`,
+              [this.t, changed.map(([id]) => id), changed.map(([, nt]) => nt)]);
           });
           updated += changed.length;
         }
@@ -2317,6 +2411,14 @@ export class PgStore implements StorageDriver {
 
   async countItemChunks(sourceType: string, itemId: string): Promise<number> {
     return (await this.oneRo(`SELECT COUNT(*)::int AS n FROM memory_chunks WHERE tenant=$1 AND source_type=$2 AND item_id=$3`, [this.t, sourceType, itemId])).n;
+  }
+
+  async itemsWithChunks(sourceType: string, itemIds: readonly string[]): Promise<Set<string>> {
+    if (itemIds.length === 0) return new Set();
+    const rows = await this.qr(
+      `SELECT i.id FROM unnest($3::text[]) AS i(id)
+        WHERE EXISTS (SELECT 1 FROM memory_chunks WHERE tenant=$1 AND source_type=$2 AND item_id=i.id)`, [this.t, sourceType, itemIds]) as any[];
+    return new Set(rows.map((r) => r.id));
   }
 
   async getFTSCount(): Promise<number> {
@@ -2342,6 +2444,46 @@ export class PgStore implements StorageDriver {
     } catch { /* table shape differs on old deployments — chunks alone still meter */ }
     return Number(chunks) + Number(cache);
   }
+  /** The parsed query of each topic, and one query that matches any of them. */
+  private async topicQueries(topics: readonly string[]): Promise<[string[], string]> {
+    const rows = await this.qr(
+      `SELECT to_tsquery('english', t.tsq)::text AS tsq FROM unnest($1::text[]) WITH ORDINALITY AS t(tsq, ord) ORDER BY t.ord`, [topics]);
+    const parsed = rows.map((r: any) => r.tsq as string);
+    return [parsed, parsed.filter(Boolean).map((q) => `(${q})`).join(' | ')];
+  }
+
+  async topicSessions(keywords: readonly string[], samples: number): Promise<TopicSessions[]> {
+    const topics = keywords.flatMap((topic) => {
+      const tsq = orPrefixTsQuery(topic);
+      return tsq ? [{ topic, tsq }] : [];
+    });
+    if (topics.length === 0) return [];
+    // One read of the chunks that match any topic, and the topics of each chunk
+    // beside it. One read for each of 22 topics ran the visibility check of a
+    // chunk up to 22 times: 6.5 s and 3.3 million blocks for 10,000 sessions.
+    const rows = await this.qr(
+      `SELECT m.ord, m.item_id, m.n, c.project_path, left(COALESCE(NULLIF(c.text, ''), c.title), 1000) AS text
+         FROM (SELECT ord, item_id, newest[2] AS chunk_id, newest[1] AS at, n FROM (
+                 SELECT g.*, count(*) OVER (PARTITION BY ord)::int AS n,
+                        row_number() OVER (PARTITION BY ord ORDER BY newest[1] DESC, item_id) AS place
+                   FROM (SELECT k.ord::int AS ord, item_id, max(ARRAY[lpad(mtime::text, 20, '0'), chunk_id]) AS newest
+                           FROM memory_chunks
+                          CROSS JOIN LATERAL (SELECT ord FROM unnest($2::tsquery[]) WITH ORDINALITY AS q(tsq, ord) WHERE tsv @@ q.tsq) k
+                          WHERE tenant=$1 AND source_type='session' AND tsv @@ $3::tsquery
+                          GROUP BY k.ord, item_id) g) ranked
+                WHERE place <= $4) m
+         JOIN memory_chunks c ON c.tenant=$1 AND c.chunk_id=m.chunk_id
+        ORDER BY m.ord, m.at DESC, m.item_id`,
+      [this.t, ...(await this.topicQueries(topics.map((t) => t.tsq))), samples]) as any[];
+    const found: TopicSessions[] = topics.map(({ topic }) => ({ topic, sessionCount: 0, samples: [] }));
+    for (const r of rows) {
+      const topic = found[r.ord - 1]!;
+      topic.sessionCount = r.n;
+      topic.samples.push({ id: r.item_id, project: r.project_path, text: r.text ?? '' });
+    }
+    return found;
+  }
+
   async countDistinctItemsMatching(query: string, options: Args<'countDistinctItemsMatching'>[1] = {}): Promise<number> {
     const tsq = orPrefixTsQuery(query);
     if (!tsq) return 0;
@@ -2395,6 +2537,18 @@ export class PgStore implements StorageDriver {
   }
   async removeTombstone(sessionId: string): Promise<void> {
     await this.q(`DELETE FROM session_tombstones WHERE tenant=$1 AND session_id=$2`, [this.t, sessionId]);
+  }
+  async removeTombstonesMany(sessionIds: readonly string[]): Promise<string[]> {
+    if (sessionIds.length === 0) return [];
+    const rows = await this.q(
+      `DELETE FROM session_tombstones WHERE tenant=$1 AND session_id = ANY($2) RETURNING session_id`, [this.t, sessionIds]);
+    return rows.map((r: any) => r.session_id);
+  }
+  async sessionIds({ projectId, limit }: { projectId?: string; limit: number }): Promise<string[]> {
+    const rows = projectId === undefined
+      ? await this.q(`SELECT id FROM memory_metadata WHERE tenant=$1 AND source_type='session' ORDER BY mtime DESC, id LIMIT $2`, [this.t, limit])
+      : await this.q(`SELECT id FROM memory_metadata WHERE tenant=$1 AND source_type='session' AND project_id=$3 ORDER BY mtime DESC, id LIMIT $2`, [this.t, limit, projectId]);
+    return rows.map((r: any) => r.id);
   }
   async tombstonedWithRemains(limit: number): Promise<string[]> {
     const rows = await this.qr(
@@ -2698,6 +2852,30 @@ export class PgStore implements StorageDriver {
     }
     return { tool: r.tool, mtime: Number(r.mtime), size: Number(r.size), gz, captured_at: Number(r.captured_at), project_id: r.project_id ?? '', project_path: r.project_path ?? '' };
   }
+  async *rawSessions(sessionIds: readonly string[]): AsyncGenerator<RawSessionArchive> {
+    let from = 0;
+    while (from < sessionIds.length) {
+      // `before` is the size of the rows in front of this one, so a batch always
+      // holds its first row.
+      const rows = await this.q(
+        `SELECT session_id, tool, mtime, size, gz, object_key, project_id, project_path, ord::int AS ord, before + bytes < total AS more
+           FROM (SELECT r.*, i.ord, b.bytes, sum(b.bytes) OVER (ORDER BY i.ord) - b.bytes AS before, sum(b.bytes) OVER () AS total
+                   FROM unnest($2::text[]) WITH ORDINALITY AS i(id, ord)
+                   JOIN raw_sessions r ON r.tenant=$1 AND r.session_id=i.id
+                  CROSS JOIN LATERAL (SELECT 1 + COALESCE(octet_length(r.gz), 0) AS bytes) b) sized
+          WHERE before < $3 ORDER BY ord`,
+        [this.t, sessionIds.slice(from), RAW_BATCH_BYTES]);
+      for (const r of rows) {
+        const objects = r.object_key ? getObjectStore() : null;
+        if (r.object_key && !objects) throw new Error(`session ${r.session_id} is archived in object storage, which this server has no configuration for`);
+        const gz: Buffer = objects ? await objects.get(r.object_key) : r.gz;
+        yield { session_id: r.session_id, tool: r.tool, mtime: Number(r.mtime), size: Number(r.size), gz, project_id: r.project_id ?? '', project_path: r.project_path ?? '' };
+      }
+      const last = rows.at(-1);
+      if (!last?.more) return;
+      from += last.ord;
+    }
+  }
   async listRawSessionVersions(): Promise<Array<{ session_id: string; mtime: number; size: number }>> {
     const rows = await this.qr(`SELECT session_id, mtime, size FROM raw_sessions WHERE tenant=$1`, [this.t]);
     return rows.map((r: any) => ({ session_id: r.session_id, mtime: Number(r.mtime), size: Number(r.size) }));
@@ -2989,13 +3167,49 @@ export class PgStore implements StorageDriver {
     let where = 'tenant=$1';
     if (projectId) { params.push(projectId); where += ` AND project_id=$2`; }
     const rows = await this.qr(`SELECT severity, category, COUNT(*)::int AS c FROM code_findings WHERE ${where} GROUP BY severity, category`, params);
+    return PgStore.findingsSummary(rows);
+  }
+
+  private static findingsSummary(rows: Array<{ severity: string; category: string; c: number }>): Ret<'codeFindingsSummary'> {
     const sum: any = { total: 0, bySeverity: { critical: 0, high: 0, medium: 0, low: 0, info: 0 }, byCategory: {} };
     for (const r of rows) {
       sum.total += r.c;
       if (r.severity in sum.bySeverity) sum.bySeverity[r.severity] += r.c;
       sum.byCategory[r.category] = (sum.byCategory[r.category] ?? 0) + r.c;
     }
-    return sum as Ret<'codeFindingsSummary'>;
+    return sum;
+  }
+
+  async codeProjectSignals(): Promise<CodeProjectSignals[]> {
+    const [projects, counts, findings, hotspots, sessions] = await Promise.all([
+      this.listCodeProjects(),
+      this.qr(`SELECT project_id, severity, category, COUNT(*)::int AS c FROM code_findings WHERE tenant=$1 GROUP BY project_id, severity, category`, [this.t]),
+      this.qr(`SELECT * FROM (SELECT f.*, row_number() OVER (PARTITION BY project_id
+                 ORDER BY CASE severity WHEN 'critical' THEN 0 WHEN 'high' THEN 1 WHEN 'medium' THEN 2 WHEN 'low' THEN 3 ELSE 4 END, last_seen_at DESC) AS place
+                 FROM code_findings f WHERE tenant=$1) ranked WHERE place <= 500 ORDER BY project_id, place`, [this.t]),
+      this.qr(`SELECT * FROM (SELECT h.*, row_number() OVER (PARTITION BY project_id ORDER BY score DESC) AS place
+                 FROM code_hotspots h WHERE tenant=$1) ranked WHERE place <= 50 ORDER BY project_id, place`, [this.t]),
+      this.qr(`SELECT project_id, id FROM (SELECT project_id, id, row_number() OVER (PARTITION BY project_id ORDER BY mtime DESC) AS place
+                 FROM memory_metadata WHERE tenant=$1 AND source_type='session'
+                  AND project_id IN (SELECT project_id FROM code_projects WHERE tenant=$1)) ranked
+                WHERE place <= 200 ORDER BY project_id, place`, [this.t]),
+    ]);
+    const of = (rows: any[]): Map<string, any[]> => {
+      const out = new Map<string, any[]>();
+      for (const r of rows) { const own = out.get(r.project_id); if (own) own.push(r); else out.set(r.project_id, [r]); }
+      return out;
+    };
+    const [c, f, h, s] = [counts, findings, hotspots, sessions].map(of);
+    return projects.map((project) => {
+      const id = project.projectId;
+      return {
+        project,
+        summary: PgStore.findingsSummary(c.get(id) ?? []),
+        findings: (f.get(id) ?? []).map(pgRowToCodeFinding) as Ret<'listCodeFindings'>,
+        hotspots: (h.get(id) ?? []).map(pgRowToCodeHotspot) as Ret<'listCodeHotspots'>,
+        sessionIds: (s.get(id) ?? []).map((r) => r.id),
+      };
+    });
   }
 
   async replaceCodeHotspots(projectId: string, hotspots: Args<'replaceCodeHotspots'>[1]): Promise<number> {
@@ -3065,6 +3279,17 @@ export class PgStore implements StorageDriver {
       `UPDATE code_actions SET status=$2, queued=$3, updated_at=$4 WHERE tenant=$1 AND id=$5`,
       [this.t, status, queued ? 1 : 0, Date.now(), id]);
     return r.rowCount > 0;
+  }
+  async setCodeActionStatuses(items: ReadonlyArray<{ id: string; status: string; queued: boolean }>): Promise<Set<string>> {
+    if (items.length === 0) return new Set();
+    // An UPDATE takes one source row for each target row, so the last item of an id counts.
+    const byId = [...new Map(items.map((i) => [i.id, i])).values()];
+    const r = await tenantQuery(this.pool, this.tenant,
+      `UPDATE code_actions a SET status=i.status, queued=i.queued, updated_at=$5
+         FROM unnest($2::text[], $3::text[], $4::int[]) AS i(id, status, queued)
+        WHERE a.tenant=$1 AND a.id=i.id RETURNING a.id`,
+      [this.t, byId.map((i) => i.id), byId.map((i) => i.status), byId.map((i) => (i.queued ? 1 : 0)), Date.now()]);
+    return new Set(r.rows.map((row: any) => row.id));
   }
 
   async close(): Promise<void> { /* pooled connection is shared (pg-pool.ts) — closePgPools() ends it */ }

@@ -41,9 +41,7 @@ CREATE TABLE IF NOT EXISTS memory_metadata (
   extra_json      TEXT NOT NULL DEFAULT '{}',
   PRIMARY KEY (tenant, id, source_type)
 );
-CREATE INDEX IF NOT EXISTS idx_mm_tenant_source ON memory_metadata(tenant, source_type);
 CREATE INDEX IF NOT EXISTS idx_mm_tenant_project ON memory_metadata(tenant, project_path);
-CREATE INDEX IF NOT EXISTS idx_mm_tenant_projid ON memory_metadata(tenant, project_id);
 CREATE INDEX IF NOT EXISTS idx_mm_tenant_mtime ON memory_metadata(tenant, mtime);
 -- Session-id PREFIX resolution (recall_show/summary/context/... accept a unique
 -- short id). The text_pattern_ops opclass makes a LIKE 'prefix%' an index range
@@ -121,8 +119,8 @@ CREATE TABLE IF NOT EXISTS sync_intents (
   PRIMARY KEY (tenant, id)
 );
 CREATE INDEX IF NOT EXISTS idx_sync_intents_pending ON sync_intents (tenant, status, created_at);
--- The self-heal sweep looks up the last recheck of each session.
-CREATE INDEX IF NOT EXISTS idx_sync_intents_kind_name ON sync_intents (tenant, kind, name, created_at);
+-- The self-heal sweep looks up the last recheck of each session through
+-- idx_sync_intents_recheck, which buildConcurrentIndexes makes (pg-pool.ts).
 
 -- ── Per-device idempotency ledgers ──────────────────────────────────────────
 -- Both were better-sqlite3 files under ~/.chat-recall (team-installs.db,
@@ -566,8 +564,6 @@ CREATE TABLE IF NOT EXISTS kg_triples (
 );
 -- Backfill the origin column on pre-existing deployments (idempotent).
 ALTER TABLE kg_triples ADD COLUMN IF NOT EXISTS origin TEXT NOT NULL DEFAULT 'extracted';
-CREATE INDEX IF NOT EXISTS idx_kgt_subject ON kg_triples(tenant, subject);
-CREATE INDEX IF NOT EXISTS idx_kgt_object ON kg_triples(tenant, object);
 CREATE INDEX IF NOT EXISTS idx_kgt_predicate ON kg_triples(tenant, predicate);
 -- The key an ingest upserts on. Without it every imported triple needed a SELECT
 -- of its own before its INSERT, which is four round trips per triple: a sync
@@ -1049,6 +1045,25 @@ BEGIN
   END LOOP;
 END $$;
 
+-- The record counts of every tenant in one statement, for the operator page.
+-- The policies above read app.tenant, so the function sets it for one tenant
+-- after the other. One transaction for each tenant from the server took 492
+-- statements and 442 ms with 122 tenants. The setting ends with the
+-- transaction of the caller.
+CREATE OR REPLACE FUNCTION tenant_footprints()
+RETURNS TABLE (slug TEXT, sessions BIGINT, chunks BIGINT, raw BIGINT, findings BIGINT, verified BIGINT)
+LANGUAGE plpgsql AS $$
+BEGIN
+  FOR slug IN SELECT t.tenant FROM tenants t ORDER BY t.tenant LOOP
+    PERFORM set_config('app.tenant', slug, true);
+    SELECT count(*) INTO sessions FROM memory_metadata m WHERE m.tenant = slug AND m.source_type = 'session';
+    SELECT count(*) INTO chunks FROM memory_chunks c WHERE c.tenant = slug;
+    SELECT count(*) INTO raw FROM raw_sessions r WHERE r.tenant = slug;
+    SELECT count(*), count(*) FILTER (WHERE f.verified = 1) INTO findings, verified FROM secret_findings f WHERE f.tenant = slug;
+    RETURN NEXT;
+  END LOOP;
+END $$;
+
 -- What people actually said.
 --
 -- Enquiries and feedback were emailed and never stored. An inbox is not a
@@ -1152,10 +1167,16 @@ BEGIN
     );
   END IF;
 
-  -- memory_chunks — item-keyed (join on item_id, source_type).
-  IF NOT EXISTS (SELECT 1 FROM pg_policies WHERE tablename='memory_chunks' AND policyname='author_visibility') THEN
+  -- memory_chunks — item-keyed (join on item_id, source_type). A member sees
+  -- the chunks that they wrote, and the write guard below lets nobody write a
+  -- chunk for another member. The author is on the row, so an own chunk needs no
+  -- look at its parent. A search in 40,000 chunks looked for each parent and
+  -- read 96,323 blocks.
+  IF NOT EXISTS (SELECT 1 FROM pg_policies WHERE tablename='memory_chunks' AND policyname='author_visibility' AND qual LIKE '%author_sub%') THEN
+    DROP POLICY IF EXISTS author_visibility ON memory_chunks;
     CREATE POLICY author_visibility ON memory_chunks AS RESTRICTIVE FOR SELECT USING (
       current_setting('app.viewer', true) = '*'
+      OR memory_chunks.author_sub = current_setting('app.viewer', true)
       OR EXISTS (SELECT 1 FROM memory_metadata m
                  WHERE m.tenant = memory_chunks.tenant AND m.id = memory_chunks.item_id AND m.source_type = memory_chunks.source_type)
     );
@@ -1224,14 +1245,36 @@ BEGIN
       )$p$, t);
   END LOOP;
 
-  -- project-keyed children (code intel): visible iff the viewer sees any session in the project.
+  -- project-keyed children (code intel): visible iff the viewer sees any item in the project.
+  --
+  -- The subquery names no column of the outer row, so a statement runs it one
+  -- time and looks up each row in a hash. The EXISTS of the earlier policy ran
+  -- for each row: a list of 10,000 findings read 40,238 blocks in 124 ms.
+  -- It takes the next visible project from the index (tenant, project_id, …)
+  -- until there is no more, so it costs one index probe for each project. The
+  -- policies of memory_metadata hold in it as in every other read.
+  --
+  -- A database with the earlier policy gets this one, and a table that has it
+  -- already takes no lock.
   FOREACH t IN ARRAY ARRAY['code_projects','code_findings','code_hotspots','code_actions'] LOOP
-    IF NOT EXISTS (SELECT 1 FROM pg_policies WHERE tablename=t AND policyname='author_visibility') THEN
+    IF NOT EXISTS (SELECT 1 FROM pg_policies WHERE tablename=t AND policyname='author_visibility' AND qual LIKE '%RECURSIVE%') THEN
+      EXECUTE format('DROP POLICY IF EXISTS author_visibility ON %I', t);
       EXECUTE format($p$
         CREATE POLICY author_visibility ON %1$I AS RESTRICTIVE FOR SELECT USING (
           current_setting('app.viewer', true) = '*'
-          OR EXISTS (SELECT 1 FROM memory_metadata m
-                     WHERE m.tenant = %1$I.tenant AND m.project_id = %1$I.project_id)
+          OR project_id IN (
+            WITH RECURSIVE visible(project) AS (
+              (SELECT m.project_id FROM memory_metadata m
+               WHERE m.tenant = current_setting('app.tenant', true)
+               ORDER BY m.project_id LIMIT 1)
+              UNION ALL
+              SELECT (SELECT m.project_id FROM memory_metadata m
+                      WHERE m.tenant = current_setting('app.tenant', true) AND m.project_id > v.project
+                      ORDER BY m.project_id LIMIT 1)
+              FROM visible v WHERE v.project IS NOT NULL
+            )
+            SELECT project FROM visible WHERE project IS NOT NULL
+          )
         )$p$, t);
     END IF;
   END LOOP;

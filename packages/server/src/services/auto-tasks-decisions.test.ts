@@ -41,6 +41,9 @@ vi.mock('../imports.js', async (importOriginal) => ({
     listAllProjectIdPaths: async () => PROJECTS,
     createTeamTask: async (t: Record<string, unknown>) => { created.push(t); return { id: `t_${created.length}` }; },
     updateTeamTask: async (id: string, patch: Record<string, unknown>) => { updated.push({ id, patch }); },
+    setTeamTaskIdentities: async (items: Array<{ id: string; identity: string }>) => {
+      for (const { id, identity } of items) updated.push({ id, patch: { linkedFindingIdentity: identity } });
+    },
     addTeamTaskComment: async () => {},
     close: async () => {},
   }),

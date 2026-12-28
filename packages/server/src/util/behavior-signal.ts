@@ -18,19 +18,28 @@
 import { createOutcomeCache } from '../imports.js';
 import type { BehaviorSignal } from '../imports.js';
 
+/** The ids among `ids` whose session the user interrupted. Undefined when the outcomes cannot be read. */
+export async function interruptedSessions(ids: string[]): Promise<Set<string> | undefined> {
+  try {
+    const oc = await createOutcomeCache();
+    try {
+      const out = new Set<string>();
+      for (const [id, r] of await oc.getMany(ids)) if (r && r.status === 'interrupted') out.add(id);
+      return out;
+    } finally { await oc.close(); }
+  } catch {
+    return undefined;
+  }
+}
+
 export async function behaviorSignal(
   loadSessionIds: () => Promise<string[]>,
 ): Promise<BehaviorSignal | undefined> {
   try {
     const ids = await loadSessionIds();
     if (!ids.length) return undefined;
-    const oc = await createOutcomeCache();
-    try {
-      const rows = await oc.getMany(ids);
-      let failed = 0;
-      for (const [, r] of rows) if (r && r.status === 'interrupted') failed++;
-      return { failedOrAbandoned: failed, totalSessions: ids.length };
-    } finally { await oc.close(); }
+    const interrupted = await interruptedSessions(ids);
+    return interrupted && { failedOrAbandoned: interrupted.size, totalSessions: ids.length };
   } catch {
     return undefined; // behavioural signal is optional
   }

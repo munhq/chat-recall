@@ -529,6 +529,15 @@ export class MemoryStore {
     return { totals, topRules, sessionsWithFindings };
   }
 
+  /** The number of findings of each distinct secret, and whether a detector verified it as live. */
+  secretPreviewTotals(): Array<{ preview: string; occurrences: number; verified: boolean }> {
+    const rows = this.db.prepare(`
+      SELECT preview, COUNT(*) AS occurrences, MAX(CASE WHEN verified = 1 THEN 1 ELSE 0 END) AS live
+      FROM secret_findings WHERE preview IS NOT NULL AND preview <> '' GROUP BY preview ORDER BY preview
+    `).all() as Array<{ preview: string; occurrences: number; live: number }>;
+    return rows.map((r) => ({ preview: r.preview, occurrences: r.occurrences, verified: r.live === 1 }));
+  }
+
   secretFindingsBySession(): Array<{ session_id: string; detector: string; n: number; project_path: string; title: string; mtime: number }> {
     return this.db
       .prepare(`
@@ -642,8 +651,11 @@ export class MemoryStore {
    *
    * `preview` is the canonical key for distinct-ness; raw secrets
    * never leave the database.
+   *
+   * `projectPath` keeps the secrets with a finding in a session of that path.
+   * Each one keeps its sessions in the other projects.
    */
-  secretFindingsByDistinctSecret(): Array<{
+  secretFindingsByDistinctSecret(projectPath?: string): Array<{
     preview: string;
     rules: Array<{ detector: string; rule: string }>;
     detectors: string[];
@@ -663,7 +675,11 @@ export class MemoryStore {
       FROM secret_findings sf
       LEFT JOIN memory_metadata m ON m.id = sf.session_id AND m.source_type='session'
       WHERE sf.preview IS NOT NULL AND sf.preview <> ''
-    `).all() as Array<{ preview: string; detector: string; rule: string; session_id: string; line: number; scanned_at: number; verified: number | null; project_path: string }>;
+        AND (@projectPath IS NULL OR sf.preview IN (
+          SELECT f.preview FROM secret_findings f
+          JOIN memory_metadata s ON s.id = f.session_id AND s.source_type='session'
+          WHERE s.project_path = @projectPath))
+    `).all({ projectPath: projectPath ?? null }) as Array<{ preview: string; detector: string; rule: string; session_id: string; line: number; scanned_at: number; verified: number | null; project_path: string }>;
 
     type Acc = {
       preview: string;

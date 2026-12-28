@@ -314,11 +314,13 @@ export class KnowledgeGraph {
    * @param name Entity name
    * @param asOf Date string — only return facts valid at that time
    * @param direction "outgoing" (entity→?), "incoming" (?→entity), "both"
+   * @param limit The maximum number of facts in each direction, the newest first
    */
   queryEntity(
     name: string,
     asOf?: string,
-    direction: 'outgoing' | 'incoming' | 'both' = 'both'
+    direction: 'outgoing' | 'incoming' | 'both' = 'both',
+    limit?: number,
   ): KGQueryResult[] {
     const eid = this.entityId(name);
     const results: KGQueryResult[] = [];
@@ -330,12 +332,16 @@ export class KnowledgeGraph {
         JOIN entities e ON t.object = e.id
         WHERE t.subject = ?
       `;
-      const params: (string)[] = [eid];
+      const params: (string | number)[] = [eid];
 
       if (asOf) {
         sql += ` AND (t.valid_from IS NULL OR t.valid_from <= ?)
                  AND (t.valid_to IS NULL OR t.valid_to >= ?)`;
         params.push(asOf, asOf);
+      }
+      if (limit !== undefined) {
+        sql += ' ORDER BY t.valid_from DESC NULLS LAST LIMIT ?';
+        params.push(limit);
       }
 
       const rows = this.db.prepare(sql).all(...params) as Array<{
@@ -368,12 +374,16 @@ export class KnowledgeGraph {
         JOIN entities e ON t.subject = e.id
         WHERE t.object = ?
       `;
-      const params: (string)[] = [eid];
+      const params: (string | number)[] = [eid];
 
       if (asOf) {
         sql += ` AND (t.valid_from IS NULL OR t.valid_from <= ?)
                  AND (t.valid_to IS NULL OR t.valid_to >= ?)`;
         params.push(asOf, asOf);
+      }
+      if (limit !== undefined) {
+        sql += ' ORDER BY t.valid_from DESC NULLS LAST LIMIT ?';
+        params.push(limit);
       }
 
       const rows = this.db.prepare(sql).all(...params) as Array<{

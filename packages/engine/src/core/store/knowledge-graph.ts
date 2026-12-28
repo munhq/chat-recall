@@ -285,18 +285,20 @@ export class PgKnowledgeGraph implements KnowledgeGraphDriver {
   }
 
   async queryEntity(...a: Args<'queryEntity'>) {
-    const [name, asOf, direction = 'both'] = a;
+    const [name, asOf, direction = 'both', limit] = a;
+    // The newest facts first, and a fact with no date last.
+    const page = `ORDER BY t.valid_from DESC NULLS LAST LIMIT ${asOf ? '$4' : '$3'}`;
     const eid = this.entityId(name);
     const results: any[] = [];
     const asOfClause = asOf ? ` AND (t.valid_from IS NULL OR t.valid_from <= $3) AND (t.valid_to IS NULL OR t.valid_to >= $3)` : '';
     if (direction === 'outgoing' || direction === 'both') {
-      const params = asOf ? [this.t, eid, asOf] : [this.t, eid];
-      const rows = await this.qRo(`SELECT t.*, e.name AS obj_name FROM kg_triples t JOIN kg_entities e ON e.tenant=t.tenant AND t.object=e.id WHERE t.tenant=$1 AND t.subject=$2${asOfClause}`, params);
+      const params = asOf ? [this.t, eid, asOf, limit ?? null] : [this.t, eid, limit ?? null];
+      const rows = await this.qRo(`SELECT t.*, e.name AS obj_name FROM kg_triples t JOIN kg_entities e ON e.tenant=t.tenant AND t.object=e.id WHERE t.tenant=$1 AND t.subject=$2${asOfClause} ${page}`, params);
       for (const row of rows) results.push({ direction: 'outgoing', subject: name, predicate: row.predicate, object: row.obj_name, valid_from: row.valid_from, valid_to: row.valid_to, confidence: row.confidence, source_session: row.source_session, current: row.valid_to === null, recorded_at: kgDay(row.extracted_at) });
     }
     if (direction === 'incoming' || direction === 'both') {
-      const params = asOf ? [this.t, eid, asOf] : [this.t, eid];
-      const rows = await this.qRo(`SELECT t.*, e.name AS sub_name FROM kg_triples t JOIN kg_entities e ON e.tenant=t.tenant AND t.subject=e.id WHERE t.tenant=$1 AND t.object=$2${asOfClause}`, params);
+      const params = asOf ? [this.t, eid, asOf, limit ?? null] : [this.t, eid, limit ?? null];
+      const rows = await this.qRo(`SELECT t.*, e.name AS sub_name FROM kg_triples t JOIN kg_entities e ON e.tenant=t.tenant AND t.subject=e.id WHERE t.tenant=$1 AND t.object=$2${asOfClause} ${page}`, params);
       for (const row of rows) results.push({ direction: 'incoming', subject: row.sub_name, predicate: row.predicate, object: name, valid_from: row.valid_from, valid_to: row.valid_to, confidence: row.confidence, source_session: row.source_session, current: row.valid_to === null, recorded_at: kgDay(row.extracted_at) });
     }
     return results;
@@ -324,10 +326,14 @@ export class PgKnowledgeGraph implements KnowledgeGraphDriver {
   }
 
   async stats(..._a: Args<'stats'>) {
-    const entities = (await this.qRo(`SELECT COUNT(*)::int AS cnt FROM kg_entities WHERE tenant=$1`, [this.t]))[0].cnt;
-    const triples = (await this.qRo(`SELECT COUNT(*)::int AS cnt FROM kg_triples WHERE tenant=$1`, [this.t]))[0].cnt;
-    const current = (await this.qRo(`SELECT COUNT(*)::int AS cnt FROM kg_triples WHERE tenant=$1 AND valid_to IS NULL`, [this.t]))[0].cnt;
-    const predicates = (await this.qRo(`SELECT DISTINCT predicate FROM kg_triples WHERE tenant=$1 ORDER BY predicate`, [this.t])).map(r => r.predicate);
+    const [r] = await this.qRo(
+      `SELECT (SELECT COUNT(*)::int FROM kg_entities WHERE tenant=$1) AS entities,
+              COALESCE(SUM(p.total), 0)::int AS triples,
+              COALESCE(SUM(p.current), 0)::int AS current,
+              COALESCE(array_agg(p.predicate ORDER BY p.predicate), '{}') AS predicates
+         FROM (SELECT predicate, COUNT(*) AS total, COUNT(*) FILTER (WHERE valid_to IS NULL) AS current
+                 FROM kg_triples WHERE tenant=$1 GROUP BY predicate) p`, [this.t]);
+    const { entities, triples, current, predicates } = r;
     return { entities, triples, current_facts: current, expired_facts: triples - current, relationship_types: predicates };
   }
 

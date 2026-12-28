@@ -29,6 +29,7 @@ import { scanTextForFindings } from '@chat-recall/engine/core/secret-redactor.js
 import { SERVER_DETECTOR } from '@chat-recall/engine/core/secret-detectors.js';
 import { dropFuzzyFindings } from '@chat-recall/engine/core/secret-precision.js';
 import { notifyVerifiedSecrets, type VerifiedHit } from './notify.js';
+import { sizeBatches } from '../util/size-batches.js';
 import { createLogger } from '@chat-recall/engine/core/logger.js';
 
 const log = createLogger('secret-rescan');
@@ -64,7 +65,7 @@ export interface RescanResult {
 }
 
 /** Concatenated text of a session as the SERVER stores it (already redacted). */
-async function storedText(store: Store, sessionId: string): Promise<string> {
+async function storedText(store: Pick<Store, 'getCachedContentStale'>, sessionId: string): Promise<string> {
   const stored = await store.getCachedContentStale(sessionId, 'session');
   if (!stored?.content) return '';
   try {
@@ -81,8 +82,10 @@ async function storedText(store: Store, sessionId: string): Promise<string> {
  * already report for that session (matched on masked preview, so the comparison
  * never needs the raw value). Returns what was missed and written.
  */
-export async function rescanSession(store: Store, sessionId: string): Promise<RescanSessionResult> {
-  const text = await storedText(store, sessionId);
+export async function rescanSession(
+  store: Store, sessionId: string, view: Pick<Store, 'getCachedContentStale'> = store,
+): Promise<RescanSessionResult> {
+  const text = await storedText(view, sessionId);
   if (!text) return { sessionId, missed: 0, written: 0, hits: [] };
 
   // Today's builtin rules + any installed server rule pack.
@@ -134,11 +137,19 @@ export async function rescanTenant(
   let scanned = 0, sessionsWithMisses = 0, written = 0;
   let stopped = false;
   const hits: VerifiedHit[] = [];
+  // A capped pass answers a request, so it reads the texts in batches. The sweep
+  // reads one session at a time: it covers a whole history and has no deadline.
+  const batchOf = new Map(opts.limit ? sizeBatches(rows).map((b) => [b[0].session_id, b]) : []);
+  let texts: Awaited<ReturnType<Store['getCachedContentStaleMany']>> | null = null;
   for (const r of rows) {
     if (opts.signal?.aborted) { stopped = true; break; }
     scanned++;
     try {
-      const res = await rescanSession(store, r.session_id);
+      const batch = batchOf.get(r.session_id);
+      if (batch) texts = await store.getCachedContentStaleMany('session', batch.map((b) => b.session_id));
+      const read = texts;
+      const res = await rescanSession(store, r.session_id,
+        read ? { getCachedContentStale: async (id) => read.get(id) ?? null } : store);
       if (res.missed > 0) {
         sessionsWithMisses++;
         written += res.written;

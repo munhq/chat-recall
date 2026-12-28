@@ -27,7 +27,6 @@ router.get('/redundant', async (req, res) => {
 
   const store = await createStore();
   try {
-    // Paged (1000-row chunks) with the pre-existing 5k cap — flat memory.
     const items = await listItemsPaged(store, 'session' as SourceType, { cap: 5000, context: 'files-redundant' });
     const hits: Hit[] = [];
     for (const item of items) {

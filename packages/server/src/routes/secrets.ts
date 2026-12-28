@@ -230,11 +230,11 @@ function buildSecurityTasksMd(
 router.get('/summary', async (_req, res) => {
   const store = await createStore();
   try {
-    const base = await store.secretFindingsSummary();
-    const distinct = await store.secretFindingsByDistinctSecret();
-    const dismissals = await store.getSecretDismissals();
+    const [base, distinct, dismissals] = await Promise.all([
+      store.secretFindingsSummary(), store.secretPreviewTotals(), store.getSecretDismissals(),
+    ]);
     const total = distinct.reduce((n, s) => n + s.occurrences, 0);
-    const verified = distinct.filter(s => s.verified === true).length;
+    const verified = distinct.filter(s => s.verified).length;
     const actionRequired = distinct.filter(s => !dismissals.has(s.preview)).length;
     res.json({ ...base, total, verified, actionRequired, distinct: distinct.length });
   } finally { await store.close(); }
@@ -267,18 +267,18 @@ router.get('/trend', async (req, res) => {
 router.get('/distinct', async (req, res) => {
   // ?include_dismissed=true to show items the user already actioned;
   // default hides them so the Action Required list stays focused on
-  // unresolved leaks.
+  // unresolved leaks. ?limit=N keeps the first N of the list.
+  const limit = Math.max(0, parseInt(req.query.limit as string) || 0);
   const includeDismissed = req.query.include_dismissed === 'true';
   const store = await createStore();
   try {
-    const all = await store.secretFindingsByDistinctSecret();
-    const dismissals = await store.getSecretDismissals();
+    const [all, dismissals] = await Promise.all([store.secretFindingsByDistinctSecret(), store.getSecretDismissals()]);
     const enriched = all.map(s => ({
       ...s,
       dismissal: dismissals.get(s.preview) || null,
     }));
     const filtered = includeDismissed ? enriched : enriched.filter(s => !s.dismissal);
-    res.json({ secrets: filtered, dismissedCount: enriched.length - filtered.length });
+    res.json({ secrets: limit > 0 ? filtered.slice(0, limit) : filtered, dismissedCount: enriched.length - filtered.length });
   } finally { await store.close(); }
 });
 
@@ -530,7 +530,7 @@ router.post('/tasks/write', express.json(), async (req, res) => {
   if (!project) return res.status(400).json({ error: 'project (filesystem path) is required' });
   const store = await createStore();
   try {
-    const all = (await store.secretFindingsByDistinctSecret()) as DistinctSecret[];
+    const all = (await store.secretFindingsByDistinctSecret(project)) as DistinctSecret[];
     const dismissals = (await store.getSecretDismissals()) as Map<string, Dismissal>;
     const { scoped, noiseOmitted } = selectProjectSecrets(all, project);
     if (!scoped.length) {
@@ -582,7 +582,7 @@ router.post('/tasks/status', express.json(), async (req, res) => {
   if (!items) return res.status(400).json({ error: 'items[] is required' });
   const store = await createStore();
   try {
-    const all = (await store.secretFindingsByDistinctSecret()) as DistinctSecret[];
+    const all = (await store.secretFindingsByDistinctSecret(project)) as DistinctSecret[];
     const { scoped } = selectProjectSecrets(all, project);
     // id → preview for this project's secrets (id is a hash of the preview).
     const idToPreview = new Map<string, string>();

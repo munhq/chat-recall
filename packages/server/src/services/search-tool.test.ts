@@ -20,7 +20,7 @@ vi.mock('../imports.js', async (importOriginal) => {
   const actual = await importOriginal<Record<string, unknown>>();
   return {
     ...actual,
-    createMetadataCache: vi.fn(async () => ({ get: vi.fn(async () => null), close: vi.fn(async () => {}) })),
+    createMetadataCache: vi.fn(async () => ({ get: vi.fn(async () => null), getMany: vi.fn(async () => new Map()), close: vi.fn(async () => {}) })),
   };
 });
 

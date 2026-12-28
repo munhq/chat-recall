@@ -52,13 +52,12 @@ interface AggregatedProject {
 router.get('/', async (_req, res) => {
   try {
     const cfg = loadProjectsConfig();
-    const summaries = await listProjectsSummary();
+    const [summaries, pathMap] = await Promise.all([listProjectsSummary(), listProjectIdPaths()]);
 
     // A representative path per project, for the same reason the tree endpoint
     // loads one: a `git-local:` id is a hash and carries no name. Both
     // endpoints must resolve the name the SAME way or the list and the tree
     // disagree about what a project is called.
-    const pathMap = await listProjectIdPaths();
 
     // Annotate each project_id with its source (parse the prefix) and
     // workspace membership (from the config).
@@ -194,9 +193,10 @@ router.get('/tree', async (_req, res) => {
     let summaries: Array<{ project_id: string; items: number; last_mtime: number }>;
     let pathMap: Map<string, string>;
     try {
-      summaries = await store.listProjectsSummary();
       // project_id → representative project_path (used for orphan + membership checks).
-      pathMap = new Map((await store.listAllProjectIdPaths()).map(r => [r.project_id, r.project_path]));
+      const [counts, paths] = await Promise.all([store.listProjectsSummary(), store.listAllProjectIdPaths()]);
+      summaries = counts;
+      pathMap = new Map(paths.map(r => [r.project_id, r.project_path]));
     } finally {
       await store.close();
     }
@@ -526,19 +526,24 @@ async function runBackfill(tenant: string): Promise<number> {
     [tenant],
   );
 
-  let changed = 0;
+  const paths: string[] = [], ids: string[] = [];
   for (const r of distinct.rows as Array<{ project_path: string; project_id: string }>) {
     const resolved = resolveProjectId(r.project_path);
     const newId = resolved.source === 'ignored' || !resolved.id ? '' : resolved.id;
     if (newId === r.project_id) continue;
-    const upd = await tenantQuery(
-      pool, tenant,
-      `UPDATE memory_metadata SET project_id = $2 WHERE tenant = $1 AND project_path = $3`,
-      [tenant, newId, r.project_path],
-    );
-    changed += upd.rowCount ?? 0;
+    paths.push(r.project_path);
+    ids.push(newId);
   }
-  return changed;
+  if (paths.length === 0) return 0;
+  // DISTINCT: a path that has rows with two old ids is in the lists twice.
+  const upd = await tenantQuery(
+    pool, tenant,
+    `UPDATE memory_metadata m SET project_id = v.id
+       FROM (SELECT DISTINCT path, id FROM unnest($2::text[], $3::text[]) AS u(path, id)) v
+      WHERE m.tenant = $1 AND m.project_path = v.path AND m.project_id IS DISTINCT FROM v.id`,
+    [tenant, paths, ids],
+  );
+  return upd.rowCount ?? 0;
 }
 
 function numParam(q: unknown, def: number): number {

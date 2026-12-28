@@ -9,7 +9,6 @@
 
 import express from 'express';
 import { createStore } from '../imports.js';
-import { listItemsPaged } from '../util/paged-items.js';
 
 const router = express.Router();
 
@@ -73,15 +72,11 @@ router.get('/read', async (req, res) => {
   if (!agent) return res.status(400).json({ error: 'agent is required' });
   const store = await createStore();
   try {
-    // Paged in 1000-row chunks, 10k cap (was one 50k fetch). listItems is
-    // mtime-DESC so a truncated scan keeps the newest entries; helper warns.
-    const rows = await listItemsPaged(store, 'diary', { cap: 10_000, context: 'diary-read' });
-    const want = agentSlug(agent);
+    const rows = await store.listDiaryEntries(agentSlug(agent), Number.isFinite(lastN) ? Math.max(0, lastN) : 10);
     const entries = rows
       .map((r) => { try { return JSON.parse(r.extra_json || '{}') as DiaryExtra; } catch { return null; } })
-      .filter((e): e is DiaryExtra => !!e && agentSlug(e.agent || '') === want)
-      .sort((a, b) => (b.timestamp || '').localeCompare(a.timestamp || ''))
-      .slice(0, Number.isFinite(lastN) ? lastN : 10);
+      .filter((e): e is DiaryExtra => !!e)
+      .sort((a, b) => (b.timestamp || '').localeCompare(a.timestamp || ''));
     res.json({ agent, entries });
   } catch (error) {
     res.status(500).json({ error: error instanceof Error ? error.message : 'diary read failed' });

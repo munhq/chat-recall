@@ -90,6 +90,39 @@ const PROJ = 'git:h/o/shared-repo';
     expect(findings.length).toBe(0);
   });
 
+  test('a member sees the code of the projects where an item is theirs, shared with them or without an author', async () => {
+    const ALICE = 'user-alice';
+    const item = (id: string, project: string, author: string | null, tenant = T) => sudo.query(
+      `INSERT INTO memory_metadata (tenant,id,source_type,title,project_id,indexed_at,author_sub) VALUES ($1,$2,'session','s',$3,1,$4)`,
+      [tenant, id, project, author],
+    );
+    await item('code-own', 'code:own', BOB);
+    await item('code-hidden', 'code:hidden', ALICE);
+    await item('code-legacy', 'code:legacy', null);
+    await item('code-shared', 'code:shared', ALICE);
+    await item('code-other-tenant', 'code:other-tenant', BOB, `${T}_other`);
+    await sudo.query(`INSERT INTO team_project_shares (team_slug,owner_sub,project_id,shared_at) VALUES ($1,$2,'code:shared',1)`, [T, ALICE]);
+    const projects = ['code:hidden', 'code:legacy', 'code:no-item', 'code:other-tenant', 'code:own', 'code:shared'];
+    try {
+      for (const project of projects) {
+        await sudo.query(
+          `INSERT INTO code_findings (tenant,id,project_id,category,severity,first_seen_at,last_seen_at) VALUES ($1,$2,$2,'bug','high',1,1)`,
+          [T, project],
+        );
+      }
+      const seen = async (sub: string) => {
+        const lists = await Promise.all(projects.map((project) => runWithAuthor({ sub, device: 'd' }, () => store.listCodeFindings(project))));
+        return projects.filter((_, i) => lists[i].length > 0);
+      };
+      expect(await seen(BOB)).toEqual(['code:legacy', 'code:own', 'code:shared']);
+      expect(await seen(ALICE)).toEqual(['code:hidden', 'code:legacy', 'code:shared']);
+    } finally {
+      await sudo.query(`DELETE FROM team_project_shares WHERE team_slug=$1`, [T]);
+      await sudo.query(`DELETE FROM memory_metadata WHERE tenant=$1`, [`${T}_other`]);
+      await clean();
+    }
+  });
+
   test('memory_links: a member can write a link whose TARGET endpoint is invisible', async () => {
     // Two-endpoint ON CONFLICT upsert. Source is BOB's own session (visible);
     // target 'ghostplan' has no memory_metadata row (invisible). Without the

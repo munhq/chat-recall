@@ -18,6 +18,7 @@
 
 import type { IngestBatch, IngestCounts, IngestMetaWriter, IngestSideWriters } from './ingest-batch.js';
 import type { MemoryStore } from '../memory-store.js';
+import type { MemoryMetadataRow, SourceType } from '../../types/memory.js';
 
 /** Any method → the same method returning a Promise of its (awaited) result. */
 type AsyncMethod<M> = M extends (...args: infer A) => infer R
@@ -237,11 +238,31 @@ export interface UpdateTeamTaskPatch {
  * mapped type over `keyof MemoryStore`) so private fields/methods don't leak
  * into the contract and break `implements` on the Postgres side.
  */
+export interface RawSessionArchive { session_id: string; tool: string; mtime: number; size: number; gz: Buffer; project_id: string; project_path: string }
+
+export interface TopicSessions {
+  topic: string;
+  sessionCount: number;
+  samples: Array<{ id: string; project: string; text: string }>;
+}
+
+export interface CodeProjectSignals {
+  project: ReturnType<MemoryStore['listCodeProjects']>[number];
+  summary: ReturnType<MemoryStore['codeFindingsSummary']>;
+  findings: ReturnType<MemoryStore['listCodeFindings']>;
+  hotspots: ReturnType<MemoryStore['listCodeHotspots']>;
+  sessionIds: string[];
+}
+
 export interface StorageDriver {
   // ── metadata / items ──
   setItem: AsyncMethod<MemoryStore['setItem']>;
   setItems: AsyncMethod<MemoryStore['setItems']>;
   getItem: AsyncMethod<MemoryStore['getItem']>;
+  /** The items of the ids in one query, by id. An id with no item is not in the map. */
+  getItems(ids: readonly string[], sourceType: SourceType): Promise<Map<string, MemoryMetadataRow>>;
+  /** The newest diary entries of one agent. `agent` is the slug of its name: lower case, `_` for other characters. */
+  listDiaryEntries(agent: string, limit: number): Promise<MemoryMetadataRow[]>;
   needsUpdate: AsyncMethod<MemoryStore['needsUpdate']>;
   listItems: AsyncMethod<MemoryStore['listItems']>;
   listItemsByProject: AsyncMethod<MemoryStore['listItemsByProject']>;
@@ -272,8 +293,16 @@ export interface StorageDriver {
   //    per-project content boundary). Cloud/Postgres only; the sqlite driver
   //    (single-user) throws on writes and returns empty on reads. ──
   createTeamTask(input: CreateTeamTaskInput): Promise<TeamTask>;
-  listTeamTasks(opts?: { projectId?: string; assigneeSub?: string; status?: TeamTaskStatus }): Promise<TeamTask[]>;
-  getTeamTask(id: string): Promise<{ task: TeamTask; comments: TeamTaskComment[] } | null>;
+  /** Give cards that have no finding identity the identity of their finding. */
+  setTeamTaskIdentities(items: ReadonlyArray<{ id: string; identity: string }>): Promise<void>;
+  /**
+   * The cards, the last changed first. `project` matches a part of the project id
+   * without regard to case, and also the cards with no project. With `limit`, the
+   * open cards come before the closed ones.
+   */
+  listTeamTasks(opts?: { projectId?: string; project?: string; assigneeSub?: string; status?: TeamTaskStatus; linkedSessionIds?: readonly string[]; limit?: number }): Promise<TeamTask[]>;
+  /** `comments` limits the answer to the newest ones. */
+  getTeamTask(id: string, opts?: { comments?: number }): Promise<{ task: TeamTask; comments: TeamTaskComment[] } | null>;
   updateTeamTask(id: string, patch: UpdateTeamTaskPatch): Promise<TeamTask | null>;
   addTeamTaskComment(taskId: string, authorSub: string, body: string): Promise<TeamTaskComment | null>;
   /** Cards materialized from findings — the auto-task dedup + auto-close set.
@@ -285,6 +314,8 @@ export interface StorageDriver {
   //    sessions of the same person. Cloud/Postgres only, like the board. ──
   upsertLiveSession(update: LiveSessionUpdate): Promise<LiveSession>;
   getLiveSession(ownerSub: string, sessionId: string): Promise<LiveSession | null>;
+  /** The sessions of the ids in one query, by id. An id with no session is not in the map. */
+  getLiveSessions(ownerSub: string, sessionIds: readonly string[]): Promise<Map<string, LiveSession>>;
   /** Newest first. `parentSession` limits the list to that session's children. */
   listLiveSessions(ownerSub: string, opts?: { parentSession?: string; includeEnded?: boolean; limit?: number }): Promise<LiveSession[]>;
   /** The sessions an address names: an exact session id, else every non-ended session with that label. */
@@ -390,6 +421,22 @@ export interface StorageDriver {
   sessionBodies(sessionId: string): AsyncIterable<string>;
   /** Write tail segments, outside an ingest batch. */
   appendSessionTails(rows: Array<{ sessionId: string; seq: number; mtime: number; tail: import('./session-tails.js').TailBody }>): Promise<void>;
+  /**
+   * The raw archives of many sessions, in the order of the ids. Postgres sends
+   * them in batches of about 64 MB. A session with no archive is left out.
+   */
+  rawSessions(sessionIds: readonly string[]): AsyncIterable<RawSessionArchive>;
+  /**
+   * The ids of the newest sessions, of one project or of all. `limit` bounds one
+   * read, so a caller that needs every session reads until a page is not full.
+   */
+  sessionIds(opts: { projectId?: string; limit: number }): Promise<string[]>;
+  /** Lift the tombstones of these sessions, and give the ids that had one. */
+  removeTombstonesMany(sessionIds: readonly string[]): Promise<string[]>;
+  /** Set the status of many code actions in one statement, and give the ids that exist. */
+  setCodeActionStatuses(items: ReadonlyArray<{ id: string; status: Parameters<MemoryStore['setCodeActionStatus']>[1]; queued: boolean }>): Promise<Set<string>>;
+  /** Which of these items have a search chunk, in one query. */
+  itemsWithChunks(sourceType: string, itemIds: readonly string[]): Promise<Set<string>>;
   /** Which of these ids already have a metadata row — one query for a batch. */
   existingItemIds(sourceType: string, ids: string[]): Promise<Set<string>>;
   /** Who owns this item — for repair paths that must write as its author. */
@@ -446,6 +493,7 @@ export interface StorageDriver {
   sessionCountsByDevice?: () => Promise<Array<{ device: string | null; sessions: number; lastIndexedAt: number }>>;
   secretFindingsTrend: AsyncMethod<MemoryStore['secretFindingsTrend']>;
   secretFindingsByRule: AsyncMethod<MemoryStore['secretFindingsByRule']>;
+  secretPreviewTotals: AsyncMethod<MemoryStore['secretPreviewTotals']>;
   secretFindingsByDistinctSecret: AsyncMethod<MemoryStore['secretFindingsByDistinctSecret']>;
   secretCrossSessionCount: AsyncMethod<MemoryStore['secretCrossSessionCount']>;
   secretFindingsForSession: AsyncMethod<MemoryStore['secretFindingsForSession']>;
@@ -471,11 +519,21 @@ export interface StorageDriver {
   maxSyncChunkIndex: AsyncMethod<MemoryStore['maxSyncChunkIndex']>;
   touchSessionMtime: AsyncMethod<MemoryStore['touchSessionMtime']>;
   listChunksByItem: AsyncMethod<MemoryStore['listChunksByItem']>;
+  /**
+   * The subagent chunks of these sessions whose text contains `needle`, without
+   * regard to case, in the order of the ids and at most `limit`.
+   */
+  subagentChunks(sessionIds: readonly string[], needle: string, opts: { kind?: string; limit: number }): Promise<Array<{ session_id: string; chunk_id: string; text: string; chunk_type: string }>>;
   pruneEmptySessions: AsyncMethod<MemoryStore['pruneEmptySessions']>;
   deleteItemFTS: AsyncMethod<MemoryStore['deleteItemFTS']>;
   rebuildFTS: AsyncMethod<MemoryStore['rebuildFTS']>;
   clearFTS: AsyncMethod<MemoryStore['clearFTS']>;
   searchFTS: AsyncMethod<MemoryStore['searchFTS']>;
+  /**
+   * For each keyword, how many sessions match it and the newest of its matches,
+   * at most one for each session. One query for all the keywords.
+   */
+  topicSessions(keywords: readonly string[], samples: number): Promise<TopicSessions[]>;
   topImportantChunks: AsyncMethod<MemoryStore['topImportantChunks']>;
   countItemChunks: AsyncMethod<MemoryStore['countItemChunks']>;
   getFTSCount: AsyncMethod<MemoryStore['getFTSCount']>;
@@ -520,6 +578,11 @@ export interface StorageDriver {
   // ── code intelligence (codeindex merge) ──
   upsertCodeProject: AsyncMethod<MemoryStore['upsertCodeProject']>;
   getCodeProject: AsyncMethod<MemoryStore['getCodeProject']>;
+  /**
+   * What the recommendations of every indexed project are built from: at most 500
+   * findings, 50 hotspots and the 200 newest session ids of each project.
+   */
+  codeProjectSignals(): Promise<CodeProjectSignals[]>;
   listCodeProjects: AsyncMethod<MemoryStore['listCodeProjects']>;
   setCodeProjectLabel: AsyncMethod<MemoryStore['setCodeProjectLabel']>;
   deleteCodeProject: AsyncMethod<MemoryStore['deleteCodeProject']>;

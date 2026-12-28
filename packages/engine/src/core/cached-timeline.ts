@@ -205,18 +205,17 @@ export async function cachedRecentEdits(opts: {
     // git-grouped project always came back empty.
     const candidates = await memStore.listSessionsModifiedSince(opts.sinceMs, opts.projectFilter);
 
-    for (const sess of candidates) {
+    const enabledSessions = new Map(
+      candidates.filter((sess) => enabled.has(detectTool(sess.id))).map((sess) => [sess.id, sess]));
+
+    // Read the cached diff rows. If a row is stale (file mtime advanced
+    // past the cached row), or missing entirely, defer to live scan.
+    for (const id of enabledSessions.keys()) fallbackIds.add(id);
+    for await (const row of metaCache.rawComputeRows([...enabledSessions.keys()], 'diff')) {
+      const sess = enabledSessions.get(row.session_id)!;
+      if (row.mtime < sess.mtime) continue;
+      fallbackIds.delete(sess.id);
       const tool = detectTool(sess.id);
-      if (!enabled.has(tool)) continue;
-
-      // Read the cached diff row. If it's stale (file mtime advanced
-      // past the cached row), or missing entirely, defer to live scan.
-      const row = await metaCache.getRawComputeRow(sess.id, 'diff');
-
-      if (!row || row.mtime < sess.mtime) {
-        fallbackIds.add(sess.id);
-        continue;
-      }
 
       const diff = decompressDiff(row.payload_gz, row.payload_json);
       if (!diff || !diff.files) continue;

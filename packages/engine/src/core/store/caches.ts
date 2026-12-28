@@ -30,7 +30,7 @@ type AsyncMethod<M> = M extends (...args: infer A) => infer R
 
 /** Decode a compute_cache row payload (gzip-first, JSON fallback). Shared by
  *  the Postgres MetadataCache getCompute/getComputeStale. */
-function decodeComputePayload(r: any): unknown {
+export function decodeComputePayload(r: any): unknown {
   if (!r) return null;
   try {
     if (r.payload_gz) return JSON.parse(gunzipSync(r.payload_gz).toString('utf-8'));
@@ -47,6 +47,12 @@ export interface MetadataCacheDriver {
   setCompute: AsyncMethod<MetadataCache['setCompute']>;
   invalidateCompute: AsyncMethod<MetadataCache['invalidateCompute']>;
   getRawComputeRow: AsyncMethod<MetadataCache['getRawComputeRow']>;
+  /**
+   * The rows of one kind for many sessions, in the order of the ids. A session
+   * with no row is left out. Postgres sends them in batches of about 64 MB, so a
+   * tenant with large diffs does not fill the memory of the server.
+   */
+  rawComputeRows(sessionIds: readonly string[], kind: string): AsyncIterable<RawComputeRow>;
   getCompute<T = unknown>(sessionId: string, kind: string, mtime: number): Promise<T | null>;
   getComputeStale<T = unknown>(sessionId: string, kind: string): Promise<{ data: T; mtime: number } | null>;
   recordSummaryError: AsyncMethod<MetadataCache['recordSummaryError']>;
@@ -67,6 +73,11 @@ export interface MetadataCacheDriver {
   getStats: AsyncMethod<MetadataCache['getStats']>;
   close: AsyncMethod<MetadataCache['close']>;
 }
+
+export interface RawComputeRow { session_id: string; mtime: number; payload_json: string | null; payload_gz: Buffer | null }
+
+/** The payload bytes that one statement of rawComputeRows sends. */
+const COMPUTE_BATCH_BYTES = 64 * 1024 * 1024;
 
 type MArgs<M extends keyof MetadataCache> = MetadataCache[M] extends (...a: infer A) => any ? A : never;
 
@@ -324,6 +335,12 @@ export class SqliteMetadataCache implements MetadataCacheDriver {
   }
   async invalidateCompute(...a: MArgs<'invalidateCompute'>) { return this.inner.invalidateCompute(...a); }
   async getRawComputeRow(...a: MArgs<'getRawComputeRow'>) { return this.inner.getRawComputeRow(...a); }
+  async *rawComputeRows(sessionIds: readonly string[], kind: string): AsyncGenerator<RawComputeRow> {
+    for (const session_id of sessionIds) {
+      const row = this.inner.getRawComputeRow(session_id, kind);
+      if (row) yield { session_id, ...row };
+    }
+  }
   async getCompute<T = unknown>(sessionId: string, kind: string, mtime: number) { return this.inner.getCompute<T>(sessionId, kind, mtime); }
   async getComputeStale<T = unknown>(sessionId: string, kind: string) { return this.inner.getComputeStale<T>(sessionId, kind); }
   async recordSummaryError(...a: MArgs<'recordSummaryError'>) { return this.inner.recordSummaryError(...a); }
@@ -403,6 +420,26 @@ export class PgMetadataCache implements MetadataCacheDriver {
   async getRawComputeRow(...a: MArgs<'getRawComputeRow'>) {
     const r = (await this.qRo(`SELECT mtime, payload_json, payload_gz FROM compute_cache WHERE tenant=$1 AND session_id=$2 AND kind=$3`, [this.t, a[0], a[1]]))[0];
     return r ? { mtime: r.mtime, payload_json: r.payload_json ?? null, payload_gz: r.payload_gz ?? null } : null;
+  }
+  async *rawComputeRows(sessionIds: readonly string[], kind: string): AsyncGenerator<RawComputeRow> {
+    let from = 0;
+    while (from < sessionIds.length) {
+      // `before` is the size of the rows in front of this one, so a batch always
+      // holds its first row. The size of a stored value is read without the value.
+      const rows = await this.qRo(
+        `SELECT session_id, mtime, payload_json, payload_gz, ord::int AS ord, before + size < total AS more
+           FROM (SELECT c.session_id, c.mtime, c.payload_json, c.payload_gz, i.ord, s.size,
+                        sum(s.size) OVER (ORDER BY i.ord) - s.size AS before, sum(s.size) OVER () AS total
+                   FROM unnest($2::text[]) WITH ORDINALITY AS i(id, ord)
+                   JOIN compute_cache c ON c.tenant=$1 AND c.session_id=i.id AND c.kind=$3
+                  CROSS JOIN LATERAL (SELECT 1 + COALESCE(octet_length(c.payload_gz), 0) + COALESCE(octet_length(c.payload_json), 0) AS size) s) sized
+          WHERE before < $4 ORDER BY ord`,
+        [this.t, sessionIds.slice(from), kind, COMPUTE_BATCH_BYTES]);
+      const last = rows.at(-1);
+      for (const r of rows) yield { session_id: r.session_id, mtime: r.mtime, payload_json: r.payload_json ?? null, payload_gz: r.payload_gz ?? null };
+      if (!last?.more) return;
+      from += last.ord;
+    }
   }
   async getCompute<T = unknown>(sessionId: string, kind: string, mtime: number) {
     const r = (await this.qRo(`SELECT payload_json, payload_gz FROM compute_cache WHERE tenant=$1 AND session_id=$2 AND kind=$3 AND mtime=$4`, [this.t, sessionId, kind, intMs(mtime)]))[0];

@@ -750,12 +750,21 @@ export async function getRelatedItems(sessionId: string): Promise<RelatedItemsRe
     const sessionPlans: RelatedItem[] = [];
     const sessionPlanIds = new Set<string>();
 
-    for (const link of rawLinks) {
+    const others = rawLinks.map((link) => {
       const isOutgoing = link.source_type === 'session' && link.source_id === sessionId;
-      const otherType = (isOutgoing ? link.target_type : link.source_type) as SourceType;
-      const otherId = isOutgoing ? link.target_id : link.source_id;
+      return {
+        link,
+        otherType: (isOutgoing ? link.target_type : link.source_type) as SourceType,
+        otherId: isOutgoing ? link.target_id : link.source_id,
+      };
+    });
+    const idsByType = new Map<SourceType, string[]>();
+    for (const o of others) idsByType.set(o.otherType, [...(idsByType.get(o.otherType) ?? []), o.otherId]);
+    const metaByType = new Map(await Promise.all(
+      [...idsByType].map(async ([type, ids]) => [type, await store.getItems(ids, type)] as const)));
 
-      const meta = await store.getItem(otherId, otherType);
+    for (const { link, otherType, otherId } of others) {
+      const meta = metaByType.get(otherType)?.get(otherId);
       if (!meta) continue;
 
       if (otherType === 'plan') {
@@ -796,10 +805,11 @@ export async function getRelatedItems(sessionId: string): Promise<RelatedItemsRe
     if (projectPath) {
       const siblings = await store.listItemsByProject('session' as SourceType, projectPath, 6);
       const cache = await createMetadataCache();
+      const cachedRows = await cache.getMany(siblings.map((s) => s.id));
       for (const sib of siblings) {
         if (sib.id === sessionId) continue;
         if (siblingSessionsInProject.length >= 5) break;
-        const cached = await cache.get(sib.id);
+        const cached = cachedRows.get(sib.id);
         siblingSessionsInProject.push({
           sessionId: sib.id,
           firstPrompt: cleanBanner(sib.content_preview?.slice(0, 120) || sib.title) ?? '',

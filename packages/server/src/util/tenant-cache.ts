@@ -22,12 +22,18 @@ const SEP = '\u0000'; // NUL can't appear in a tenant slug or a sane cache key.
 
 export class TenantTtlCache<T> {
   private entries = new Map<string, { value: T; expiresAt: number }>();
+  private loads = new Map<string, Promise<T>>();
+  private readonly ttlMs: number;
 
   constructor(
-    private readonly ttlMs: number,
+    ttlMs: number,
     /** Cap across ALL tenants; oldest-inserted entries evict first. */
     private readonly maxEntries = 256,
-  ) {}
+  ) {
+    // One lifetime for every cache of this kind. The check `request-budget` sets
+    // it, so the queries of a request do not depend on the time since the last one.
+    this.ttlMs = Number(process.env.CHAT_RECALL_TENANT_CACHE_MS) || ttlMs;
+  }
 
   private scopedKey(key: string): string {
     const v = currentViewer();
@@ -60,8 +66,30 @@ export class TenantTtlCache<T> {
     }
   }
 
+  /**
+   * The entry of `key`, read with `read` when there is none. Callers that ask
+   * during the read wait for the same read, so one request with several lookups
+   * in parallel sends one query. A read that fails leaves no entry.
+   */
+  load(key: string, read: () => Promise<T>): Promise<T> {
+    const cached = this.get(key);
+    if (cached !== undefined) return Promise.resolve(cached);
+    const k = this.scopedKey(key);
+    const running = this.loads.get(k);
+    if (running) return running;
+    const load = Promise.resolve().then(read).then((value) => {
+      this.set(key, value);
+      return value;
+    }).finally(() => {
+      if (this.loads.get(k) === load) this.loads.delete(k);
+    });
+    this.loads.set(k, load);
+    return load;
+  }
+
   /** Drop every entry (all tenants). For tests and post-write invalidation. */
   clear(): void {
     this.entries.clear();
+    this.loads.clear();
   }
 }

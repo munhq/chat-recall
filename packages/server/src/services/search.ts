@@ -84,12 +84,11 @@ export class SearchService extends SearchCore {
       sinceMs,
     });
 
-    // Enrich with metadata from cache (summaries, dates). Pre-fetch all cached
-    // rows in parallel — the driver is async, so we can't call get() inside map().
+    // Enrich with metadata from cache (summaries, dates).
     const cache = await createMetadataCache();
-    const cachedList = await Promise.all(results.map((r: MemorySearchResult) => cache.get(r.itemId)));
-    const searchResults: SearchResult[] = results.map((r: MemorySearchResult, i: number) => {
-      const cached = cachedList[i];
+    const cachedRows = await cache.getMany(results.map((r: MemorySearchResult) => r.itemId));
+    const searchResults: SearchResult[] = results.map((r: MemorySearchResult) => {
+      const cached = cachedRows.get(r.itemId);
       // Use the indexed item's mtime as both created/modified — we don't track
       // created separately, and an empty string here breaks client-side date
       // grouping ("Invalid Date") and Recent-sort (NaN comparisons).

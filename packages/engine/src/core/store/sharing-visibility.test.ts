@@ -31,7 +31,7 @@ const PROJ = 'git:h/o/secret';
     await sudo.query(`GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO ${RLS_ROLE}`);
     await sudo.query(`GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO ${RLS_ROLE}`);
     // clean slate
-    for (const tbl of ['memory_metadata','memory_links','kg_entities','kg_triples']) {
+    for (const tbl of ['memory_metadata','memory_chunks','memory_links','kg_entities','kg_triples']) {
       await sudo.query(`DELETE FROM ${tbl} WHERE tenant=$1`, [T]);
     }
     await sudo.query(`DELETE FROM team_project_shares WHERE team_slug=$1`, [T]);
@@ -45,6 +45,8 @@ const PROJ = 'git:h/o/secret';
       await c.query(`INSERT INTO memory_metadata (tenant,id,source_type,title,project_id,indexed_at,author_sub) VALUES
         ('${T}','sess1','session','s','${PROJ}',1,'${ALICE}'),
         ('${T}','plan1','plan','p','${PROJ}',1,'${ALICE}')`);
+      await c.query(`INSERT INTO memory_chunks (tenant,chunk_id,item_id,source_type,title,text,chunk_type,author_sub)
+        VALUES ('${T}','sess1:0','sess1','session','s','hidden words','first_prompt','${ALICE}')`);
       await c.query(`INSERT INTO memory_links (tenant,source_type,source_id,target_type,target_id,link_type,created_at)
         VALUES ('${T}','session','sess1','plan','plan1','relates',1)`);
       await c.query(`INSERT INTO kg_entities (tenant,id,name,type) VALUES ('${T}','ent1','Postgres','tool')`);
@@ -55,7 +57,7 @@ const PROJ = 'git:h/o/secret';
 
   afterAll(async () => {
     try {
-      for (const tbl of ['memory_metadata','memory_links','kg_entities','kg_triples']) await sudo.query(`DELETE FROM ${tbl} WHERE tenant=$1`, [T]);
+      for (const tbl of ['memory_metadata','memory_chunks','memory_links','kg_entities','kg_triples']) await sudo.query(`DELETE FROM ${tbl} WHERE tenant=$1`, [T]);
       await sudo.query(`DELETE FROM team_project_shares WHERE team_slug=$1`, [T]);
     } catch { /* best effort */ }
     await app?.end(); await sudo?.end();
@@ -74,12 +76,15 @@ const PROJ = 'git:h/o/secret';
   }
 
   const countLinks = (v: string) => asViewer(v, (c) => c.query(`SELECT count(*)::int n FROM memory_links WHERE tenant='${T}'`).then((r: any) => r.rows[0].n));
+  const countChunks = (v: string) => asViewer(v, (c) => c.query(`SELECT count(*)::int n FROM memory_chunks WHERE tenant='${T}'`).then((r: any) => r.rows[0].n));
   const countEntities = (v: string) => asViewer(v, (c) => c.query(`SELECT count(*)::int n FROM kg_entities WHERE tenant='${T}'`).then((r: any) => r.rows[0].n));
   const countTriples = (v: string) => asViewer(v, (c) => c.query(`SELECT count(*)::int n FROM kg_triples WHERE tenant='${T}'`).then((r: any) => r.rows[0].n));
 
   test('owner sees her own link + fact; worker sees all', async () => {
     expect(await countLinks(ALICE)).toBe(1);
     expect(await countTriples(ALICE)).toBe(1);
+    expect(await countChunks(ALICE)).toBe(1);
+    expect(await countChunks('*')).toBe(1);
     expect(await countLinks('*')).toBe(1);
     expect(await countTriples('*')).toBe(1);
   });
@@ -89,6 +94,7 @@ const PROJ = 'git:h/o/secret';
     // (memory_links) nor the fact (kg_triples: who-asserted-what).
     expect(await countLinks(BOB)).toBe(0);
     expect(await countTriples(BOB)).toBe(0);
+    expect(await countChunks(BOB)).toBe(0);
     // kg_entities has NO per-member gate (shared vocabulary — see pg-schema): a
     // RESTRICTIVE gate there fail-closed every member's entity-extraction upsert.
     // Only bare entity NAMES are visible team-wide; the facts above stay hidden.
@@ -102,6 +108,7 @@ const PROJ = 'git:h/o/secret';
     );
     expect(await countLinks(BOB)).toBe(1);
     expect(await countTriples(BOB)).toBe(1);
+    expect(await countChunks(BOB)).toBe(1);
   });
 
   test('a member can upsert a SHARED entity created by the worker (kg_entities has no per-member gate)', async () => {

@@ -31,6 +31,22 @@ vi.mock('../imports.js', () => ({
       state.rows = state.rows.filter((r) => r.id !== id);
     },
     addTombstone: async (id: string) => { state.tombstoned.push(id); },
+    sessionIds: async (opts: { projectId?: string; limit: number }) => {
+      if (state.throwOnList && state.purged.length > 0) throw new Error('boom');
+      return state.rows.filter((r) => opts.projectId === undefined || r.project_id === opts.projectId)
+        .slice(0, opts.limit).map((r) => r.id);
+    },
+    purgeSessionsMany: async (ids: string[]) => {
+      state.purged.push(...ids);
+      state.rows = state.rows.filter((r) => !ids.includes(r.id));
+    },
+    addTombstonesMany: async (ids: string[]) => { state.tombstoned.push(...ids); },
+    removeTombstonesMany: async (ids: string[]) => {
+      const lifted = ids.filter((id) => state.tombstoned.includes(id));
+      state.tombstoned = state.tombstoned.filter((t) => !ids.includes(t));
+      state.restored.push(...lifted);
+      return lifted;
+    },
     listTombstones: async () => state.tombstoned.map((id, i) => ({ session_id: id, deleted_at: 1000 + i })),
     removeTombstone: async (id: string) => {
       state.tombstoned = state.tombstoned.filter((t) => t !== id);

@@ -5,7 +5,7 @@
  */
 
 import express from 'express';
-import { cachedRecentEdits, createStore, createMetadataCache } from '../imports.js';
+import { cachedRecentEdits, createStore, createMetadataCache, decodeComputePayload } from '../imports.js';
 import type { SessionEdit } from '../imports.js';
 
 /**
@@ -270,20 +270,24 @@ router.get('/summary', async (req, res) => {
     const sessions: ActivitySummary['sessions'] = [];
     try {
       const ids = [...S.keys()].sort((a, b) => S.get(b)!.last - S.get(a)!.last).slice(0, MAX_ENRICH_SESSIONS);
+      const items = await store.getItems(ids, 'session').catch(() => new Map<string, never>());
+      try {
+        for await (const row of metaCache.rawComputeRows(ids, 'diff')) {
+          const d = decodeComputePayload(row) as { totalLinesAdded?: number; totalLinesRemoved?: number } | null;
+          linesBy.set(row.session_id, { a: d?.totalLinesAdded || 0, r: d?.totalLinesRemoved || 0 });
+        }
+        for await (const row of metaCache.rawComputeRows(ids, 'outcome')) {
+          const o = decodeComputePayload(row) as { status?: string } | null;
+          if (o?.status) outcomeBy.set(row.session_id, o.status);
+        }
+      } catch { /* a session with no row has no lines and no outcome */ }
       for (const id of ids) {
         const s = S.get(id)!;
         let title = '', tool = s.tool, projectKey = s.projectKey;
-        try {
-          const item = await store.getItem(id, 'session');
-          if (item) { title = cleanTitle(item.title || ''); projectKey = item.project_id || item.project_path || projectKey; try { const ex = JSON.parse(item.extra_json || '{}'); if (ex.tool) tool = ex.tool; } catch { /* */ } }
-        } catch { /* */ }
-        let a = 0, r = 0;
-        try { const d = await metaCache.getComputeStale<{ totalLinesAdded?: number; totalLinesRemoved?: number }>(id, 'diff'); a = d?.data?.totalLinesAdded || 0; r = d?.data?.totalLinesRemoved || 0; } catch { /* */ }
-        linesBy.set(id, { a, r });
-        let status = 'unknown';
-        try { const o = await metaCache.getComputeStale<{ status?: string }>(id, 'outcome'); if (o?.data?.status) status = o.data.status; } catch { /* */ }
-        outcomeBy.set(id, status);
-        sessions.push({ id, title, tool, project: projectKey, outcome: status, files: s.files.size, linesAdded: a, linesRemoved: r, mtime: s.last });
+        const item = items.get(id);
+        if (item) { title = cleanTitle(item.title || ''); projectKey = item.project_id || item.project_path || projectKey; try { const ex = JSON.parse(item.extra_json || '{}'); if (ex.tool) tool = ex.tool; } catch { /* */ } }
+        const { a, r } = linesBy.get(id) ?? { a: 0, r: 0 };
+        sessions.push({ id, title, tool, project: projectKey, outcome: outcomeBy.get(id) ?? 'unknown', files: s.files.size, linesAdded: a, linesRemoved: r, mtime: s.last });
       }
     } finally { await store.close(); await metaCache.close(); }
 

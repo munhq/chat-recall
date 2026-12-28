@@ -209,6 +209,9 @@ router.delete('/:id', async (req, res) => {
 // still does the unbounded pass; an HTTP caller gets a bounded one.
 const HEAL_AUDIT_DEFAULT_HOURS = 168;   // 7 days — measured at ~11s
 const HEAL_AUDIT_MAX_SESSIONS = 500;    // ceiling even when the window is wider
+// The audit unpacks and parses up to 500 archives. A second call in the same
+// minute reads the same archives, so it gets the same report.
+const healAudits = new TenantTtlCache<Record<string, unknown>>(60_000);
 
 router.get('/heal-audit', async (req, res) => {
   const sinceHoursRaw = req.query.since_hours as string | undefined;
@@ -220,18 +223,23 @@ router.get('/heal-audit', async (req, res) => {
   // ?apply=1 actually heals (not just audits) the caller's tenant — a manual
   // "heal now" for when you don't want to wait for the hourly sweep.
   const apply = req.query.apply === '1' || req.query.apply === 'true';
+  const audited = apply ? undefined : healAudits.get(String(sinceHours));
+  if (audited) return res.json(audited);
   const store = await createStore();
   try {
     const { selfHealTenant } = await import('../services/self-heal.js');
     const r = await selfHealTenant(store, { sinceMs, dryRun: !apply, limit: HEAL_AUDIT_MAX_SESSIONS });
-    res.json({
+    const report = {
       // An archive larger than this server unpacks is neither healthy nor damaged.
       scanned: r.scanned, damaged: r.damaged, healed: r.healed, healthy: r.scanned - r.damaged - r.tooLarge, tooLarge: r.tooLarge,
       applied: apply, damagedIds: r.damagedIds,
       // What the caller did NOT see. Never leave a cap implicit.
       sinceHours, eligible: r.eligible, truncated: r.truncated,
       notScanned: Math.max(0, r.eligible - r.scanned),
-    });
+    };
+    if (apply) healAudits.clear();
+    else healAudits.set(String(sinceHours), report);
+    res.json(report);
   } catch (error) {
     log.error({ err: error }, 'heal-audit error');
     res.status(500).json({ error: error instanceof Error ? error.message : 'heal-audit failed' });

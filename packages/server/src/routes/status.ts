@@ -134,9 +134,9 @@ router.get('/sessions', async (_req, res) => {
     const { createStore } = await import('../imports.js');
     const store = await createStore();
     try {
-      const rows = await store.listAllSessionsForPrecompute();
-      const tombstones = await store.listTombstones();
-      const empty = await store.listSessionsWithoutContent();
+      const [rows, tombstones, empty] = await Promise.all([
+        store.listAllSessionsForPrecompute(), store.listTombstones(), store.listSessionsWithoutContent(),
+      ]);
       res.json({
         count: rows.length,
         sessions: rows.map((r) => ({ id: r.id, mtime: Number(r.mtime) || 0 })),

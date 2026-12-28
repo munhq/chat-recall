@@ -39,7 +39,6 @@ const SCHEMA_READY = new Map<string, Promise<void>>();
  * See currentViewer() for the tri-state rationale.
  */
 async function setScopeGucs(c: any, tenant: string): Promise<void> {
-  await c.query("SELECT set_config('app.tenant', $1, true)", [tenant]);
   // ALWAYS set app.viewer to a well-defined value — never rely on "unset". A
   // custom GUC reverts to EMPTY STRING (not NULL) on a pooled connection once
   // it's been set even once, so an `IS NULL` short-circuit is unreliable across
@@ -47,7 +46,8 @@ async function setScopeGucs(c: any, tenant: string): Promise<void> {
   // the whole tenant"; a real request sets the viewer's sub (or '' for a
   // null-sub self-host request, which then sees only NULL-author rows).
   const viewer = viewerGuc();
-  await c.query("SELECT set_config('app.viewer', $1, true)", [viewer]);
+  // One statement for both: each transaction pays this round trip.
+  await c.query("SELECT set_config('app.tenant', $1, true), set_config('app.viewer', $2, true)", [tenant, viewer]);
   viewerOf.set(c, viewer);
 }
 
@@ -232,6 +232,75 @@ const CONCURRENT_INDEXES: ReadonlyArray<{ name: string; create: string; drops: r
     name: 'idx_chunks_pending_vector_v2',
     create: `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_chunks_pending_vector_v2 ON memory_chunks (tenant, chunk_id) INCLUDE (item_id, source_type) WHERE has_vector = false AND trivial = false AND ${EMBEDDABLE_CHUNK_INDEX_PREDICATE}`,
     drops: ['idx_chunks_pending_vector'],
+  },
+  {
+    // `name` of a `code_apply` intent is a JSON document with the content of a
+    // file. idx_sync_intents_kind_name had it as a key, so an intent for a
+    // CODE_TASKS.md of 200 tasks failed with "index row size 3200 exceeds
+    // btree version 4 maximum 2704". Only the sweep reads by name, and the
+    // name of its kind is a session id.
+    name: 'idx_sync_intents_recheck',
+    create: `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_sync_intents_recheck ON sync_intents (tenant, name, created_at) WHERE kind = 'recheck_session'`,
+    drops: ['idx_sync_intents_kind_name'],
+  },
+  {
+    // Each list of a source type orders by mtime and takes one page. With the
+    // source type alone as the key, the first page of 10,000 sessions read and
+    // sorted all 10,000 rows.
+    name: 'idx_mm_tenant_source_mtime',
+    create: 'CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_mm_tenant_source_mtime ON memory_metadata (tenant, source_type, mtime DESC)',
+    drops: ['idx_mm_tenant_source'],
+  },
+  {
+    // The list of projects takes the newest row of each project.
+    name: 'idx_mm_project_newest',
+    create: 'CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_mm_project_newest ON memory_metadata (tenant, project_id, mtime DESC)',
+    drops: ['idx_mm_tenant_projid'],
+  },
+  {
+    // The board takes the first open actions of all projects by priority.
+    name: 'idx_code_actions_rank',
+    create: 'CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_code_actions_rank ON code_actions (tenant, status, pri, updated_at DESC)',
+    drops: [],
+  },
+  {
+    // The list of the sessions with no conversation asks for each session if it
+    // has one. The rows hold the conversations, and this index answers without them.
+    name: 'idx_content_present',
+    create: `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_content_present ON content_cache (tenant, id, source_type) WHERE source_type = 'session' AND (content_json <> '' OR object_key <> '')`,
+    drops: [],
+  },
+  {
+    // A list of sessions counts the unread messages of each one, and a poll takes
+    // them. A session keeps its delivered messages for 30 days, and the index on
+    // the receiver alone read all of them: 1.2 s for the sessions of one inbox.
+    name: 'idx_session_messages_unread',
+    create: 'CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_session_messages_unread ON session_messages (tenant, to_session, owner_sub, created_at) WHERE delivered_at IS NULL',
+    drops: [],
+  },
+  {
+    // Each hook event of a session asks for the cards of that session.
+    name: 'idx_team_tasks_session',
+    create: 'CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_team_tasks_session ON team_tasks (tenant, linked_session_id) WHERE linked_session_id IS NOT NULL',
+    drops: [],
+  },
+  {
+    // The timeline of the whole graph takes the first 100 facts by date.
+    name: 'idx_kgt_valid_from',
+    create: 'CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_kgt_valid_from ON kg_triples (tenant, valid_from)',
+    drops: [],
+  },
+  {
+    // A question about an entity takes its newest facts. With the entity alone as
+    // the key, one with 10,000 facts read and sorted all of them for the first 200.
+    name: 'idx_kgt_subject_newest',
+    create: 'CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_kgt_subject_newest ON kg_triples (tenant, subject, valid_from DESC NULLS LAST)',
+    drops: ['idx_kgt_subject'],
+  },
+  {
+    name: 'idx_kgt_object_newest',
+    create: 'CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_kgt_object_newest ON kg_triples (tenant, object, valid_from DESC NULLS LAST)',
+    drops: ['idx_kgt_object'],
   },
 ];
 

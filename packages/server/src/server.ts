@@ -842,9 +842,14 @@ if (existsSync(STATIC_DIR)) {
    */
   const MOVED_PAGES = resolve(STATIC_DIR, 'moved-pages.json');
   if (existsSync(MOVED_PAGES)) {
-    for (const [from, to] of parseMovedPages(readFileSync(MOVED_PAGES, 'utf8'))) {
-      app.get(from, (_req, res) => { res.redirect(301, to); });
-    }
+    // `/old`, `/old/` and `/OLD` are one page, as they are for a route of Express.
+    const pageKey = (path: string): string => path.toLowerCase().replace(/\/$/, '');
+    const moved = new Map(parseMovedPages(readFileSync(MOVED_PAGES, 'utf8')).map(([from, to]) => [pageKey(from), to]));
+    app.use((req, res, next) => {
+      const to = req.method === 'GET' || req.method === 'HEAD' ? moved.get(pageKey(req.path)) : undefined;
+      if (to === undefined) next();
+      else res.redirect(301, to);
+    });
   }
 
   app.get('/404.html', (_req, res) => {

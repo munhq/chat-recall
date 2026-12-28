@@ -15,7 +15,8 @@ import { isEntitled } from '../util/billing.js';
 
 const router = express.Router();
 const MAX_BATCH = 50;
-const clip = (s: unknown, n: number): string => (typeof s === 'string' ? s.slice(0, n) : '');
+/** The first `n` characters. A NUL or the half of a pair of surrogates is no valid JSONB, and one of them would refuse the whole batch. */
+const clip = (s: unknown, n: number): string => (typeof s === 'string' ? Buffer.from(s.slice(0, n).replaceAll('\0', '')).toString() : '');
 
 interface InEvent {
   ts?: number; kind?: string; tool?: string;
@@ -43,7 +44,7 @@ function measurements(e: InEvent): Record<string, number | boolean | string> {
     if (ENVELOPE.has(k) || n >= 32) continue;
     if (typeof v === 'number' && Number.isFinite(v)) { out[k] = v; n++; }
     else if (typeof v === 'boolean') { out[k] = v; n++; }
-    else if (typeof v === 'string' && v.length <= 40) { out[k] = v; n++; }
+    else if (typeof v === 'string' && v.length <= 40) { out[k] = clip(v, 40); n++; }
   }
   return out;
 }
@@ -70,22 +71,21 @@ router.post('/', async (req, res) => {
   // useless for answering "which machine is broken?".
   const authDevice = req.authorDevice || (req.userId?.startsWith('device:') ? req.userId.slice('device:'.length) : '');
   try {
-    const pool = await openPgPool();
-    let n = 0;
-    for (const e of events) {
-      const kind = clip(e?.kind, 64);
-      if (!kind) continue;
+    const rows = events.filter((e) => clip(e?.kind, 64)).map((e) => ({
+      ts: Number(e.ts) || Date.now(), kind: clip(e.kind, 64), tool: clip(e.tool, 64),
+      cli_version: clip(e.cliVersion, 32), os: clip(e.os, 32), device_id: clip(authDevice, 64) || clip(e.deviceId, 64),
+      message: clip(e.message, 2000), data: measurements(e),
+    }));
+    if (rows.length > 0) {
       await tenantQuery(
-        pool, tenant,
+        await openPgPool(), tenant,
         `INSERT INTO client_events (tenant, ts, kind, tool, cli_version, os, device_id, message, data)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
-        [tenant, Number(e?.ts) || Date.now(), kind, clip(e?.tool, 64),
-         clip(e?.cliVersion, 32), clip(e?.os, 32), clip(authDevice, 64) || clip(e?.deviceId, 64), clip(e?.message, 2000),
-         JSON.stringify(measurements(e))],
+         SELECT $1, e.* FROM jsonb_to_recordset($2::jsonb)
+           AS e(ts bigint, kind text, tool text, cli_version text, os text, device_id text, message text, data jsonb)`,
+        [tenant, JSON.stringify(rows)],
       );
-      n++;
     }
-    res.json({ ok: true, ingested: n });
+    res.json({ ok: true, ingested: rows.length });
   } catch (error) {
     res.status(500).json({ error: error instanceof Error ? error.message : 'client-events ingest failed' });
   }

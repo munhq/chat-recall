@@ -40,28 +40,21 @@ router.get('/search', async (req, res) => {
       candidates = [...new Set(ranked.map((r) => r.itemId))];
     }
 
-    const hits: SubagentHit[] = [];
-    for (const id of candidates) {
-      const chunks = await store.listChunksByItem('session', id);
-      for (const c of chunks) {
-        if (!c.chunk_type.startsWith('subagent:')) continue;
-        const kind = c.chunk_type.slice('subagent:'.length);
-        if (kindFilter && kind !== kindFilter) continue;
-        const lower = c.text.toLowerCase();
-        if (!lower.includes(needle)) continue;
-        const marker = ':subagent:';
-        // Strip the `:w<N>` window suffix (sync.ts slices long subagent
-        // transcripts into embed-safe windows) so all windows of one subagent
-        // report under the same id.
-        const subagent = (c.chunk_id.includes(marker) ? c.chunk_id.slice(c.chunk_id.indexOf(marker) + marker.length) : c.chunk_id).replace(/:w\d+$/, '');
-        const lineHits = lower.split(needle).length - 1;
-        const idx = lower.indexOf(needle);
-        const sample = c.text.slice(Math.max(0, idx - 60), idx + 140).replace(/\s+/g, ' ').trim();
-        hits.push({ sessionId: id, subagent, kind, lineHits, sample });
-        if (hits.length >= cap) break;
-      }
-      if (hits.length >= cap) break;
-    }
+    const chunks = await store.subagentChunks(candidates, needle, { kind: kindFilter, limit: Math.max(1, cap) });
+    const hits: SubagentHit[] = chunks.map((c) => {
+      const lower = c.text.toLowerCase();
+      const marker = ':subagent:';
+      // Strip the `:w<N>` window suffix (sync.ts slices long subagent
+      // transcripts into embed-safe windows) so all windows of one subagent
+      // report under the same id.
+      const subagent = (c.chunk_id.includes(marker) ? c.chunk_id.slice(c.chunk_id.indexOf(marker) + marker.length) : c.chunk_id).replace(/:w\d+$/, '');
+      const idx = lower.indexOf(needle);
+      return {
+        sessionId: c.session_id, subagent, kind: c.chunk_type.slice('subagent:'.length),
+        lineHits: lower.split(needle).length - 1,
+        sample: c.text.slice(Math.max(0, idx - 60), idx + 140).replace(/\s+/g, ' ').trim(),
+      };
+    });
     res.json({ query, hits });
   } catch (error) {
     res.status(500).json({ error: error instanceof Error ? error.message : 'subagent search failed' });

@@ -287,6 +287,26 @@
         "BUCK",
         ".desk/config.json"
       ]
+    },
+    {
+      "name": "request-budget",
+      "command": "sh scripts/request-budget.sh",
+      "stage": "land",
+      "timeoutMinutes": 20,
+      "paths": [
+        "package.json",
+        "package-lock.json",
+        "tsconfig.base.json",
+        "tsconfig.json",
+        "packages/engine/**",
+        "packages/server/**",
+        "packages/cli/**",
+        "scripts/request-budget.sh",
+        "test/request-budget/**",
+        "BUCK",
+        ".buckconfig",
+        ".desk/config.json"
+      ]
     }
   ],
   "preLand": [
@@ -304,6 +324,1040 @@
       "cloud": 150,
       "root": 150,
       "selfhost": 150
+    }
+  },
+  "routes": {
+    "code": [
+      {
+        "framework": "express",
+        "path": "packages/server/src"
+      },
+      {
+        "framework": "mcp",
+        "path": "packages/engine/src/mcp"
+      }
+    ],
+    "sources": [
+      {
+        "http": "node test/request-budget/edge.mjs cloud",
+        "health": "/health",
+        "mcp": "/mcp",
+        "routes": [
+          "DELETE /api/accounts/:email",
+          "DELETE /api/admin/accounts/:email",
+          "DELETE /api/client-events",
+          "DELETE /api/code/projects/:id",
+          "DELETE /api/conversations/:id",
+          "DELETE /api/ledgers/team-installs",
+          "DELETE /api/secrets/rules/:id",
+          "DELETE /api/shares",
+          "DELETE /api/team/:teamId/artifacts/:artifactId",
+          "DELETE /api/teams/:slug/tokens/:deviceId",
+          "DELETE /api/tenants/:slug",
+          "DELETE /api/tenants/:slug/tokens/:deviceId",
+          "DELETE /mcp",
+          "GET /",
+          "GET /.well-known/oauth-authorization-server",
+          "GET /.well-known/oauth-authorization-server/api/auth",
+          "GET /.well-known/oauth-protected-resource",
+          "GET /.well-known/oauth-protected-resource/mcp",
+          "GET /.well-known/openid-configuration",
+          "GET /.well-known/openid-configuration/api/auth",
+          "GET /404.html",
+          "GET /^\\/(%3F!api|health).*/",
+          "GET /^\\/install\\/chat-recall-(\\d+\\.\\d+\\.\\d+(%3F:-[0-9A-Za-z.]+)%3F)\\.tgz$/",
+          "GET /api/account/alerts",
+          "GET /api/activity",
+          "GET /api/admin/metrics",
+          "GET /api/analytics",
+          "GET /api/analytics/patterns",
+          "GET /api/audit",
+          "GET /api/auth/*",
+          "GET /api/billing",
+          "GET /api/billing/plan",
+          "GET /api/billing/plans",
+          "GET /api/capabilities",
+          "GET /api/client-events",
+          "GET /api/code/actions",
+          "GET /api/code/file-sessions",
+          "GET /api/code/findings",
+          "GET /api/code/hotspots",
+          "GET /api/code/projects",
+          "GET /api/code/projects/:id",
+          "GET /api/code/recommendations",
+          "GET /api/code/summary",
+          "GET /api/code/tasks/tracked",
+          "GET /api/contact",
+          "GET /api/conversations/:id",
+          "GET /api/conversations/:id/commits",
+          "GET /api/conversations/:id/diff",
+          "GET /api/conversations/:id/markers",
+          "GET /api/conversations/:id/metadata",
+          "GET /api/conversations/:id/outcome",
+          "GET /api/conversations/:id/outcome/badge",
+          "GET /api/conversations/:id/raw-archive",
+          "GET /api/conversations/:id/related",
+          "GET /api/conversations/heal-audit",
+          "GET /api/conversations/outcome-summary",
+          "GET /api/conversations/recent",
+          "GET /api/data/export",
+          "GET /api/data/retention",
+          "GET /api/data/tombstones",
+          "GET /api/decisions",
+          "GET /api/diary/read",
+          "GET /api/edits/summary",
+          "GET /api/edits/timeline",
+          "GET /api/files/redundant",
+          "GET /api/health/fleet",
+          "GET /api/kg/stats",
+          "GET /api/kg/timeline",
+          "GET /api/kv/get",
+          "GET /api/kv/list",
+          "GET /api/ledgers/team-installs",
+          "GET /api/ledgers/vault-uploads",
+          "GET /api/licence/for-session",
+          "GET /api/live-sessions",
+          "GET /api/live-sessions/:address",
+          "GET /api/live-sessions/asks",
+          "GET /api/live-sessions/thread/:threadId",
+          "GET /api/me",
+          "GET /api/memory/browse/:sourceType",
+          "GET /api/memory/item/:sourceType/:id",
+          "GET /api/memory/item/:sourceType/:id/content",
+          "GET /api/memory/links/:sourceType/:id",
+          "GET /api/memory/status",
+          "GET /api/memory/wake-up",
+          "GET /api/projects",
+          "GET /api/projects/:id/dossier",
+          "GET /api/projects/tree",
+          "GET /api/recommendations",
+          "GET /api/secrets/by-project",
+          "GET /api/secrets/by-rule",
+          "GET /api/secrets/distinct",
+          "GET /api/secrets/rules",
+          "GET /api/secrets/session/:id",
+          "GET /api/secrets/sessions",
+          "GET /api/secrets/summary",
+          "GET /api/secrets/tasks/tracked",
+          "GET /api/secrets/trend",
+          "GET /api/shares",
+          "GET /api/shares/all",
+          "GET /api/status",
+          "GET /api/status/archives",
+          "GET /api/status/archives/:id/records",
+          "GET /api/status/sessions",
+          "GET /api/status/stream",
+          "GET /api/status/sync",
+          "GET /api/subagents/search",
+          "GET /api/sync-config",
+          "GET /api/sync-config/sources",
+          "GET /api/sync-intents",
+          "GET /api/sync-intents/pending",
+          "GET /api/tasks",
+          "GET /api/tasks/:id",
+          "GET /api/tasks/policy",
+          "GET /api/team/:teamId/list",
+          "GET /api/team/:teamId/pull",
+          "GET /api/team/me",
+          "GET /api/teams/:slug/tokens",
+          "GET /api/teams/security-config",
+          "GET /api/tenants/:slug/tokens",
+          "GET /api/toolkit/browse/:type",
+          "GET /api/toolkit/item/:type/:id",
+          "GET /api/toolkit/matrix",
+          "GET /api/toolkit/status",
+          "GET /api/vault/salt",
+          "GET /demo",
+          "GET /docs",
+          "GET /health",
+          "GET /install.sh",
+          "GET /install/chat-recall.tgz",
+          "GET /landing.html",
+          "GET /mcp",
+          "GET /metrics",
+          "GET /metrics/backlog",
+          "GET /metrics/rl-cost",
+          "PATCH /api/code/actions/:id",
+          "PATCH /api/code/projects/:id/label",
+          "PATCH /api/conversations/:id",
+          "PATCH /api/memory/item/:sourceType/:id",
+          "PATCH /api/tasks/:id",
+          "POST /api/account/alerts",
+          "POST /api/account/alerts/test",
+          "POST /api/admin/accounts",
+          "POST /api/billing/checkout",
+          "POST /api/billing/portal",
+          "POST /api/billing/webhook",
+          "POST /api/client-events",
+          "POST /api/code/index",
+          "POST /api/code/recommendations/:id/apply",
+          "POST /api/code/recommendations/:id/dismiss",
+          "POST /api/code/recommendations/:id/undismiss",
+          "POST /api/code/tasks/status",
+          "POST /api/code/tasks/write",
+          "POST /api/contact",
+          "POST /api/contact/feedback",
+          "POST /api/conversations/:id/regenerate-summary",
+          "POST /api/conversations/outcome/badges",
+          "POST /api/csp-report",
+          "POST /api/data/delete",
+          "POST /api/data/delete-all",
+          "POST /api/data/restore",
+          "POST /api/data/retention",
+          "POST /api/decisions",
+          "POST /api/decisions/candidates/resolve",
+          "POST /api/decisions/check",
+          "POST /api/demo/event",
+          "POST /api/diary/write",
+          "POST /api/kg/add",
+          "POST /api/kg/invalidate",
+          "POST /api/kg/query",
+          "POST /api/kv/set",
+          "POST /api/ledgers/team-installs",
+          "POST /api/ledgers/vault-uploads",
+          "POST /api/licence/activate",
+          "POST /api/licence/resend",
+          "POST /api/live-sessions/ack",
+          "POST /api/live-sessions/event",
+          "POST /api/live-sessions/inbox",
+          "POST /api/live-sessions/messages",
+          "POST /api/live-sessions/register",
+          "POST /api/live-sessions/wait",
+          "POST /api/memory/reclassify",
+          "POST /api/memory/reindex",
+          "POST /api/memory/search",
+          "POST /api/recommendations/:id/apply",
+          "POST /api/search",
+          "POST /api/secrets/dismiss",
+          "POST /api/secrets/rescan",
+          "POST /api/secrets/rules",
+          "POST /api/secrets/rules/test",
+          "POST /api/secrets/tasks/status",
+          "POST /api/secrets/tasks/write",
+          "POST /api/secrets/undismiss",
+          "POST /api/shares",
+          "POST /api/sync",
+          "POST /api/sync-config",
+          "POST /api/sync-config/sources",
+          "POST /api/sync-intents",
+          "POST /api/sync-intents/:id/ack",
+          "POST /api/sync/raw-upload/complete",
+          "POST /api/sync/raw-upload/start",
+          "POST /api/tasks",
+          "POST /api/tasks/:id/comments",
+          "POST /api/tasks/policy/run",
+          "POST /api/team",
+          "POST /api/team/:teamId/invite",
+          "POST /api/team/:teamId/publish",
+          "POST /api/team/join",
+          "POST /api/teams",
+          "POST /api/teams/:slug/tokens",
+          "POST /api/teams/security-config",
+          "POST /api/telemetry/funnel",
+          "POST /api/tenants",
+          "POST /api/tenants/:slug/tokens",
+          "POST /api/vault/salt",
+          "POST /install/report",
+          "POST /mcp",
+          "PUT /api/tasks/policy",
+          "PUT /api/tenants/:slug/entitlement",
+          "TOOL recall_analytics_summary",
+          "TOOL recall_claude_suggestions",
+          "TOOL recall_code_actions",
+          "TOOL recall_code_findings",
+          "TOOL recall_code_index",
+          "TOOL recall_code_projects",
+          "TOOL recall_commits",
+          "TOOL recall_context",
+          "TOOL recall_decision_record",
+          "TOOL recall_decision_scan",
+          "TOOL recall_decisions",
+          "TOOL recall_diary_read",
+          "TOOL recall_diary_write",
+          "TOOL recall_diff",
+          "TOOL recall_edits_timeline",
+          "TOOL recall_exclude_path",
+          "TOOL recall_forget",
+          "TOOL recall_get",
+          "TOOL recall_heal_audit",
+          "TOOL recall_help",
+          "TOOL recall_improvements",
+          "TOOL recall_inbox",
+          "TOOL recall_index",
+          "TOOL recall_kg_add",
+          "TOOL recall_kg_invalidate",
+          "TOOL recall_kg_query",
+          "TOOL recall_kg_stats",
+          "TOOL recall_kg_timeline",
+          "TOOL recall_markers",
+          "TOOL recall_memory_item",
+          "TOOL recall_memory_search",
+          "TOOL recall_message_send",
+          "TOOL recall_outcome_summary",
+          "TOOL recall_project_context",
+          "TOOL recall_project_label",
+          "TOOL recall_recent",
+          "TOOL recall_reclassify",
+          "TOOL recall_recommendation_apply",
+          "TOOL recall_recommendation_dismiss",
+          "TOOL recall_recommendations",
+          "TOOL recall_redundant_files",
+          "TOOL recall_regenerate_summary",
+          "TOOL recall_rename_session",
+          "TOOL recall_search",
+          "TOOL recall_security_dismiss",
+          "TOOL recall_security_rules",
+          "TOOL recall_security_session",
+          "TOOL recall_security_summary",
+          "TOOL recall_session_register",
+          "TOOL recall_session_spawn",
+          "TOOL recall_session_status",
+          "TOOL recall_set",
+          "TOOL recall_shares",
+          "TOOL recall_show",
+          "TOOL recall_smart_resume",
+          "TOOL recall_status",
+          "TOOL recall_subagent_search",
+          "TOOL recall_summary",
+          "TOOL recall_task_comment",
+          "TOOL recall_task_create",
+          "TOOL recall_task_policy",
+          "TOOL recall_task_update",
+          "TOOL recall_tasks",
+          "TOOL recall_team_activity",
+          "TOOL recall_toolkit_status",
+          "TOOL recall_toolkit_sync",
+          "TOOL recall_user_prompts",
+          "TOOL recall_wake_up",
+          "TOOL recall_weekly_digest"
+        ]
+      },
+      {
+        "http": "node test/request-budget/edge.mjs local",
+        "health": "/health",
+        "routes": [
+          "DELETE /api/toolkit/item",
+          "GET /api/conversations/:id/raw",
+          "GET /api/settings",
+          "GET /api/settings/models",
+          "POST /api/settings/test",
+          "POST /api/toolkit/promote",
+          "POST /api/toolkit/sync-all",
+          "PUT /api/projects",
+          "PUT /api/settings"
+        ]
+      }
+    ],
+    "fixture": "test/request-budget/fixture.mjs",
+    "large": 10000,
+    "waits": {
+      "GET /api/status/stream": "The stream of the state of the server stays open for as long as the page is open, and it sends its headers at once",
+      "POST /api/live-sessions/wait": "The long poll of a session that waits for a message, up to 25 s, and it sends its headers at once"
+    },
+    "budgets": {
+      "DELETE /api/accounts/:email": {
+        "blocks": 200,
+        "reason": "The endpoint reads rows that grow with the history of the tenant (#79)"
+      },
+      "DELETE /api/admin/accounts/:email": {
+        "blocks": 200,
+        "reason": "The endpoint reads rows that grow with the history of the tenant (#79)"
+      },
+      "DELETE /api/client-events": {},
+      "DELETE /api/code/projects/:id": {},
+      "DELETE /api/conversations/:id": {
+        "queries": 36,
+        "reason": "Each read opens its own transaction of four statements (#80)"
+      },
+      "DELETE /api/ledgers/team-installs": {},
+      "DELETE /api/secrets/rules/:id": {},
+      "DELETE /api/shares": {},
+      "DELETE /api/team/:teamId/artifacts/:artifactId": {},
+      "DELETE /api/teams/:slug/tokens/:deviceId": {},
+      "DELETE /api/tenants/:slug": {
+        "queries": 111,
+        "reason": "Each read opens its own transaction of four statements (#80)"
+      },
+      "DELETE /api/tenants/:slug/tokens/:deviceId": {},
+      "DELETE /api/toolkit/item": {},
+      "DELETE /mcp": {},
+      "GET /": {},
+      "GET /.well-known/oauth-authorization-server": {},
+      "GET /.well-known/oauth-authorization-server/api/auth": {},
+      "GET /.well-known/oauth-protected-resource": {},
+      "GET /.well-known/oauth-protected-resource/mcp": {},
+      "GET /.well-known/openid-configuration": {},
+      "GET /.well-known/openid-configuration/api/auth": {},
+      "GET /404.html": {},
+      "GET /^\\/(%3F!api|health).*/": {},
+      "GET /^\\/install\\/chat-recall-(\\d+\\.\\d+\\.\\d+(%3F:-[0-9A-Za-z.]+)%3F)\\.tgz$/": {},
+      "GET /api/account/alerts": {},
+      "GET /api/activity": {
+        "blocks": 870,
+        "reason": "The endpoint reads rows that grow with the history of the tenant (#79)"
+      },
+      "GET /api/admin/metrics": {
+        "blocks": 22000,
+        "reason": "The endpoint reads rows that grow with the history of the tenant (#79)"
+      },
+      "GET /api/analytics": {
+        "blocks": 2000,
+        "reason": "The endpoint reads rows that grow with the history of the tenant (#79)"
+      },
+      "GET /api/analytics/patterns": {
+        "blocks": 81000,
+        "reason": "The row policy looks for the parent of each row (#78)"
+      },
+      "GET /api/audit": {},
+      "GET /api/auth/*": {},
+      "GET /api/billing": {
+        "blocks": 5500,
+        "reason": "The endpoint reads rows that grow with the history of the tenant (#79)"
+      },
+      "GET /api/billing/plan": {},
+      "GET /api/billing/plans": {},
+      "GET /api/capabilities": {},
+      "GET /api/client-events": {},
+      "GET /api/code/actions": {
+        "blocks": 1700,
+        "reason": "The row policy reads the projects that the viewer sees, and the endpoint reads the rows of the project (#78, #79)"
+      },
+      "GET /api/code/file-sessions": {
+        "blocks": 1300,
+        "reason": "The row policy reads the projects that the viewer sees, and the endpoint reads the rows of the project (#78, #79)"
+      },
+      "GET /api/code/findings": {
+        "blocks": 1700,
+        "reason": "The row policy reads the projects that the viewer sees, and the endpoint reads the rows of the project (#78, #79)"
+      },
+      "GET /api/code/hotspots": {
+        "blocks": 1500,
+        "reason": "The row policy reads the projects that the viewer sees, and the endpoint reads the rows of the project (#78, #79)"
+      },
+      "GET /api/code/projects": {
+        "blocks": 1400,
+        "reason": "The row policy reads the projects that the viewer sees, and the endpoint reads the rows of the project (#78, #79)"
+      },
+      "GET /api/code/projects/:id": {
+        "blocks": 1400,
+        "reason": "The row policy reads the projects that the viewer sees, and the endpoint reads the rows of the project (#78, #79)"
+      },
+      "GET /api/code/recommendations": {
+        "queries": 40,
+        "blocks": 7100,
+        "reason": "The row policy reads the projects that the viewer sees, and the endpoint reads the rows of the project (#78, #79, #80)"
+      },
+      "GET /api/code/summary": {
+        "blocks": 1700,
+        "reason": "The row policy reads the projects that the viewer sees, and the endpoint reads the rows of the project (#78, #79)"
+      },
+      "GET /api/code/tasks/tracked": {
+        "blocks": 3000,
+        "reason": "The list reads the open actions of each project (#63, #78)"
+      },
+      "GET /api/contact": {},
+      "GET /api/conversations/:id": {},
+      "GET /api/conversations/:id/commits": {},
+      "GET /api/conversations/:id/diff": {},
+      "GET /api/conversations/:id/markers": {},
+      "GET /api/conversations/:id/metadata": {},
+      "GET /api/conversations/:id/outcome": {},
+      "GET /api/conversations/:id/outcome/badge": {},
+      "GET /api/conversations/:id/raw": {
+        "blocks": 1100,
+        "reason": "The endpoint reads rows that grow with the history of the tenant (#79)"
+      },
+      "GET /api/conversations/:id/raw-archive": {},
+      "GET /api/conversations/:id/related": {
+        "queries": 40,
+        "reason": "Each read opens its own transaction of four statements (#80)"
+      },
+      "GET /api/conversations/heal-audit": {
+        "queries": 44,
+        "blocks": 16000,
+        "reason": "The row policy looks for the parent of each row (#78, #80)"
+      },
+      "GET /api/conversations/outcome-summary": {
+        "blocks": 1800,
+        "reason": "The row policy looks for the parent of each row (#78)"
+      },
+      "GET /api/conversations/recent": {
+        "blocks": 560,
+        "reason": "The endpoint reads rows that grow with the history of the tenant (#79)"
+      },
+      "GET /api/data/export": {
+        "blocks": 930,
+        "reason": "The endpoint reads rows that grow with the history of the tenant (#79)"
+      },
+      "GET /api/data/retention": {},
+      "GET /api/data/tombstones": {},
+      "GET /api/decisions": {
+        "blocks": 1200,
+        "reason": "The endpoint reads rows that grow with the history of the tenant (#79)"
+      },
+      "GET /api/diary/read": {},
+      "GET /api/edits/summary": {
+        "blocks": 4400,
+        "reason": "The row policy looks for the parent of each row (#78)"
+      },
+      "GET /api/edits/timeline": {
+        "blocks": 4400,
+        "reason": "The timeline reads the stored edits of the newest sessions (#74, #78)"
+      },
+      "GET /api/files/redundant": {
+        "blocks": 390,
+        "reason": "The endpoint reads rows that grow with the history of the tenant (#79)"
+      },
+      "GET /api/health/fleet": {
+        "blocks": 850,
+        "reason": "The endpoint reads rows that grow with the history of the tenant (#79)"
+      },
+      "GET /api/kg/stats": {
+        "blocks": 590,
+        "reason": "The endpoint reads rows that grow with the history of the tenant (#79)"
+      },
+      "GET /api/kg/timeline": {
+        "blocks": 450,
+        "reason": "The endpoint reads rows that grow with the history of the tenant (#79)"
+      },
+      "GET /api/kv/get": {},
+      "GET /api/kv/list": {
+        "blocks": 160,
+        "reason": "The endpoint reads rows that grow with the history of the tenant (#79)"
+      },
+      "GET /api/ledgers/team-installs": {},
+      "GET /api/ledgers/vault-uploads": {
+        "blocks": 380,
+        "reason": "The endpoint reads rows that grow with the history of the tenant (#79)"
+      },
+      "GET /api/licence/for-session": {},
+      "GET /api/live-sessions": {
+        "blocks": 810,
+        "reason": "The endpoint reads rows that grow with the history of the tenant (#79)"
+      },
+      "GET /api/live-sessions/:address": {
+        "blocks": 760,
+        "reason": "The endpoint reads rows that grow with the history of the tenant (#79)"
+      },
+      "GET /api/live-sessions/asks": {},
+      "GET /api/live-sessions/thread/:threadId": {},
+      "GET /api/me": {},
+      "GET /api/memory/browse/:sourceType": {},
+      "GET /api/memory/item/:sourceType/:id": {},
+      "GET /api/memory/item/:sourceType/:id/content": {},
+      "GET /api/memory/links/:sourceType/:id": {},
+      "GET /api/memory/status": {
+        "blocks": 170000,
+        "reason": "The endpoint reads rows that grow with the history of the tenant (#79)"
+      },
+      "GET /api/memory/wake-up": {
+        "blocks": 3100,
+        "reason": "The wake-up reads the totals and the newest facts of the graph and the board (#61, #79)"
+      },
+      "GET /api/projects": {
+        "blocks": 5200,
+        "reason": "The endpoint reads rows that grow with the history of the tenant (#79)"
+      },
+      "GET /api/projects/:id/dossier": {
+        "blocks": 520,
+        "reason": "The endpoint reads rows that grow with the history of the tenant (#79)"
+      },
+      "GET /api/projects/tree": {
+        "blocks": 5200,
+        "reason": "The endpoint reads rows that grow with the history of the tenant (#79)"
+      },
+      "GET /api/recommendations": {
+        "blocks": 3000,
+        "reason": "The endpoint reads rows that grow with the history of the tenant (#79)"
+      },
+      "GET /api/secrets/by-project": {
+        "blocks": 43000,
+        "reason": "The endpoint reads rows that grow with the history of the tenant (#79)"
+      },
+      "GET /api/secrets/by-rule": {
+        "blocks": 250,
+        "reason": "The endpoint reads rows that grow with the history of the tenant (#79)"
+      },
+      "GET /api/secrets/distinct": {
+        "blocks": 1100,
+        "reason": "The endpoint reads rows that grow with the history of the tenant (#79)"
+      },
+      "GET /api/secrets/rules": {},
+      "GET /api/secrets/session/:id": {
+        "blocks": 260,
+        "reason": "The endpoint reads rows that grow with the history of the tenant (#79)"
+      },
+      "GET /api/secrets/sessions": {
+        "blocks": 1200,
+        "reason": "The endpoint reads rows that grow with the history of the tenant (#79)"
+      },
+      "GET /api/secrets/summary": {
+        "blocks": 1100,
+        "reason": "The endpoint reads rows that grow with the history of the tenant (#79)"
+      },
+      "GET /api/secrets/tasks/tracked": {
+        "blocks": 1100,
+        "reason": "The list reads every secret finding of the tenant (#67)"
+      },
+      "GET /api/secrets/trend": {
+        "blocks": 250,
+        "reason": "The endpoint reads rows that grow with the history of the tenant (#79)"
+      },
+      "GET /api/settings": {},
+      "GET /api/settings/models": {},
+      "GET /api/shares": {},
+      "GET /api/shares/all": {},
+      "GET /api/status": {
+        "blocks": 46000,
+        "reason": "The endpoint reads rows that grow with the history of the tenant (#79)"
+      },
+      "GET /api/status/archives": {
+        "blocks": 1600,
+        "reason": "The endpoint reads rows that grow with the history of the tenant (#79)"
+      },
+      "GET /api/status/archives/:id/records": {},
+      "GET /api/status/sessions": {
+        "blocks": 31000,
+        "reason": "The row policy looks for the parent of each row (#78)"
+      },
+      "GET /api/status/stream": {},
+      "GET /api/status/sync": {
+        "blocks": 4300,
+        "reason": "The endpoint reads rows that grow with the history of the tenant (#79)"
+      },
+      "GET /api/subagents/search": {
+        "queries": 36,
+        "blocks": 8400,
+        "reason": "The search ranks every match (#60, #80)"
+      },
+      "GET /api/sync-config": {},
+      "GET /api/sync-config/sources": {},
+      "GET /api/sync-intents": {
+        "blocks": 240,
+        "reason": "The endpoint reads rows that grow with the history of the tenant (#79)"
+      },
+      "GET /api/sync-intents/pending": {},
+      "GET /api/tasks": {
+        "blocks": 390,
+        "reason": "The endpoint reads rows that grow with the history of the tenant (#79)"
+      },
+      "GET /api/tasks/:id": {},
+      "GET /api/tasks/policy": {
+        "blocks": 3500,
+        "reason": "The row policy reads the projects that the viewer sees, and the endpoint reads the rows of the project (#78, #79)"
+      },
+      "GET /api/team/:teamId/list": {
+        "blocks": 330,
+        "reason": "The endpoint reads rows that grow with the history of the tenant (#79)"
+      },
+      "GET /api/team/:teamId/pull": {
+        "blocks": 480,
+        "reason": "The endpoint reads rows that grow with the history of the tenant (#79)"
+      },
+      "GET /api/team/me": {},
+      "GET /api/teams/:slug/tokens": {},
+      "GET /api/teams/security-config": {},
+      "GET /api/tenants/:slug/tokens": {},
+      "GET /api/toolkit/browse/:type": {},
+      "GET /api/toolkit/item/:type/:id": {},
+      "GET /api/toolkit/matrix": {},
+      "GET /api/toolkit/status": {
+        "queries": 36,
+        "blocks": 150,
+        "reason": "Each read opens its own transaction of four statements (#80). The endpoint reads rows that grow with the history of the tenant (#79)"
+      },
+      "GET /api/vault/salt": {},
+      "GET /demo": {},
+      "GET /docs": {},
+      "GET /health": {},
+      "GET /install.sh": {},
+      "GET /install/chat-recall.tgz": {},
+      "GET /landing.html": {},
+      "GET /mcp": {},
+      "GET /metrics": {},
+      "GET /metrics/backlog": {},
+      "GET /metrics/rl-cost": {},
+      "PATCH /api/code/actions/:id": {},
+      "PATCH /api/code/projects/:id/label": {},
+      "PATCH /api/conversations/:id": {},
+      "PATCH /api/memory/item/:sourceType/:id": {},
+      "PATCH /api/tasks/:id": {
+        "blocks": 270,
+        "reason": "The endpoint reads rows that grow with the history of the tenant (#79)"
+      },
+      "POST /api/account/alerts": {},
+      "POST /api/account/alerts/test": {},
+      "POST /api/admin/accounts": {},
+      "POST /api/billing/checkout": {},
+      "POST /api/billing/portal": {},
+      "POST /api/billing/webhook": {},
+      "POST /api/client-events": {},
+      "POST /api/code/index": {
+        "queries": 112,
+        "blocks": 4100,
+        "grows": [
+          "queries"
+        ],
+        "reason": "The run of the auto-tasks after an index reads the findings and files up to 10 cards (#64, #80)"
+      },
+      "POST /api/code/recommendations/:id/apply": {
+        "blocks": 1400,
+        "reason": "The row policy reads the projects that the viewer sees, and the endpoint reads the rows of the project (#78, #79)"
+      },
+      "POST /api/code/recommendations/:id/dismiss": {},
+      "POST /api/code/recommendations/:id/undismiss": {},
+      "POST /api/code/tasks/status": {},
+      "POST /api/code/tasks/write": {
+        "blocks": 3000,
+        "reason": "The row policy reads the projects that the viewer sees, and the endpoint reads the rows of the project (#78, #79)"
+      },
+      "POST /api/contact": {},
+      "POST /api/contact/feedback": {},
+      "POST /api/conversations/:id/regenerate-summary": {},
+      "POST /api/conversations/outcome/badges": {
+        "blocks": 230,
+        "reason": "The row policy looks for the parent of each row (#78)"
+      },
+      "POST /api/csp-report": {},
+      "POST /api/data/delete": {},
+      "POST /api/data/delete-all": {
+        "queries": 36,
+        "blocks": 870,
+        "reason": "Each read opens its own transaction of four statements (#80). The endpoint reads rows that grow with the history of the tenant (#79)"
+      },
+      "POST /api/data/restore": {},
+      "POST /api/data/retention": {},
+      "POST /api/decisions": {
+        "queries": 52,
+        "blocks": 2600,
+        "reason": "Each read opens its own transaction of four statements (#80). The endpoint reads rows that grow with the history of the tenant (#79)"
+      },
+      "POST /api/decisions/candidates/resolve": {
+        "blocks": 400,
+        "reason": "The endpoint reads rows that grow with the history of the tenant (#79)"
+      },
+      "POST /api/decisions/check": {
+        "blocks": 3000,
+        "reason": "The check reads the decisions of each project (#68)"
+      },
+      "POST /api/demo/event": {},
+      "POST /api/diary/write": {},
+      "POST /api/kg/add": {},
+      "POST /api/kg/invalidate": {},
+      "POST /api/kg/query": {
+        "blocks": 4300,
+        "reason": "The endpoint reads rows that grow with the history of the tenant (#79)"
+      },
+      "POST /api/kv/set": {},
+      "POST /api/ledgers/team-installs": {},
+      "POST /api/ledgers/vault-uploads": {},
+      "POST /api/licence/activate": {},
+      "POST /api/licence/resend": {},
+      "POST /api/live-sessions/ack": {},
+      "POST /api/live-sessions/event": {},
+      "POST /api/live-sessions/inbox": {},
+      "POST /api/live-sessions/messages": {},
+      "POST /api/live-sessions/register": {
+        "blocks": 390,
+        "reason": "The endpoint reads rows that grow with the history of the tenant (#79)"
+      },
+      "POST /api/live-sessions/wait": {},
+      "POST /api/memory/reclassify": {
+        "queries": 174,
+        "blocks": 45000,
+        "p95Ms": 2000,
+        "grows": [
+          "queries"
+        ],
+        "reason": "The request reads every chunk of the tenant (#81)"
+      },
+      "POST /api/memory/reindex": {},
+      "POST /api/memory/search": {
+        "queries": 43,
+        "blocks": 4300,
+        "reason": "The search ranks every match (#60, #80)"
+      },
+      "POST /api/recommendations/:id/apply": {
+        "queries": 37,
+        "blocks": 3000,
+        "reason": "Each read opens its own transaction of four statements (#80). The endpoint reads rows that grow with the history of the tenant (#79)"
+      },
+      "POST /api/search": {
+        "queries": 65,
+        "blocks": 6400,
+        "reason": "The search ranks every match (#60, #80)"
+      },
+      "POST /api/secrets/dismiss": {},
+      "POST /api/secrets/rescan": {
+        "blocks": 2600,
+        "reason": "The endpoint reads rows that grow with the history of the tenant (#79)"
+      },
+      "POST /api/secrets/rules": {},
+      "POST /api/secrets/rules/test": {},
+      "POST /api/secrets/tasks/status": {
+        "blocks": 1600,
+        "reason": "The endpoint reads rows that grow with the history of the tenant (#79)"
+      },
+      "POST /api/secrets/tasks/write": {
+        "blocks": 1700,
+        "reason": "The endpoint reads rows that grow with the history of the tenant (#79)"
+      },
+      "POST /api/secrets/undismiss": {},
+      "POST /api/settings/test": {},
+      "POST /api/shares": {},
+      "POST /api/sync": {
+        "queries": 49,
+        "blocks": 9700,
+        "reason": "A batch reads the state of each kind of record that it writes (#62, #80)"
+      },
+      "POST /api/sync-config": {},
+      "POST /api/sync-config/sources": {},
+      "POST /api/sync-intents": {},
+      "POST /api/sync-intents/:id/ack": {},
+      "POST /api/sync/raw-upload/complete": {},
+      "POST /api/sync/raw-upload/start": {
+        "blocks": 7100,
+        "reason": "The endpoint reads rows that grow with the history of the tenant (#79)"
+      },
+      "POST /api/tasks": {},
+      "POST /api/tasks/:id/comments": {},
+      "POST /api/tasks/policy/run": {
+        "queries": 88,
+        "blocks": 4100,
+        "grows": [
+          "queries"
+        ],
+        "reason": "The run reads the open findings of each project and files up to 10 cards (#79, #80)"
+      },
+      "POST /api/team": {},
+      "POST /api/team/:teamId/invite": {},
+      "POST /api/team/:teamId/publish": {},
+      "POST /api/team/join": {},
+      "POST /api/teams": {},
+      "POST /api/teams/:slug/tokens": {},
+      "POST /api/teams/security-config": {},
+      "POST /api/telemetry/funnel": {},
+      "POST /api/tenants": {},
+      "POST /api/tenants/:slug/tokens": {},
+      "POST /api/toolkit/promote": {},
+      "POST /api/toolkit/sync-all": {},
+      "POST /api/vault/salt": {},
+      "POST /install/report": {},
+      "POST /mcp": {},
+      "PUT /api/projects": {
+        "blocks": 1100,
+        "reason": "The endpoint reads rows that grow with the history of the tenant (#79)"
+      },
+      "PUT /api/settings": {},
+      "PUT /api/tasks/policy": {},
+      "PUT /api/tenants/:slug/entitlement": {},
+      "TOOL recall_analytics_summary": {},
+      "TOOL recall_claude_suggestions": {
+        "queries": 68,
+        "blocks": 31000,
+        "reason": "The row policy reads the projects that the viewer sees, and the endpoint reads the rows of the project (#78, #79, #80)"
+      },
+      "TOOL recall_code_actions": {
+        "blocks": 7200,
+        "reason": "The row policy reads the projects that the viewer sees, and the endpoint reads the rows of the project (#78, #79)"
+      },
+      "TOOL recall_code_findings": {
+        "blocks": 1800,
+        "reason": "The row policy reads the projects that the viewer sees, and the endpoint reads the rows of the project (#78, #79)"
+      },
+      "TOOL recall_code_index": {},
+      "TOOL recall_code_projects": {
+        "blocks": 1400,
+        "reason": "The row policy reads the projects that the viewer sees, and the endpoint reads the rows of the project (#78, #79)"
+      },
+      "TOOL recall_commits": {},
+      "TOOL recall_context": {},
+      "TOOL recall_decision_record": {
+        "queries": 62,
+        "reason": "Each read opens its own transaction of four statements (#80)"
+      },
+      "TOOL recall_decision_scan": {
+        "blocks": 3400,
+        "reason": "The endpoint reads rows that grow with the history of the tenant (#79)"
+      },
+      "TOOL recall_decisions": {
+        "blocks": 780,
+        "reason": "The endpoint reads rows that grow with the history of the tenant (#79)"
+      },
+      "TOOL recall_diary_read": {},
+      "TOOL recall_diary_write": {},
+      "TOOL recall_diff": {},
+      "TOOL recall_edits_timeline": {
+        "blocks": 1400,
+        "reason": "The timeline reads the stored edits of the newest sessions (#74, #78)"
+      },
+      "TOOL recall_exclude_path": {},
+      "TOOL recall_forget": {
+        "queries": 35,
+        "reason": "Each read opens its own transaction of four statements (#80)"
+      },
+      "TOOL recall_get": {},
+      "TOOL recall_heal_audit": {
+        "queries": 46,
+        "blocks": 16000,
+        "reason": "The row policy looks for the parent of each row (#78, #80)"
+      },
+      "TOOL recall_help": {},
+      "TOOL recall_improvements": {
+        "queries": 74,
+        "blocks": 74000,
+        "reason": "The row policy reads the projects that the viewer sees, and the endpoint reads the rows of the project (#78, #79, #80)"
+      },
+      "TOOL recall_inbox": {
+        "queries": 42,
+        "blocks": 1300,
+        "reason": "Each read opens its own transaction of four statements (#80). The endpoint reads rows that grow with the history of the tenant (#79)"
+      },
+      "TOOL recall_index": {},
+      "TOOL recall_kg_add": {},
+      "TOOL recall_kg_invalidate": {},
+      "TOOL recall_kg_query": {
+        "blocks": 4300,
+        "reason": "The endpoint reads rows that grow with the history of the tenant (#79)"
+      },
+      "TOOL recall_kg_stats": {
+        "blocks": 600,
+        "reason": "The endpoint reads rows that grow with the history of the tenant (#79)"
+      },
+      "TOOL recall_kg_timeline": {
+        "blocks": 320,
+        "reason": "The endpoint reads rows that grow with the history of the tenant (#79)"
+      },
+      "TOOL recall_markers": {
+        "blocks": 150,
+        "reason": "The endpoint reads rows that grow with the history of the tenant (#79)"
+      },
+      "TOOL recall_memory_item": {},
+      "TOOL recall_memory_search": {
+        "blocks": 3100,
+        "reason": "The search ranks every match (#60)"
+      },
+      "TOOL recall_message_send": {},
+      "TOOL recall_outcome_summary": {
+        "blocks": 1800,
+        "reason": "The row policy looks for the parent of each row (#78)"
+      },
+      "TOOL recall_project_context": {
+        "queries": 38,
+        "blocks": 5700,
+        "reason": "Each read opens its own transaction of four statements (#80). The endpoint reads rows that grow with the history of the tenant (#79)"
+      },
+      "TOOL recall_project_label": {},
+      "TOOL recall_recent": {
+        "blocks": 210,
+        "reason": "The endpoint reads rows that grow with the history of the tenant (#79)"
+      },
+      "TOOL recall_reclassify": {
+        "queries": 173,
+        "blocks": 45000,
+        "p95Ms": 2000,
+        "grows": [
+          "queries"
+        ],
+        "reason": "The request reads every chunk of the tenant (#81)"
+      },
+      "TOOL recall_recommendation_apply": {
+        "blocks": 1400,
+        "reason": "The endpoint reads rows that grow with the history of the tenant (#79)"
+      },
+      "TOOL recall_recommendation_dismiss": {},
+      "TOOL recall_recommendations": {
+        "blocks": 3600,
+        "reason": "The endpoint reads rows that grow with the history of the tenant (#79)"
+      },
+      "TOOL recall_redundant_files": {
+        "blocks": 400,
+        "reason": "The endpoint reads rows that grow with the history of the tenant (#79)"
+      },
+      "TOOL recall_regenerate_summary": {},
+      "TOOL recall_rename_session": {},
+      "TOOL recall_search": {
+        "blocks": 3000,
+        "reason": "The search ranks every match (#60)"
+      },
+      "TOOL recall_security_dismiss": {},
+      "TOOL recall_security_rules": {},
+      "TOOL recall_security_session": {
+        "blocks": 260,
+        "reason": "The endpoint reads rows that grow with the history of the tenant (#79)"
+      },
+      "TOOL recall_security_summary": {
+        "queries": 40,
+        "blocks": 3100,
+        "reason": "Each read opens its own transaction of four statements (#80). The endpoint reads rows that grow with the history of the tenant (#79)"
+      },
+      "TOOL recall_session_register": {
+        "blocks": 390,
+        "reason": "The endpoint reads rows that grow with the history of the tenant (#79)"
+      },
+      "TOOL recall_session_spawn": {
+        "blocks": 770,
+        "reason": "The endpoint reads rows that grow with the history of the tenant (#79)"
+      },
+      "TOOL recall_session_status": {
+        "blocks": 820,
+        "reason": "The endpoint reads rows that grow with the history of the tenant (#79)"
+      },
+      "TOOL recall_set": {},
+      "TOOL recall_shares": {},
+      "TOOL recall_show": {},
+      "TOOL recall_smart_resume": {
+        "queries": 213,
+        "blocks": 1100,
+        "reason": "Each read opens its own transaction of four statements (#80). The endpoint reads rows that grow with the history of the tenant (#79)"
+      },
+      "TOOL recall_status": {
+        "queries": 61,
+        "blocks": 220000,
+        "reason": "Each read opens its own transaction of four statements (#80). The endpoint reads rows that grow with the history of the tenant (#79)"
+      },
+      "TOOL recall_subagent_search": {
+        "queries": 38,
+        "blocks": 8400,
+        "reason": "The search ranks every match (#60, #80)"
+      },
+      "TOOL recall_summary": {},
+      "TOOL recall_task_comment": {},
+      "TOOL recall_task_create": {},
+      "TOOL recall_task_policy": {
+        "blocks": 3400,
+        "reason": "The row policy reads the projects that the viewer sees, and the endpoint reads the rows of the project (#78, #79)"
+      },
+      "TOOL recall_task_update": {
+        "blocks": 270,
+        "reason": "The endpoint reads rows that grow with the history of the tenant (#79)"
+      },
+      "TOOL recall_tasks": {
+        "blocks": 400,
+        "reason": "The endpoint reads rows that grow with the history of the tenant (#79)"
+      },
+      "TOOL recall_team_activity": {
+        "blocks": 750,
+        "reason": "The endpoint reads rows that grow with the history of the tenant (#79)"
+      },
+      "TOOL recall_toolkit_status": {
+        "queries": 38,
+        "blocks": 170,
+        "reason": "Each read opens its own transaction of four statements (#80). The endpoint reads rows that grow with the history of the tenant (#79)"
+      },
+      "TOOL recall_toolkit_sync": {},
+      "TOOL recall_user_prompts": {
+        "blocks": 150,
+        "reason": "The endpoint reads rows that grow with the history of the tenant (#79)"
+      },
+      "TOOL recall_wake_up": {
+        "blocks": 5300,
+        "reason": "The wake-up reads the totals and the newest facts of the graph and the board (#61, #79)"
+      },
+      "TOOL recall_weekly_digest": {
+        "blocks": 4800,
+        "reason": "The endpoint reads rows that grow with the history of the tenant (#79)"
+      }
     }
   }
 }

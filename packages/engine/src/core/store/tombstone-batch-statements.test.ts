@@ -94,12 +94,12 @@ async function counted<T>(fn: () => Promise<T>): Promise<{ result: T; statements
     // The assertion the defect was invisible to: 50× the work, the same number
     // of round trips. The per-session loop made this 13 vs 650.
     expect(fifty.statements).toBe(first.statements);
-    // 21 on a database with the tables of this suite alone, 22 when the suites that ran before this
+    // 19 on a database with the tables of this suite alone, 20 when the suites that ran before this
     // one created an optional table: the purge issues one DELETE for each table that exists. Flat to
     // 5,000 sessions. A per-row statement fails the equality above; when a table joins the purge,
     // raise this bound on purpose.
-    expect(fifty.statements).toBeGreaterThanOrEqual(21);
-    expect(fifty.statements).toBeLessThanOrEqual(22);
+    expect(fifty.statements).toBeGreaterThanOrEqual(19);
+    expect(fifty.statements).toBeLessThanOrEqual(20);
   });
 
   test('the rows are actually gone and the tombstones are recorded', async () => {

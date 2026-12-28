@@ -89,18 +89,16 @@ export async function tenantPlan(tenant: string): Promise<string | null> {
   // cached row must not outrank it, and a control-plane round trip is pointless.
   const operator = operatorPlan(tenant);
   if (operator) return operator;
-  const cached = planCache.get(tenant);
-  if (cached !== undefined) return cached;
-  const cp = await createControlPlane();
-  try {
-    const e = await cp.getEntitlement(tenant);
-    const plan = e?.plan ?? null;
-    planCache.set(tenant, plan);
-    seatsCache.set(tenant, e?.seats ?? null);
-    return plan;
-  } finally {
-    await cp.close();
-  }
+  return planCache.load(tenant, async () => {
+    const cp = await createControlPlane();
+    try {
+      const e = await cp.getEntitlement(tenant);
+      seatsCache.set(tenant, e?.seats ?? null);
+      return e?.plan ?? null;
+    } finally {
+      await cp.close();
+    }
+  });
 }
 
 /**
@@ -254,23 +252,19 @@ export async function isEntitled(tenant: string): Promise<boolean> {
 
   // Served from the 30s TTL cache when warm — one control-plane query per
   // tenant per window instead of one per paid request.
-  const cached = entitlementCache.get(tenant);
-  if (cached !== undefined) return cached;
-
-  const cp = await createControlPlane();
-  let entitled = false;
-  try {
-    const e = await ensureTrial(cp, tenant);
-    const statusOk = !!e && (e.status === 'active' || e.status === 'trialing');
-    // null period = open-ended (e.g. a trial Stripe hasn't dated yet); any
-    // recorded period must not be in the past.
-    const periodOk = !!e && (e.currentPeriodEnd == null || e.currentPeriodEnd > Date.now());
-    entitled = statusOk && periodOk;
-  } finally {
-    await cp.close();
-  }
-  entitlementCache.set(tenant, entitled);
-  return entitled;
+  return entitlementCache.load(tenant, async () => {
+    const cp = await createControlPlane();
+    try {
+      const e = await ensureTrial(cp, tenant);
+      const statusOk = !!e && (e.status === 'active' || e.status === 'trialing');
+      // null period = open-ended (e.g. a trial Stripe hasn't dated yet); any
+      // recorded period must not be in the past.
+      const periodOk = !!e && (e.currentPeriodEnd == null || e.currentPeriodEnd > Date.now());
+      return statusOk && periodOk;
+    } finally {
+      await cp.close();
+    }
+  });
 }
 
 /**

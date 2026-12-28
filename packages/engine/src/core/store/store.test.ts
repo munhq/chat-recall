@@ -114,6 +114,22 @@ function behaviorSuite(label: string, setup: () => Promise<Harness>) {
       expect(qvgy?.detectors.sort()).toEqual(['gitleaks', 'trufflehog']);
       expect(qvgy?.verified).toBe(true);
       expect(await store.secretCrossSessionCount('****QVGY', 'other')).toBe(1);
+      expect((await store.secretPreviewTotals()).find(d => d.preview === '****QVGY')).toEqual({ preview: '****QVGY', occurrences: qvgy?.occurrences, verified: true });
+    });
+
+    test('the secrets of one project keep their sessions in the other projects', async () => {
+      const session = (id: string, projectPath: string) => store.setItem({
+        id, sourceType: 'session', title: id, projectPath, contentPreview: '', filePath: '', mtime: 1, extra: {},
+      } as never);
+      const finding = (preview: string) => ({ detector: 'gitleaks', rule: 'AWS', line: 1, preview, verified: null });
+      await session('leak-a', '/home/user/code/a');
+      await session('leak-b', '/home/user/code/b');
+      await store.replaceSecretFindings('leak-a', [finding('****both')] as never);
+      await store.replaceSecretFindings('leak-b', [finding('****both'), finding('****only')] as never);
+      const ofA = await store.secretFindingsByDistinctSecret('/home/user/code/a');
+      expect(ofA.map((s) => s.preview)).toEqual(['****both']);
+      expect(ofA[0].sessions.map((s) => s.sessionId).sort()).toEqual(['leak-a', 'leak-b']);
+      expect(await store.secretFindingsByDistinctSecret('/home/user/code/none')).toEqual([]);
     });
 
     test('secret rules upsert/list(enabled)/delete', async () => {
@@ -308,7 +324,7 @@ describe('SqliteStore — wiring parity (wrapper === inner)', () => {
     ['getLinksFrom', ['plan', 'p1']], ['getLinksTo', ['session', 's1']], ['getAllLinks', ['plan', 'p1']],
     ['getLinkCount', []], ['getCachedContent', ['p1', 'plan', 1000]], ['secretFindingsSummary', []],
     ['secretFindingsBySession', []], ['secretFindingsByProject', []], ['secretFindingsTrend', [30]],
-    ['secretFindingsByRule', []], ['secretFindingsByDistinctSecret', []], ['secretCrossSessionCount', ['****QVGY', 'other']],
+    ['secretFindingsByRule', []], ['secretFindingsByDistinctSecret', []], ['secretFindingsByDistinctSecret', ['/p']], ['secretPreviewTotals', []], ['secretCrossSessionCount', ['****QVGY', 'other']],
     ['secretFindingsForSession', ['s1']], ['listSecretRules', []], ['getSecretDismissals', []],
     ['searchFTS', ['oauth']], ['getFTSCount', []], ['countDistinctItemsMatching', ['oauth']],
     ['kvGet', ['s', 'k']], ['kvList', ['s']],

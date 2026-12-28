@@ -27,12 +27,13 @@
 import {
   createStore, createControlPlane, createMetadataCache, runWithTenant, runWithAuthor,
   gunzipContainer, gzipContainerStreamed, repairContainer, parseTranscriptFromContainer, TRANSCRIPT_VERSION, RAW_PARSE_MAX_BYTES,
-  getBackend,
+  getBackend, decodeComputePayload,
   type SourceType,
 } from '../imports.js';
 import { replayFromEvents, extractTurnsFromEvents } from '@chat-recall/engine/core/generic-engine.js';
 import { markersFromTurns, markersVersion, MARKERS_VERSION, MARKERS_TURN_OPTS, type MarkersPayload } from '@chat-recall/engine/core/session-sentiment.js';
 import { chunksFromTurns, chunkRole, subagentChunks, type EnvSubagent } from './session-chunks.js';
+import { sizeBatches } from '../util/size-batches.js';
 import { createLogger } from '@chat-recall/engine/core/logger.js';
 import { isPersonMessage } from '@chat-recall/engine/core/claude-prompt-origin.js';
 
@@ -40,6 +41,57 @@ const log = createLogger('self-heal');
 
 type Store = Awaited<ReturnType<typeof createStore>>;
 type MetaCache = Awaited<ReturnType<typeof createMetadataCache>>;
+
+/** What the damage check of a session reads. */
+interface HealReads {
+  tombstonedAmong: Store['tombstonedAmong'];
+  getRawSession(id: string): Promise<Omit<NonNullable<Awaited<ReturnType<Store['getRawSession']>>>, 'captured_at'> | null>;
+  getCachedContentStale: Store['getCachedContentStale'];
+  hasChunks(id: string): Promise<boolean>;
+  getItem: Store['getItem'];
+  computeStale(id: string, kind: 'diff' | 'markers'): Promise<{ data: unknown } | null>;
+}
+
+function storeReads(store: Store, metaCache?: MetaCache): HealReads {
+  return {
+    tombstonedAmong: (ids) => store.tombstonedAmong(ids),
+    getRawSession: (id) => store.getRawSession(id),
+    getCachedContentStale: (id, type) => store.getCachedContentStale(id, type),
+    hasChunks: async (id) => (await store.countItemChunks('session', id)) > 0,
+    getItem: (id, type) => store.getItem(id, type),
+    computeStale: async (id, kind) => (await metaCache?.getComputeStale<unknown>(id, kind)) ?? null,
+  };
+}
+
+/** The same facts for one batch of sessions, with one statement for each kind of fact. */
+async function batchReads(store: Store, metaCache: MetaCache, ids: string[]): Promise<HealReads> {
+  const computed = async (kind: string) => {
+    const out = new Map<string, { data: unknown }>();
+    for await (const row of metaCache.rawComputeRows(ids, kind)) {
+      const data = decodeComputePayload(row);
+      if (data !== null) out.set(row.session_id, { data });
+    }
+    return out;
+  };
+  const archived = async () => {
+    const out = new Map<string, NonNullable<Awaited<ReturnType<HealReads['getRawSession']>>>>();
+    for await (const row of store.rawSessions(ids)) out.set(row.session_id, row);
+    return out;
+  };
+  const [deleted, archives, contents, chunked, items, diff, markers] = await Promise.all([
+    store.tombstonedAmong(ids), archived(), store.getCachedContentStaleMany('session', ids),
+    store.itemsWithChunks('session', ids), store.getItems(ids, 'session'), computed('diff'), computed('markers'),
+  ]);
+  const derived = { diff, markers };
+  return {
+    tombstonedAmong: async (asked) => new Set(asked.filter((id) => deleted.has(id))),
+    getRawSession: async (id) => archives.get(id) ?? null,
+    getCachedContentStale: async (id) => contents.get(id) ?? null,
+    hasChunks: async (id) => chunked.has(id),
+    getItem: async (id) => items.get(id) ?? null,
+    computeStale: async (id, kind) => derived[kind].get(id) ?? null,
+  };
+}
 
 // Edit-tool markers — a cheap gate before the (heavier) diff replay: no edit
 // tool in the transcript ⇒ the diff is legitimately empty, skip the replay.
@@ -73,14 +125,15 @@ export interface HealResult {
  * diff heal (it lives in the metadata cache, not the store). Must run inside the
  * target tenant's context.
  */
-export async function healSessionFromArchive(store: Store, sessionId: string, opts: { dryRun?: boolean; metaCache?: MetaCache } = {}): Promise<HealResult> {
+export async function healSessionFromArchive(store: Store, sessionId: string, opts: { dryRun?: boolean; metaCache?: MetaCache; reads?: HealReads } = {}): Promise<HealResult> {
+  const reads = opts.reads ?? storeReads(store, opts.metaCache);
   try {
     // A deleted session is not damaged. Rebuilding it from an archive the purge
     // left behind brought 392 deleted sessions back on one tenant.
-    if ((await store.tombstonedAmong([sessionId])).has(sessionId)) {
+    if ((await reads.tombstonedAmong([sessionId])).has(sessionId)) {
       return { sessionId, damaged: false, healed: false, from: 0, to: 0, reason: 'deleted' };
     }
-    const raw = await store.getRawSession(sessionId);
+    const raw = await reads.getRawSession(sessionId);
     if (!raw) return { sessionId, damaged: false, healed: false, from: 0, to: 0, reason: 'no-archive' };
     if (raw.size > RAW_PARSE_MAX_BYTES) {
       log.info({ session: sessionId, size: raw.size }, 'self-heal: archive too large to unpack here');
@@ -114,7 +167,7 @@ export async function healSessionFromArchive(store: Store, sessionId: string, op
     const archiveMsgs = parsed.messages.length;
 
     // Current rendered view (stale read: latest regardless of mtime).
-    const stored = await store.getCachedContentStale(sessionId, 'session');
+    const stored = await reads.getCachedContentStale(sessionId, 'session');
     let itemMsgs = 0, storedOffset = 0;
     if (stored?.content) {
       try {
@@ -128,9 +181,9 @@ export async function healSessionFromArchive(store: Store, sessionId: string, op
     // but ZERO search chunks. Happens when ingest wrote metadata + envelope but
     // the chunk batch didn't land (non-atomic write). The envelope check above
     // won't catch it (envelope is fine), so search silently misses the session.
-    const chunksMissing = archiveMsgs > 0 && (await store.countItemChunks('session', sessionId)) === 0;
+    const chunksMissing = archiveMsgs > 0 && !(await reads.hasChunks(sessionId));
 
-    const item = await store.getItem(sessionId, 'session');
+    const item = await reads.getItem(sessionId, 'session');
     // Hard-deleted item (archive survives, metadata row gone) — recreate it from
     // the archive, using the project id stamped into raw_sessions so listing AND
     // grouping are restored server-side with zero client involvement.
@@ -152,8 +205,8 @@ export async function healSessionFromArchive(store: Store, sessionId: string, op
       if (EDIT_TOOL_RE.test(jsonlText)) {
         let storedFiles = 0;
         try {
-          const sd = await opts.metaCache.getComputeStale<{ files?: unknown[] }>(sessionId, 'diff');
-          storedFiles = Array.isArray(sd?.data?.files) ? sd!.data.files!.length : 0;
+          const files = ((await reads.computeStale(sessionId, 'diff'))?.data as { files?: unknown[] } | undefined)?.files;
+          storedFiles = Array.isArray(files) ? files.length : 0;
         } catch { /* no stored diff */ }
         if (envelopeDamaged || storedFiles === 0) {
           try {
@@ -182,7 +235,7 @@ export async function healSessionFromArchive(store: Store, sessionId: string, op
     if (opts.metaCache && container.tool === 'claude' && archiveMsgs >= itemMsgs) {
       let storedVersion = 0;
       try {
-        const sm = await opts.metaCache.getComputeStale<unknown>(sessionId, 'markers');
+        const sm = await reads.computeStale(sessionId, 'markers');
         if (sm) storedVersion = markersVersion(sm.data);
       } catch { /* no stored row */ }
       // The main transcript only: subagent records are never the person's
@@ -355,13 +408,20 @@ export async function selfHealTenant(store: Store, opts: { sinceMs?: number; dry
     if (opts.limit && rows.length > opts.limit) { rows = rows.slice(0, opts.limit); truncated = true; }
     // The listed size decides before the download: healSessionFromArchive
     // would fetch each of these archives from object storage only to skip it.
+    // A capped audit answers a request and writes nothing, so it reads the facts
+    // of its sessions in batches.
+    const batchOf = new Map(opts.dryRun && opts.limit
+      ? sizeBatches(rows.filter((r) => r.size <= RAW_PARSE_MAX_BYTES)).map((b) => [b[0].session_id, b]) : []);
+    let reads: HealReads | undefined;
     for (const r of rows) {
       if (opts.signal?.aborted) { stopped = true; break; }
       scanned++;
       if (r.size > RAW_PARSE_MAX_BYTES) { tooLarge++; continue; }
       let res: HealResult;
       try {
-        res = await healSessionFromArchive(store, r.session_id, { dryRun: opts.dryRun, metaCache });
+        const batch = batchOf.get(r.session_id);
+        if (batch) reads = await batchReads(store, metaCache, batch.map((b) => b.session_id));
+        res = await healSessionFromArchive(store, r.session_id, { dryRun: opts.dryRun, metaCache, reads });
       } catch (err) {
         if (isPoolEndedError(err)) {
           log.info({ scanned, remaining: rows.length - scanned }, 'self-heal: database pool ended, stopping pass');

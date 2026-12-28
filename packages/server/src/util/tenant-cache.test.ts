@@ -87,4 +87,20 @@ describe('TenantTtlCache', () => {
     expect(runWithTenant('a', () => cache.get())).toBeUndefined();
     expect(runWithTenant('b', () => cache.get())).toBeUndefined();
   });
+
+  test('load() sends one read for the callers that ask at the same time', async () => {
+    const cache = new TenantTtlCache<string | null>(60_000);
+    const read = vi.fn(async () => null);
+    expect(await Promise.all([cache.load('k', read), cache.load('k', read), cache.load('k', read)])).toEqual([null, null, null]);
+    expect(await cache.load('k', read)).toBeNull();
+    expect(read).toHaveBeenCalledTimes(1);
+  });
+
+  test('load() reads for each tenant, and a failed read leaves no entry', async () => {
+    const cache = new TenantTtlCache<string>(60_000);
+    const [a, b] = await Promise.all(['a', 'b'].map((t) => runWithTenant(t, () => cache.load('k', async () => `of ${t}`))));
+    expect([a, b]).toEqual(['of a', 'of b']);
+    await expect(cache.load('k', () => { throw new Error('no answer'); })).rejects.toThrow('no answer');
+    expect(await cache.load('k', async () => 'read again')).toBe('read again');
+  });
 });

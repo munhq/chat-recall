@@ -26,6 +26,20 @@ const router = express.Router();
 // mounted here so the gate story of the admin surface stays in one place.
 router.use(accountsRouter);
 
+/**
+ * The counts read every row of every tenant, and nobody acts on a count that is
+ * a minute old. The key is the operator view: requireAdmin runs before each read.
+ */
+const FOOTPRINT_TTL_MS = 60_000;
+let footprints: { rows: Record<string, string>[]; until: number } | null = null;
+
+async function tenantFootprints(): Promise<Record<string, string>[]> {
+  if (footprints && footprints.until > Date.now()) return footprints.rows;
+  const { rows } = await tenantQuery(await openPgPoolRo(), 'default', 'SELECT * FROM tenant_footprints()', []);
+  footprints = { rows, until: Date.now() + FOOTPRINT_TTL_MS };
+  return rows;
+}
+
 interface TenantRow {
   tenant: string;
   sessions: number;
@@ -42,28 +56,15 @@ router.get('/metrics', async (req, res) => {
     // Cross-tenant operator metrics: pure per-tenant COUNT reads (+ tenant
     // listing), lag-tolerant → read replica (falls back to primary when no RO
     // DSN is set). Admin auth already enforced above via requireAdmin.
-    const pool = await openPgPoolRo();
-    const slugs: string[] = (await pool.query('SELECT tenant FROM tenants')).rows.map((r: any) => r.tenant);
-
-    const tenants: TenantRow[] = [];
-    for (const t of slugs) {
-      const r = (await tenantQuery(pool, t, `
-        SELECT
-          (SELECT count(*) FROM memory_metadata WHERE tenant=$1 AND source_type='session') AS sessions,
-          (SELECT count(*) FROM memory_chunks   WHERE tenant=$1) AS chunks,
-          (SELECT count(*) FROM raw_sessions    WHERE tenant=$1) AS raw,
-          (SELECT count(*) FROM secret_findings WHERE tenant=$1) AS findings,
-          (SELECT count(*) FROM secret_findings WHERE tenant=$1 AND verified=1) AS verified
-      `, [t])).rows[0];
-      tenants.push({
-        tenant: t,
-        sessions: Number(r.sessions),
-        chunks: Number(r.chunks),
-        raw: Number(r.raw),
-        findings: Number(r.findings),
-        verified: Number(r.verified),
-      });
-    }
+    const rows = await tenantFootprints();
+    const tenants: TenantRow[] = rows.map((r: Record<string, string>) => ({
+      tenant: r.slug,
+      sessions: Number(r.sessions),
+      chunks: Number(r.chunks),
+      raw: Number(r.raw),
+      findings: Number(r.findings),
+      verified: Number(r.verified),
+    }));
 
     const totals = tenants.reduce(
       (acc, t) => ({

@@ -67,6 +67,21 @@ describe('KG route', () => {
     expect(fact?.current).toBe(false);
   });
 
+  test('query gives the newest facts of each direction and says that there are more', async () => {
+    for (const year of [2021, 2022, 2023]) {
+      await request(app).post('/api/kg/add').send({ subject: 'paged-app', predicate: 'uses', object: `tool-${year}`, valid_from: `${year}-01-01` });
+    }
+    await request(app).post('/api/kg/add').send({ subject: 'other-app', predicate: 'calls', object: 'paged-app' });
+
+    const page = await request(app).post('/api/kg/query').send({ entity: 'paged-app', limit: 2 });
+    expect((page.body.facts as Array<{ object: string }>).map((f) => f.object)).toEqual(['tool-2023', 'tool-2022', 'paged-app']);
+    expect(page.body.truncated).toBe(true);
+
+    const whole = await request(app).post('/api/kg/query').send({ entity: 'paged-app' });
+    expect(whole.body.facts).toHaveLength(4);
+    expect(whole.body.truncated).toBe(false);
+  });
+
   test('query without entity is rejected', async () => {
     const res = await request(app).post('/api/kg/query').send({});
     expect(res.status).toBe(400);

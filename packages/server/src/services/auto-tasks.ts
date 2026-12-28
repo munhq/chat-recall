@@ -319,16 +319,13 @@ async function run(tenant: string, force = false): Promise<{ created: number; cl
       );
       const wantedSeverities = PRI_SEVERITY.filter((sv) => priOfSeverity(sv) <= widestPri);
       const { openActions, fileable, existing, gaps } = await runUnrestricted(async () => {
-        const tasks = await store.teamTasksByFindingIds();
-        const perSeverity = await Promise.all(
-          wantedSeverities.map((severity) => store.listCodeFindings(undefined, { severity, limit: 2000 })),
-        );
-        return {
-          openActions: await store.listCodeActions(undefined, { status: 'suggested', limit: 500 }),
-          fileable: perSeverity.flat(),
-          existing: tasks,
-          gaps: await readDecisionGaps(store),
-        };
+        const [tasks, openActions, gaps, ...perSeverity] = await Promise.all([
+          store.teamTasksByFindingIds(),
+          store.listCodeActions(undefined, { status: 'suggested', limit: 500 }),
+          readDecisionGaps(store),
+          ...wantedSeverities.map((severity) => store.listCodeFindings(undefined, { severity, limit: 2000 })),
+        ]);
+        return { openActions, fileable: perSeverity.flat(), existing: tasks, gaps };
       });
 
       // The findings the cards point at, resolved exactly. A card whose finding
@@ -584,6 +581,7 @@ async function run(tenant: string, force = false): Promise<{ created: number; cl
           'auto-tasks: board at the ceiling — filing paused, closing still runs');
       }
 
+      const identified: Array<{ id: string; identity: string }> = [];
       for (const a of fileableNow) {
         const byId = byFinding.get(a.id);
         if (byId) {
@@ -594,7 +592,7 @@ async function run(tenant: string, force = false): Promise<{ created: number; cl
           // after the 0009 repair are exactly these, so without this they stay
           // vulnerable indefinitely.
           if (!byId.linkedFindingIdentity) {
-            await store.updateTeamTask(byId.id, { linkedFindingIdentity: a.identity });
+            identified.push({ id: byId.id, identity: a.identity });
             cardIdentities.set(a.identity, { ...byId, linkedFindingIdentity: a.identity });
             backfilled++;
           }
@@ -633,6 +631,8 @@ async function run(tenant: string, force = false): Promise<{ created: number; cl
         });
         created++;
       }
+
+      await store.setTeamTaskIdentities(identified);
 
       // CLOSE sweep: a card whose finding is gone (fixed and re-indexed, or
       // dismissed) has served its purpose. Only cards this service created
@@ -812,8 +812,11 @@ export async function autoTasksStatus(tenant: string): Promise<{
   return runWithTenant(tenant, async () => {
     const store = await createStore();
     try {
-      const open = await store.listCodeActions(undefined, { status: 'suggested', limit: 500 });
-      const existing = await store.teamTasksByFindingIds();
+      const [open, existing, fsum] = await Promise.all([
+        store.listCodeActions(undefined, { status: 'suggested', limit: 500 }),
+        store.teamTasksByFindingIds(),
+        store.codeFindingsSummary(),
+      ]);
       const carded = new Set(existing.map((t) => t.linkedFindingId).filter(Boolean) as string[]);
       const openCards = existing.filter(
         (t) => t.createdBy === 'auto-tasks' && OPEN_CARD_STATES.has(t.status)).length;
@@ -823,7 +826,6 @@ export async function autoTasksStatus(tenant: string): Promise<{
       // up, it answered 316 when the true number was 1,070, and a floor was
       // chosen on that answer. `codeFindingsSummary` is exact and uncapped, which
       // a capped list is not.
-      const fsum = await store.codeFindingsSummary();
       const cardedFindings = [...carded].filter((id) => id.startsWith('cf_')).length;
 
       // Every severity is counted, not just the two above the old floor: the

@@ -366,20 +366,26 @@ async function remoteGetQS<T>(path: string, params: Record<string, string | numb
  * machine yet) or 404 (unknown session). Returns the status so the caller can
  * render a friendly message instead of a stack trace.
  */
+type ProjectRecs = { projectId: string; recommendations: EngineRec[] };
+
 /**
- * Which code-indexed projects to fan out over: the one named, else every
- * project on the server. Returns [] when nothing is indexed — the normal state
- * on a fresh install — so callers fall back to account scope rather than error.
- *
- * I/O, so it lives here rather than in ./recommendation-merge.ts, which is pure.
+ * The recommendations of one project, or of every indexed project in one
+ * request. The account scope still answers when this read fails, and `note`
+ * then tells the reader which part is absent. A server from before `project=*`
+ * looks for a project with that name and answers 404.
  */
-async function codeProjectIds(project?: string): Promise<string[]> {
-  if (project) return [project];
+export async function projectRecommendations(project?: string): Promise<{ projects: ProjectRecs[]; note?: string }> {
   try {
-    const { projects } = await remoteGet<{ projects: Array<{ projectId: string }> }>('/api/code/projects');
-    return (projects ?? []).map((p) => p.projectId);
-  } catch {
-    return [];
+    const r = await remoteGetQS<{ projects?: ProjectRecs[]; recommendations?: EngineRec[] }>('/api/code/recommendations', { project: project ?? '*' });
+    return { projects: project ? [{ projectId: project, recommendations: r.recommendations ?? [] }] : r.projects ?? [] };
+  } catch (e) {
+    const cause = e instanceof Error ? e.message : String(e);
+    return {
+      projects: [],
+      note: project
+        ? `The recommendations of the project ${project} are absent: ${cause}`
+        : `The recommendations of the indexed projects are absent: ${cause}\nIf the server is older than this client, update the server, or name one project with \`project\`.`,
+    };
   }
 }
 
@@ -3636,7 +3642,7 @@ async function dispatchTool(request: { params: { name: string; arguments?: unkno
           id: string; title: string; status: string; assigneeSub: string | null; projectId: string;
           updatedAt: number; description?: string; linkedSessionId?: string | null; linkedFindingId?: string | null;
         };
-        const { tasks } = await remoteGetQS<{ tasks: Task[] }>('/api/tasks', qs);
+        const { tasks, truncated } = await remoteGetQS<{ tasks: Task[]; truncated?: boolean }>('/api/tasks', qs);
         if (!tasks || tasks.length === 0) return { content: [{ type: 'text', text: 'No team tasks match.' }] };
 
         // The list used to be one line per card: title, id, assignee. The row
@@ -3649,6 +3655,7 @@ async function dispatchTool(request: { params: { name: string; arguments?: unkno
             `- [${t.status}] ${t.title}  \`${t.id}\`${t.projectId ? ` · ${t.projectId}` : ''}${t.assigneeSub ? ` · @${t.assigneeSub.slice(0, 8)}` : ' · unassigned'}`);
           return { content: [{ type: 'text', text:
             `# Team tasks (${tasks.length})\n\n${lines.join('\n')}\n\n`
+            + (truncated ? '_The board has more cards. Name a project or a status to see them._\n\n' : '')
             + `_Call again with \`detail: true\` for the full brief (fix, locations, agent prompt) so you can start work._` }] };
         }
 
@@ -3803,7 +3810,7 @@ async function dispatchTool(request: { params: { name: string; arguments?: unkno
       case 'recall_kg_query': {
         const params = RecallKGQuerySchema.parse(args);
         requireRemote();
-        const { facts } = await remotePost<{ facts: Array<{ subject: string; predicate: string; object: string; direction: string; current: boolean; valid_from?: string; valid_to?: string }> }>(
+        const { facts, truncated } = await remotePost<{ facts: Array<{ subject: string; predicate: string; object: string; direction: string; current: boolean; valid_from?: string; valid_to?: string }>; truncated?: boolean }>(
           '/api/kg/query', { entity: params.entity, as_of: params.as_of, direction: params.direction });
 
         if (facts.length === 0) {
@@ -3812,6 +3819,7 @@ async function dispatchTool(request: { params: { name: string; arguments?: unkno
 
         const lines = [`# Knowledge Graph: "${params.entity}"${params.as_of ? ` (as of ${params.as_of})` : ''}\n`];
         lines.push(`**Facts:** ${facts.length} (${facts.filter(f => f.current).length} current)\n`);
+        if (truncated) lines.push('_These are the newest facts. There are more: set `direction` or `as_of` to read others._\n');
 
         for (const fact of facts) {
           const arrow = fact.direction === 'outgoing' ? '→' : '←';
@@ -4095,19 +4103,15 @@ async function dispatchTool(request: { params: { name: string; arguments?: unkno
           rows.push({ scope: 'account', rec });
         }
 
-        if (params.include_projects) {
-          for (const pid of await codeProjectIds(params.project)) {
-            // One unreadable project must not sink the whole answer.
-            try {
-              const r = await remoteGetQS<{ recommendations: EngineRec[] }>('/api/code/recommendations', { project: pid });
-              for (const rec of partitionRecs(r.recommendations ?? []).instruction) rows.push({ scope: pid, rec });
-            } catch { /* skip this project; the others still answer */ }
-          }
+        const byProject = params.include_projects ? await projectRecommendations(params.project) : { projects: [] };
+        for (const { projectId, recommendations } of byProject.projects) {
+          for (const rec of partitionRecs(recommendations).instruction) rows.push({ scope: projectId, rec });
         }
+        const note = byProject.note ? `\n\n${byProject.note}` : '';
 
         const picked = rankInstructions(params.kind ? rows.filter((x) => x.rec.kind === params.kind) : rows);
         if (!picked.length) {
-          return { content: [{ type: 'text', text: 'No agent-instruction suggestions — no leaked secrets, healthy session outcomes, and nothing in the indexed code that warrants a new rule.' }] };
+          return { content: [{ type: 'text', text: 'No agent-instruction suggestions — no leaked secrets, healthy session outcomes, and nothing in the indexed code that warrants a new rule.' + note }] };
         }
 
         const lines = [
@@ -4128,7 +4132,7 @@ async function dispatchTool(request: { params: { name: string; arguments?: unkno
           }
           lines.push('');
         }
-        return { content: [{ type: 'text', text: lines.join('\n') }] };
+        return { content: [{ type: 'text', text: lines.join('\n') + note }] };
       }
 
       case 'recall_improvements': {
@@ -4136,34 +4140,31 @@ async function dispatchTool(request: { params: { name: string; arguments?: unkno
         requireRemote();
         const items: Improvement[] = [];
 
+        // A server with no code index or no account advice still answers with the rest.
+        const none = () => ({});
+        const [{ actions }, acct, byProject] = await Promise.all([
+          remoteGetQS<{ actions?: EngineAction[] }>('/api/code/actions', { project: params.project, limit: 200 }).catch(none) as Promise<{ actions?: EngineAction[] }>,
+          remoteGet<{ recommendations?: EngineRec[] }>('/api/recommendations').catch(none) as Promise<{ recommendations?: EngineRec[] }>,
+          projectRecommendations(params.project),
+        ]);
+
         // 1. Ranked code actions — already priority-ordered by the collector.
-        try {
-          const { actions } = await remoteGetQS<{ actions: EngineAction[] }>(
-            '/api/code/actions', { project: params.project, limit: 200 });
-          for (const a of (actions ?? []).filter(isOpenAction)) items.push(actionToImprovement(a));
-        } catch { /* no code index on this server yet — recommendations still answer */ }
+        for (const a of (actions ?? []).filter(isOpenAction)) items.push(actionToImprovement(a));
 
         // 2. The non-instruction half of the recommendations: reviews, labels,
         //    resets. partitionRecs is what keeps this tool and
         //    recall_claude_suggestions from ever returning the same item twice.
-        try {
-          const acct = await remoteGet<{ recommendations: EngineRec[] }>('/api/recommendations');
-          for (const rec of partitionRecs(acct.recommendations ?? []).improvement) {
-            items.push(recToImprovement(rec, 'account'));
-          }
-        } catch { /* account recs unavailable */ }
-        for (const pid of await codeProjectIds(params.project)) {
-          try {
-            const r = await remoteGetQS<{ recommendations: EngineRec[] }>('/api/code/recommendations', { project: pid });
-            for (const rec of partitionRecs(r.recommendations ?? []).improvement) {
-              items.push(recToImprovement(rec, pid));
-            }
-          } catch { /* skip unreadable project */ }
+        for (const rec of partitionRecs(acct.recommendations ?? []).improvement) {
+          items.push(recToImprovement(rec, 'account'));
+        }
+        for (const { projectId, recommendations } of byProject.projects) {
+          for (const rec of partitionRecs(recommendations).improvement) items.push(recToImprovement(rec, projectId));
         }
 
+        const note = byProject.note ? `\n\n${byProject.note}` : '';
         const ranked = rankImprovements(items, { minSeverity: params.min_severity, limit: params.limit });
         if (!ranked.length) {
-          return { content: [{ type: 'text', text: `No improvements at severity ${params.min_severity} or above. Run recall_code_index in a repo to get code-level findings.` }] };
+          return { content: [{ type: 'text', text: `No improvements at severity ${params.min_severity} or above. Run recall_code_index in a repo to get code-level findings.${note}` }] };
         }
 
         // Writes happen only on request, and only after the list is settled, so
@@ -4204,7 +4205,7 @@ async function dispatchTool(request: { params: { name: string; arguments?: unkno
           if (i.agentPrompt) lines.push('Agent prompt:\n```\n' + i.agentPrompt + '\n```');
           lines.push('');
         }
-        return { content: [{ type: 'text', text: lines.join('\n') }] };
+        return { content: [{ type: 'text', text: lines.join('\n') + note }] };
       }
 
 
@@ -5136,7 +5137,7 @@ async function dispatchTool(request: { params: { name: string; arguments?: unkno
 
         const [summary, distinct] = await Promise.all([
           remoteGet<{ detectors: any[]; total: number; verified: number; bySeverity?: Record<string, number> }>('/api/secrets/summary'),
-          remoteGetQS<any>('/api/secrets/distinct', { include_dismissed: params.include_dismissed }),
+          remoteGetQS<any>('/api/secrets/distinct', { include_dismissed: params.include_dismissed, limit: params.top_k }),
         ]);
         const lines = ['# Security findings summary'];
         lines.push(`Total findings: ${summary.total} · Verified live: ${summary.verified}`);

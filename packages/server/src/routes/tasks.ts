@@ -7,7 +7,8 @@
  * content boundary, so you can coordinate a task on a project whose transcripts
  * aren't shared.
  *
- *   GET    /api/tasks?project=&assignee=&status=   → list
+ *   GET    /api/tasks?project=&assignee=&status=&limit=   → { tasks, truncated }
+ *     The newest 1,000 cards, the open ones before the closed ones.
  *   POST   /api/tasks {title, description?, projectId?, assigneeSub?, due?, linkedSessionId?}
  *   GET    /api/tasks/:id                          → { task, comments }
  *   PATCH  /api/tasks/:id {status?, assigneeSub?, title?, description?, due?,
@@ -34,6 +35,10 @@ const router = express.Router();
 // card set to 'blocked' would simply disappear from the UI. The DB constraint
 // still accepts it, because rows written before it was retired keep the value.
 const STATUSES = new Set(['todo', 'in_progress', 'done', 'rejected', 'closed']);
+
+/** The cards of one answer. The JSON of 10,000 cards took 150 ms. */
+const DEFAULT_TASKS = 1000;
+const MAX_TASKS = 10_000;
 
 /**
  * Assigning work to SOMEONE ELSE is the collaboration boundary — the mount is
@@ -179,15 +184,13 @@ router.get('/', async (req, res) => {
     //
     // Unscoped cards stay visible for the same reason they do there: a card
     // with no project is not some other project's card.
-    const project = typeof req.query.project === 'string' && req.query.project ? req.query.project.toLowerCase() : undefined;
-    const all = await store.listTeamTasks({ assigneeSub: assignee, status });
-    const tasks = project
-      ? all.filter((t) => {
-        const pid = (t.projectId || '').toLowerCase();
-        return pid === '' || pid.includes(project);
-      })
-      : all;
-    res.json({ tasks });
+    const project = typeof req.query.project === 'string' && req.query.project ? req.query.project : undefined;
+    // One row more than the limit tells the reader that cards are missing.
+    const asked = Number(req.query.limit);
+    const limit = Number.isInteger(asked) && asked > 0 ? Math.min(asked, MAX_TASKS) : DEFAULT_TASKS;
+    const rows = await store.listTeamTasks({ assigneeSub: assignee, status, project, limit: limit + 1 });
+    const tasks = rows.slice(0, limit).sort((a, b) => b.updatedAt - a.updatedAt);
+    res.json({ tasks, truncated: rows.length > limit });
   } catch (e) { log.error({ err: e }, 'list tasks failed'); res.status(500).json({ error: e instanceof Error ? e.message : 'list failed' }); }
   finally { await store.close(); }
 });
@@ -224,12 +227,19 @@ router.post('/', async (req, res) => {
   finally { await store.close(); }
 });
 
+/** The newest comments of a card. A card with 10,000 comments gave an answer of 1.6 MB. */
+const COMMENTS_DEFAULT = 500;
+const COMMENTS_MAX = 10_000;
+
 router.get('/:id', async (req, res) => {
   const store = await createStore();
   try {
-    const found = await store.getTeamTask(req.params.id);
+    const limit = Math.min(Math.max(Math.floor(Number(req.query.comments)) || COMMENTS_DEFAULT, 1), COMMENTS_MAX);
+    // One more comment than the page shows that there are more.
+    const found = await store.getTeamTask(req.params.id, { comments: limit + 1 });
     if (!found) return res.status(404).json({ error: 'not found' });
-    res.json(found);
+    const comments = found.comments ?? [];
+    res.json({ ...found, comments: comments.slice(-limit), commentsTruncated: comments.length > limit });
   } catch (e) { log.error({ err: e }, 'get task failed'); res.status(500).json({ error: e instanceof Error ? e.message : 'get failed' }); }
   finally { await store.close(); }
 });

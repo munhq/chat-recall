@@ -12,17 +12,26 @@ import { createKnowledgeGraph } from '../imports.js';
 
 const router = express.Router();
 
-// POST /api/kg/query — { entity, as_of?, direction? } → current/historical facts.
+/** An entity of a large project has 10,000 facts, an answer of 2.4 MB that no reader uses whole. */
+const FACTS_DEFAULT = 1000;
+const FACTS_MAX = 10_000;
+
+// POST /api/kg/query — { entity, as_of?, direction?, limit? } → current/historical facts.
+// `limit` counts the newest facts of each direction, and `truncated` says that there are more.
 // POST (not GET) because the agent passes structured filters.
 router.post('/query', async (req, res) => {
   const { entity, as_of, direction } = req.body ?? {};
+  const limit = Math.min(Math.max(Math.floor(Number(req.body?.limit)) || FACTS_DEFAULT, 1), FACTS_MAX);
   if (!entity || typeof entity !== 'string') {
     return res.status(400).json({ error: 'entity (string) is required' });
   }
   const kg = await createKnowledgeGraph();
   try {
-    const facts = await kg.queryEntity(entity, as_of || undefined, direction || 'both');
-    res.json({ entity, facts });
+    // One more fact than the page shows that there are more.
+    const found = await kg.queryEntity(entity, as_of || undefined, direction || 'both', limit + 1);
+    const seen = { outgoing: 0, incoming: 0 };
+    const facts = found.filter((fact) => ++seen[fact.direction as keyof typeof seen] <= limit);
+    res.json({ entity, facts, truncated: facts.length < found.length });
   } catch (error) {
     res.status(500).json({ error: error instanceof Error ? error.message : 'kg query failed' });
   } finally {

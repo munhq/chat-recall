@@ -13,8 +13,9 @@
 import express from 'express';
 import { gunzipSync } from 'zlib';
 import { createStore, buildRecommendations, cachedRecentEdits, detectTool } from '../imports.js';
+import type { BehaviorSignal } from '../imports.js';
 import { runAutoTasks } from '../services/auto-tasks.js';
-import { behaviorSignal } from '../util/behavior-signal.js';
+import { behaviorSignal, interruptedSessions } from '../util/behavior-signal.js';
 import { enqueueTasksFile } from '../util/tasks-file-intent.js';
 import type {
   CodeProjectInput, CodeFindingInput, CodeHotspotInput, CodeActionInput,
@@ -266,20 +267,21 @@ router.patch('/actions/:id', async (req, res) => {
  */
 async function appliedRecIds(
   store: { listSyncIntents(limit?: number): Promise<Array<{ kind: string; status: string; name: string | null }>> },
-  projectId: string,
-): Promise<Set<string>> {
-  const out = new Set<string>();
+): Promise<(projectId: string) => Set<string>> {
+  const byProject = new Map<string, Set<string>>();
   try {
     for (const it of await store.listSyncIntents(500)) {
       if (it.kind !== 'code_apply' || it.status !== 'done' || !it.name) continue;
       try {
         const meta = JSON.parse(it.name) as { recId?: unknown; projectId?: unknown };
         // A global apply (no projectId) is not evidence about THIS project.
-        if (typeof meta.recId === 'string' && meta.projectId === projectId) out.add(meta.recId);
+        if (typeof meta.recId !== 'string' || typeof meta.projectId !== 'string') continue;
+        const ids = byProject.get(meta.projectId) ?? new Set<string>();
+        byProject.set(meta.projectId, ids.add(meta.recId));
       } catch { /* a name that is not our JSON is not our intent */ }
     }
   } catch { /* the log being unreadable must not blank the panel */ }
-  return out;
+  return (projectId) => byProject.get(projectId) ?? new Set();
 }
 
 /**
@@ -300,7 +302,7 @@ const dismissKey = (projectId: string, recId: string): string => `${projectId}|$
 export interface RecDismissal { reason: string; by: string; at: number }
 
 /**
- * The dismissals for one project, keyed by recommendation id.
+ * The dismissals of each project, keyed by recommendation id.
  *
  * A Map, not a Set: the listing shows the reason and who gave it, because a
  * dismissal that cannot be read back cannot be undone by anyone but the person
@@ -308,13 +310,12 @@ export interface RecDismissal { reason: string; by: string; at: number }
  */
 async function dismissedRecs(
   store: { kvList(scope?: string, limit?: number): Promise<Array<{ key: string; value: string }>> },
-  projectId: string,
-): Promise<Map<string, RecDismissal>> {
-  const out = new Map<string, RecDismissal>();
+): Promise<(projectId: string) => Map<string, RecDismissal>> {
+  const byProject = new Map<string, Map<string, RecDismissal>>();
   try {
     for (const row of await store.kvList(DISMISS_SCOPE, 1000)) {
       const [proj, recId] = row.key.split('|');
-      if (proj !== projectId || !recId) continue;
+      if (!recId) continue;
       let meta: RecDismissal = { reason: '', by: 'unknown', at: 0 };
       try {
         const o = JSON.parse(row.value) as Partial<RecDismissal>;
@@ -324,18 +325,57 @@ async function dismissedRecs(
           at: Number(o.at) || 0,
         };
       } catch { /* a value we cannot parse is still a dismissal — keep the id */ }
-      out.set(recId, meta);
+      const own = byProject.get(proj) ?? new Map<string, RecDismissal>();
+      byProject.set(proj, own.set(recId, meta));
     }
   } catch { /* an unreadable store must not blank the panel */ }
-  return out;
+  return (projectId) => byProject.get(projectId) ?? new Map();
+}
+
+type ProjectSignals = Omit<Awaited<ReturnType<Awaited<ReturnType<typeof createStore>>['codeProjectSignals']>>[number], 'sessionIds'>
+  & { behavior: BehaviorSignal | undefined };
+
+// The findings, hotspots and outcomes of every project of a tenant are about
+// 10,000 rows. Two tools ask for them one after the other. The applied and the
+// dismissed ids are read again on each request.
+const projectSignals = new TenantTtlCache<ProjectSignals[]>(30_000);
+
+async function allProjectSignals(store: Awaited<ReturnType<typeof createStore>>): Promise<ProjectSignals[]> {
+  const cached = projectSignals.get();
+  if (cached) return cached;
+  const rows = await store.codeProjectSignals();
+  const interrupted = await interruptedSessions(rows.flatMap((r) => r.sessionIds));
+  const signals = rows.map(({ sessionIds, ...rest }) => ({
+    ...rest,
+    behavior: interrupted && sessionIds.length > 0
+      ? { failedOrAbandoned: sessionIds.filter((id) => interrupted.has(id)).length, totalSessions: sessionIds.length }
+      : undefined,
+  }));
+  projectSignals.set(signals);
+  return signals;
 }
 
 // GET /api/code/recommendations?project= — behavior × code → actionable recommendations.
+// project=* answers for every indexed project: { projects: [{ projectId, recommendations }] }.
 router.get('/recommendations', async (req, res) => {
   const projectId = typeof req.query.project === 'string' ? req.query.project : '';
   if (!projectId) return res.status(400).json({ error: 'project is required' });
   const store = await createStore();
   try {
+    if (projectId === '*') {
+      const [signals, applied, dismissed] = await Promise.all([
+        allProjectSignals(store), appliedRecIds(store as never), dismissedRecs(store as never),
+      ]);
+      const projects = signals.map((s) => {
+        const id = s.project.projectId;
+        const no = dismissed(id);
+        return {
+          projectId: id,
+          recommendations: buildRecommendations({ ...s, appliedRecIds: applied(id) }).filter((r) => !no.has(r.id)),
+        };
+      });
+      return res.json({ projects });
+    }
     const project = await store.getCodeProject(projectId);
     if (!project) return res.status(404).json({ error: 'project not indexed' });
     const [summary, findings, hotspots] = await Promise.all([
@@ -349,10 +389,9 @@ router.get('/recommendations', async (req, res) => {
     // routes/recommendations.ts. Shared helper — see util/behavior-signal.ts.
     const behavior = await behaviorSignal(async () =>
       (await store.listItemsByProjectId('session', projectId, 200)).map((s) => s.id));
-    const [applied, dismissed] = await Promise.all([
-      appliedRecIds(store as never, projectId),
-      dismissedRecs(store as never, projectId),
-    ]);
+    const [appliedOf, dismissedOf] = await Promise.all([appliedRecIds(store as never), dismissedRecs(store as never)]);
+    const applied = appliedOf(projectId);
+    const dismissed = dismissedOf(projectId);
     // Applied recommendations are suppressed at build time: the rule is in the
     // file, so the advice is no longer true. A dismissal is the opposite — the
     // advice still holds and a person said no to it — so those are BUILT and then
@@ -440,16 +479,15 @@ router.post('/tasks/status', express.json(), async (req, res) => {
   if (!items) return res.status(400).json({ error: 'items[] is required' });
   const store = await createStore();
   try {
-    let applied = 0; const unknown: string[] = []; let invalid = 0;
+    const valid: Array<{ id: string } & ReturnType<typeof codeTaskToStatus>> = [];
     for (const it of items) {
       const id = typeof it?.id === 'string' ? it.id : '';
-      const status = it?.status;
-      if (!id || !isCodeTaskStatus(status)) { invalid++; continue; }
-      const mapped = codeTaskToStatus(status as CodeTaskStatus);
-      const ok = await store.setCodeActionStatus(id, mapped.status, mapped.queued);
-      if (!ok) { unknown.push(id); continue; }
-      applied++;
+      if (id && isCodeTaskStatus(it?.status)) valid.push({ id, ...codeTaskToStatus(it.status as CodeTaskStatus) });
     }
+    const invalid = items.length - valid.length;
+    const known = await store.setCodeActionStatuses(valid);
+    const unknown = valid.filter((v) => !known.has(v.id)).map((v) => v.id);
+    const applied = valid.length - unknown.length;
     res.json({ ok: true, applied, unknown, unknownCount: unknown.length, invalid });
   } catch (e) { res.status(500).json({ error: e instanceof Error ? e.message : 'failed' }); }
   finally { await store.close(); }

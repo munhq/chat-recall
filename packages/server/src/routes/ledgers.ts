@@ -40,6 +40,9 @@ function looksLikePath(v: string): boolean {
 
 // ── Team installs ───────────────────────────────────────────────────────────
 
+/** The rows as one array for each column, the parameters of `unnest`. All rows have the length of the first one. */
+const columns = (rows: string[][]): string[][] => rows[0].map((_, i) => rows.map((row) => row[i]));
+
 // GET /api/ledgers/team-installs[?artifactId=]
 router.get('/team-installs', async (req, res) => {
   const tenant = req.tenant;
@@ -75,7 +78,8 @@ router.post('/team-installs', async (req, res) => {
   if (!dev) return res.status(400).json({ error: 'device-scoped ledger needs a device token' });
   const rows = Array.isArray(req.body?.installs) ? req.body.installs.slice(0, MAX_BATCH) : [];
   try {
-    const pool = await openPgPool();
+    // An upsert takes one row for each key, so the last row of a key counts.
+    const installs = new Map<string, string[]>();
     let n = 0;
     for (const row of rows) {
       const artifactId = clip(row?.artifactId, 128);
@@ -87,16 +91,19 @@ router.post('/team-installs', async (req, res) => {
       if (looksLikePath(artifactName)) {
         return res.status(400).json({ error: 'artifactName must be a bare name, not a path' });
       }
+      installs.set(JSON.stringify([artifactId, tool]), [artifactId, tool, artifactType, artifactName, sha256]);
+      n++;
+    }
+    if (installs.size > 0) {
       await tenantQuery(
-        pool, tenant,
+        await openPgPool(), tenant,
         `INSERT INTO team_installs (tenant, device_id, artifact_id, tool, artifact_type, artifact_name, sha256, installed_at)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8)
+         SELECT $1, $2, i.*, $8 FROM unnest($3::text[], $4::text[], $5::text[], $6::text[], $7::text[]) AS i
          ON CONFLICT (tenant, device_id, artifact_id, tool) DO UPDATE
            SET artifact_type=EXCLUDED.artifact_type, artifact_name=EXCLUDED.artifact_name,
                sha256=EXCLUDED.sha256, installed_at=EXCLUDED.installed_at`,
-        [tenant, dev, artifactId, tool, artifactType, artifactName, sha256, Date.now()],
+        [tenant, dev, ...columns([...installs.values()]), Date.now()],
       );
-      n++;
     }
     res.json({ ok: true, recorded: n });
   } catch (e) { res.status(500).json({ error: e instanceof Error ? e.message : 'failed' }); }
@@ -163,7 +170,7 @@ router.post('/vault-uploads', async (req, res) => {
   if (!dev) return res.status(400).json({ error: 'device-scoped ledger needs a device token' });
   const rows = Array.isArray(req.body?.uploads) ? req.body.uploads.slice(0, MAX_BATCH) : [];
   try {
-    const pool = await openPgPool();
+    const uploads = new Map<string, string[]>();
     let n = 0;
     for (const row of rows) {
       const sessionId = clip(row?.sessionId, 200);
@@ -171,16 +178,19 @@ router.post('/vault-uploads', async (req, res) => {
       const sourceSha256 = clip(row?.sourceSha256, 64);
       const cipherSha256 = clip(row?.cipherSha256, 64);
       if (!sessionId || !tool || !sourceSha256) continue;
+      uploads.set(JSON.stringify([sessionId, tool]), [sessionId, tool, sourceSha256, cipherSha256]);
+      n++;
+    }
+    if (uploads.size > 0) {
       await tenantQuery(
-        pool, tenant,
+        await openPgPool(), tenant,
         `INSERT INTO vault_uploads (tenant, device_id, session_id, tool, source_sha256, cipher_sha256, uploaded_at)
-         VALUES ($1,$2,$3,$4,$5,$6,$7)
+         SELECT $1, $2, u.*, $7 FROM unnest($3::text[], $4::text[], $5::text[], $6::text[]) AS u
          ON CONFLICT (tenant, device_id, session_id, tool) DO UPDATE
            SET source_sha256=EXCLUDED.source_sha256, cipher_sha256=EXCLUDED.cipher_sha256,
                uploaded_at=EXCLUDED.uploaded_at`,
-        [tenant, dev, sessionId, tool, sourceSha256, cipherSha256, Date.now()],
+        [tenant, dev, ...columns([...uploads.values()]), Date.now()],
       );
-      n++;
     }
     res.json({ ok: true, recorded: n });
   } catch (e) { res.status(500).json({ error: e instanceof Error ? e.message : 'failed' }); }

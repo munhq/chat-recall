@@ -13,7 +13,8 @@ import { MemoryStore } from '../memory-store.js';
 import { isEmptyBatch, emptyCounts, type IngestBatch, type IngestCounts, type IngestMetaWriter, type IngestSideWriters } from './ingest-batch.js';
 import { TAIL_SOURCE_TYPE, tailRowId, tailStateOf, mergeEnvelopeWithTails, pageEnvelope, peekEnvelopeTail, markerTail, rebuildTailId, splitInRowRebuild, scanEnvelopeText, type EnvelopePage, type TailBody, type TailState } from './session-tails.js';
 
-import type { StorageDriver } from './driver.js';
+import type { LiveSession, StorageDriver } from './driver.js';
+import type { MemoryMetadataRow, SourceType } from '../../types/memory.js';
 
 type Args<M extends keyof MemoryStore> = MemoryStore[M] extends (...a: infer A) => any ? A : never;
 
@@ -30,6 +31,17 @@ export class SqliteStore implements StorageDriver {
   async setItem(...a: Args<'setItem'>) { return this.inner.setItem(...a); }
   async setItems(...a: Args<'setItems'>) { return this.inner.setItems(...a); }
   async getItem(...a: Args<'getItem'>) { return this.inner.getItem(...a); }
+  async getItems(ids: readonly string[], sourceType: SourceType) {
+    const out = new Map<string, MemoryMetadataRow>();
+    for (const id of ids) { const r = this.inner.getItem(id, sourceType); if (r) out.set(id, r); }
+    return out;
+  }
+  async listDiaryEntries(agent: string, limit: number) {
+    const slug = (r: MemoryMetadataRow) => {
+      try { return String(JSON.parse(r.extra_json || '{}').agent ?? '').toLowerCase().replace(/[^a-z0-9_-]/g, '_'); } catch { return ''; }
+    };
+    return this.inner.listItems('diary', 10_000, 0).filter((r) => slug(r) === agent).slice(0, limit);
+  }
   async needsUpdate(...a: Args<'needsUpdate'>) { return this.inner.needsUpdate(...a); }
   async listItems(...a: Args<'listItems'>) { return this.inner.listItems(...a); }
   async listItemsByProject(...a: Args<'listItemsByProject'>) { return this.inner.listItemsByProject(...a); }
@@ -50,6 +62,7 @@ export class SqliteStore implements StorageDriver {
 
   // Collaborative tasks are a cloud/team (Postgres) feature; sqlite is single-user.
   async createTeamTask(): Promise<never> { throw new Error('team tasks require the Postgres backend (cloud/team mode)'); }
+  async setTeamTaskIdentities(): Promise<void> {}
   async listTeamTasks(): Promise<[]> { return []; }
   async getTeamTask(): Promise<null> { return null; }
   async updateTeamTask(): Promise<null> { return null; }
@@ -59,6 +72,7 @@ export class SqliteStore implements StorageDriver {
   // Messages between sessions live on the server's Postgres, like the board.
   async upsertLiveSession(): Promise<never> { throw new Error('session messages require the Postgres backend'); }
   async getLiveSession(): Promise<null> { return null; }
+  async getLiveSessions(): Promise<Map<string, LiveSession>> { return new Map(); }
   async listLiveSessions(): Promise<[]> { return []; }
   async resolveLiveSessions(): Promise<[]> { return []; }
   async sendSessionMessages(): Promise<never> { throw new Error('session messages require the Postgres backend'); }
@@ -305,6 +319,7 @@ export class SqliteStore implements StorageDriver {
   async secretFindingsByProject(...a: Args<'secretFindingsByProject'>) { return this.inner.secretFindingsByProject(...a); }
   async secretFindingsTrend(...a: Args<'secretFindingsTrend'>) { return this.inner.secretFindingsTrend(...a); }
   async secretFindingsByRule(...a: Args<'secretFindingsByRule'>) { return this.inner.secretFindingsByRule(...a); }
+  async secretPreviewTotals(...a: Args<'secretPreviewTotals'>) { return this.inner.secretPreviewTotals(...a); }
   async secretFindingsByDistinctSecret(...a: Args<'secretFindingsByDistinctSecret'>) { return this.inner.secretFindingsByDistinctSecret(...a); }
   async secretCrossSessionCount(...a: Args<'secretCrossSessionCount'>) { return this.inner.secretCrossSessionCount(...a); }
   async secretFindingsForSession(...a: Args<'secretFindingsForSession'>) { return this.inner.secretFindingsForSession(...a); }
@@ -329,6 +344,12 @@ export class SqliteStore implements StorageDriver {
   async appendChunksFTS(...a: Args<'appendChunksFTS'>) { return this.inner.appendChunksFTS(...a); }
   async maxSyncChunkIndex(...a: Args<'maxSyncChunkIndex'>) { return this.inner.maxSyncChunkIndex(...a); }
   async touchSessionMtime(...a: Args<'touchSessionMtime'>) { return this.inner.touchSessionMtime(...a); }
+  async subagentChunks(sessionIds: readonly string[], needle: string, opts: { kind?: string; limit: number }) {
+    const wanted = (type: string) => (opts.kind ? type === `subagent:${opts.kind}` : type.startsWith('subagent:'));
+    return sessionIds.flatMap((session_id) => this.inner.listChunksByItem('session', session_id)
+      .filter((c) => wanted(c.chunk_type) && c.text.toLowerCase().includes(needle.toLowerCase()))
+      .map(({ chunk_id, text, chunk_type }) => ({ session_id, chunk_id, text, chunk_type }))).slice(0, opts.limit);
+  }
   async listChunksByItem(...a: Args<'listChunksByItem'>) { return this.inner.listChunksByItem(...a); }
   async pruneEmptySessions(...a: Args<'pruneEmptySessions'>) { return this.inner.pruneEmptySessions(...a); }
   async deleteItemFTS(...a: Args<'deleteItemFTS'>) { return this.inner.deleteItemFTS(...a); }
@@ -340,6 +361,24 @@ export class SqliteStore implements StorageDriver {
   async getFTSCount(...a: Args<'getFTSCount'>) { return this.inner.getFTSCount(...a); }
 
   async approxStoredBytes(...a: Args<'approxStoredBytes'>) { return this.inner.approxStoredBytes(...a); }
+  async *rawSessions(sessionIds: readonly string[]) {
+    for (const session_id of sessionIds) {
+      const r = await this.getRawSession(session_id);
+      if (r) yield { session_id, ...r };
+    }
+  }
+  async itemsWithChunks(sourceType: string, itemIds: readonly string[]) {
+    const out = new Set<string>();
+    for (const id of itemIds) if (await this.countItemChunks(sourceType, id) > 0) out.add(id);
+    return out;
+  }
+  async topicSessions(keywords: readonly string[], samples: number) {
+    return keywords.map((topic) => {
+      const byId = new Map(this.inner.searchFTS(topic, { topK: samples * 2, sourceTypes: ['session'] })
+        .map((h) => [h.itemId, { id: h.itemId, project: h.projectPath, text: h.text || h.title || '' }]));
+      return { topic, sessionCount: this.inner.countDistinctItemsMatching(topic, { sourceTypes: ['session'] }), samples: [...byId.values()].slice(0, samples) };
+    });
+  }
   async countDistinctItemsMatching(...a: Args<'countDistinctItemsMatching'>) { return this.inner.countDistinctItemsMatching(...a); }
 
   // ── tombstones / purge ──
@@ -352,6 +391,19 @@ export class SqliteStore implements StorageDriver {
   // nothing here — measure them against Postgres.
   async purgeSessionsMany(sessionIds: string[]) {
     for (const id of sessionIds) { this.dropTails(id); this.inner.purgeSession(id); }
+  }
+  async removeTombstonesMany(sessionIds: readonly string[]) {
+    const known = new Set(this.inner.listTombstones().map((t) => t.session_id));
+    const lifted = [...new Set(sessionIds)].filter((id) => known.has(id));
+    for (const id of lifted) this.inner.removeTombstone(id);
+    return lifted;
+  }
+  async sessionIds({ projectId, limit }: { projectId?: string; limit: number }) {
+    return this.inner.listItems('session', 1_000_000, 0)
+      .filter((r) => projectId === undefined || r.project_id === projectId).slice(0, limit).map((r) => r.id);
+  }
+  async setCodeActionStatuses(items: ReadonlyArray<{ id: string; status: Args<'setCodeActionStatus'>[1]; queued: boolean }>) {
+    return new Set(items.filter((i) => this.inner.setCodeActionStatus(i.id, i.status, i.queued)).map((i) => i.id));
   }
   async addTombstonesMany(sessionIds: string[]) {
     for (const id of sessionIds) this.inner.addTombstone(id);
@@ -434,6 +486,15 @@ export class SqliteStore implements StorageDriver {
   // ── code intelligence (codeindex merge) ──
   async upsertCodeProject(...a: Args<'upsertCodeProject'>) { return this.inner.upsertCodeProject(...a); }
   async getCodeProject(...a: Args<'getCodeProject'>) { return this.inner.getCodeProject(...a); }
+  async codeProjectSignals() {
+    return this.inner.listCodeProjects().map((project) => ({
+      project,
+      summary: this.inner.codeFindingsSummary(project.projectId),
+      findings: this.inner.listCodeFindings(project.projectId, { limit: 500 }),
+      hotspots: this.inner.listCodeHotspots(project.projectId, 50),
+      sessionIds: this.inner.listItemsByProjectId('session', project.projectId, 200).map((s) => s.id),
+    }));
+  }
   async listCodeProjects(...a: Args<'listCodeProjects'>) { return this.inner.listCodeProjects(...a); }
   async setCodeProjectLabel(...a: Args<'setCodeProjectLabel'>) { return this.inner.setCodeProjectLabel(...a); }
   async deleteCodeProject(...a: Args<'deleteCodeProject'>) { return this.inner.deleteCodeProject(...a); }
