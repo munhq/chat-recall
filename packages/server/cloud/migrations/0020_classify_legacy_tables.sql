@@ -2,6 +2,8 @@
 -- that exist in chat_recall.public outside PG_SCHEMA (no DROP, no rewrite, no
 -- data move). Only writes a comment when the table exists and its comment
 -- differs, so it is a safe no-op on fresh databases and avoids unnecessary locks.
+-- Only the owner of a table can write its comment. In production another role owns
+-- session_tombstones_bak_20261114, so the step names such a table in a notice.
 DO $$
 DECLARE
   r record;
@@ -24,8 +26,13 @@ BEGIN
     ) AS t(tbl, comment)
   LOOP
     oid := to_regclass(format('public.%I', r.tbl));
-    IF oid IS NOT NULL AND obj_description(oid, 'pg_class') IS DISTINCT FROM r.comment THEN
-      EXECUTE format('COMMENT ON TABLE public.%I IS %L', r.tbl, r.comment);
+    IF oid IS NULL OR obj_description(oid, 'pg_class') IS NOT DISTINCT FROM r.comment THEN
+      CONTINUE;
     END IF;
+    IF NOT pg_has_role((SELECT c.relowner FROM pg_class c WHERE c.oid = to_regclass(format('public.%I', r.tbl))), 'USAGE') THEN
+      RAISE NOTICE 'no comment on %: another role owns it', r.tbl;
+      CONTINUE;
+    END IF;
+    EXECUTE format('COMMENT ON TABLE public.%I IS %L', r.tbl, r.comment);
   END LOOP;
 END $$;
