@@ -1284,30 +1284,24 @@ router.get('/:id/markers', async (req, res) => {
         // 2. The full synced conversation envelope — the same source `GET /:id`
         //    prefers. Carries real line numbers and timestamps (see
         //    `envelopeFromTurns`, routes/sync.ts:203-210), unlike the chunks.
-        let gotEnvelope = false;
-        const snapshot = await store.getCachedContentStale(id, 'session');
-        if (snapshot) {
-          try {
-            const parsed = JSON.parse(snapshot.content) as {
-              messages?: Array<{ line?: number; role?: string; content?: string; timestamp?: string; origin?: string }>;
-            };
-            const prompts = (parsed.messages ?? [])
-              .filter((m) => isPersonMessage(m) && m.content && m.content.trim())
-              .map((m, i) => {
-                const parsedTs = m.timestamp ? Date.parse(m.timestamp) : NaN;
-                return {
-                  line: m.line ?? i + 1,
-                  ts: Number.isFinite(parsedTs) ? parsedTs : 0,
-                  tsIso: m.timestamp,
-                  ...markPrompt(m.content!),
-                };
-              });
-            if (prompts.length > 0) {
-              candidates.push({ source: 'envelope', data: { sessionId: id, prompts, summary: summarizeMarkers(prompts) } });
-              gotEnvelope = true;
-            }
-          } catch { /* corrupt envelope row — fall through to chunks */ }
-        }
+        //    Read part by part: only the prompts stay in memory. The whole
+        //    envelope of each session of a search took a server from 69 to
+        //    166 MB of heap in 6 s on 2026-12-28, near its limit of 259 MB.
+        const prompts: MarkersPayload['prompts'] = [];
+        await store.visitSessionMessages(id, (messages) => {
+          for (const m of messages as Array<{ line?: number; role?: string; content?: string; timestamp?: string; origin?: string }>) {
+            if (!isPersonMessage(m) || !m.content || !m.content.trim()) continue;
+            const parsedTs = m.timestamp ? Date.parse(m.timestamp) : NaN;
+            prompts.push({
+              line: m.line ?? prompts.length + 1,
+              ts: Number.isFinite(parsedTs) ? parsedTs : 0,
+              tsIso: m.timestamp,
+              ...markPrompt(m.content),
+            });
+          }
+        });
+        const gotEnvelope = prompts.length > 0;
+        if (gotEnvelope) candidates.push({ source: 'envelope', data: { sessionId: id, prompts, summary: summarizeMarkers(prompts) } });
 
         // 3. Per-turn chunks, only when the envelope is missing or corrupt.
         //    Lowest fidelity: synthetic line numbers, no timestamps — same

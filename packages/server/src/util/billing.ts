@@ -25,6 +25,9 @@ import {
   allows, featureRequired, featuresFor, dormantLimits, trialLimits, limitReached, syncOffPayload,
   noPlanPayload, FULL_LIMITS, paidLimits, type Feature, type PlanLimits,
 } from './entitlements.js';
+import { createLogger } from '@chat-recall/engine/core/logger.js';
+
+const log = createLogger('billing');
 
 /**
  * 30s in-process TTL cache on the control-plane entitlement lookup, keyed by
@@ -434,34 +437,95 @@ export async function syncAdmission(tenant: string, incomingBytes: number, { mea
   return { ok: true, limits };
 }
 
-/** 10-minute cache on the stored-bytes measurement: the sums scan the
- *  tenant's rows, and the meter does not need per-batch precision. */
-const storedBytesCache = new TenantTtlCache<number>(600_000);
+/** The measured size of a tenant is in its kv_store, so each server reads the
+ *  same number. This cache holds it for a minute. */
+const storedBytesCache = new TenantTtlCache<number>(60_000);
+const METER_SCOPE = 'meter';
+const STORED_BYTES_KEY = 'stored_bytes';
+/** The age at which the size is measured again. */
+const MEASURE_AGAIN_MS = 600_000;
+/** The first measurement of a tenant, so parallel requests share one. */
+const firstMeasure = new Map<string, Promise<number>>();
 
-/** Bytes this tenant actually stores (chunks + rendered conversations),
- *  measured, cached. Fails open to 0 — a broken measurement must refuse
- *  nobody. */
-export async function tenantStoredBytes(tenant: string): Promise<number> {
-  const cached = storedBytesCache.get(tenant);
-  if (cached !== undefined) return cached;
-  let bytes = 0;
+type MeterStore = Awaited<ReturnType<typeof createStore>>;
+
+/** Runs in the scope of the tenant: the admission path runs BEFORE the route's
+ *  own tenant scoping, and an unscoped store would measure the wrong tenant. */
+function withTenantStore<T>(tenant: string, fn: (store: MeterStore) => Promise<T>): Promise<T> {
+  return runWithTenant(tenant, async () => {
+    const store = await createStore();
+    try { return await fn(store); } finally { await store.close(); }
+  });
+}
+
+const saveStoredBytes = (store: MeterStore, bytes: number): Promise<void> =>
+  store.kvSet(METER_SCOPE, STORED_BYTES_KEY, JSON.stringify({ bytes, at: Date.now() }));
+
+async function readStoredBytes(store: MeterStore): Promise<{ bytes: number; at: number } | null> {
+  const row = await store.kvGet(METER_SCOPE, STORED_BYTES_KEY);
+  if (!row) return null;
   try {
-    // runWithTenant: the admission path runs BEFORE the route's own tenant
-    // scoping, and an unscoped store would measure the wrong tenant.
-    bytes = await runWithTenant(tenant, async () => {
-      const store = await createStore();
-      try { return Number(await store.approxStoredBytes()) || 0; }
-      finally { await store.close(); }
-    });
-  } catch { bytes = 0; }
+    const { bytes, at } = JSON.parse(row.value) as { bytes?: unknown; at?: unknown };
+    return typeof bytes === 'number' && typeof at === 'number' ? { bytes, at } : null;
+  } catch { return null; }
+}
+
+async function measureStoredBytes(tenant: string): Promise<number> {
+  const bytes = await withTenantStore(tenant, async (store) => {
+    const measured = Number(await store.approxStoredBytes()) || 0;
+    await saveStoredBytes(store, measured);
+    return measured;
+  });
   storedBytesCache.set(tenant, bytes);
   return bytes;
 }
 
-/** Delete-all just removed (nearly) everything — reflect that immediately
- *  instead of refusing syncs for up to one cache TTL on an empty account. */
-export function noteStorageWiped(tenant: string): void {
+/**
+ * Bytes this tenant actually stores (chunks + rendered conversations). Fails
+ * open to 0: a broken measurement must refuse nobody.
+ *
+ * The measurement reads every text of the tenant. On 2026-12-28 it took 8.5 to
+ * 10.6 s of a sync request, and each server did it again after each start. A
+ * request now takes the last measured size. When that is old, the request
+ * starts a measurement and does not wait for it. The new time in the row is
+ * written first, so the other servers do not start the same measurement. Only
+ * the first request of a tenant with no size waits.
+ */
+export async function tenantStoredBytes(tenant: string): Promise<number> {
+  const cached = storedBytesCache.get(tenant);
+  if (cached !== undefined) return cached;
+  try {
+    const known = await withTenantStore(tenant, async (store) => {
+      const row = await readStoredBytes(store);
+      if (!row) return null;
+      const old = Date.now() - row.at >= MEASURE_AGAIN_MS;
+      if (old) await saveStoredBytes(store, row.bytes);
+      return { bytes: row.bytes, old };
+    });
+    if (known) {
+      storedBytesCache.set(tenant, known.bytes);
+      if (known.old) void measureStoredBytes(tenant).catch((err) => log.warn({ err }, 'the stored size was not measured'));
+      return known.bytes;
+    }
+    let first = firstMeasure.get(tenant);
+    if (!first) {
+      first = measureStoredBytes(tenant).finally(() => firstMeasure.delete(tenant));
+      firstMeasure.set(tenant, first);
+    }
+    return await first;
+  } catch (err) {
+    log.warn({ err }, 'the stored size was not read');
+    storedBytesCache.set(tenant, 0);
+    return 0;
+  }
+}
+
+/** Delete-all just removed (nearly) everything: reflect that in every server
+ *  instead of refusing syncs on an empty account. */
+export async function noteStorageWiped(tenant: string): Promise<void> {
   storedBytesCache.set(tenant, 0);
+  try { await withTenantStore(tenant, (store) => saveStoredBytes(store, 0)); }
+  catch (err) { log.warn({ err }, 'the stored size was not reset'); }
 }
 
 /**

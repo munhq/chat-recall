@@ -405,6 +405,12 @@ export interface StorageDriver {
    * row older than that. Null when there is no envelope.
    */
   getSessionPage(id: string, opts: { offset: number; limit: number; minMtime?: number }): Promise<import('./session-tails.js').EnvelopePage | null>;
+  /**
+   * Give the messages of a session to `visit` in their order, one stored part at
+   * a time, so the caller never holds the whole session. False when there is no
+   * envelope that can be read. A segment that cannot be read ends the visit.
+   */
+  visitSessionMessages(id: string, visit: (messages: unknown[]) => void): Promise<boolean>;
   /** The body of one segment, or null when it does not exist or cannot be read. */
   getSessionTailBody(sessionId: string, seq: number): Promise<import('./session-tails.js').TailBody | null>;
   /** Sessions that have a metadata row and no stored conversation, which a collector sends again. */

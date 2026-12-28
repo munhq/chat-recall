@@ -11,7 +11,7 @@
 
 import { MemoryStore } from '../memory-store.js';
 import { isEmptyBatch, emptyCounts, type IngestBatch, type IngestCounts, type IngestMetaWriter, type IngestSideWriters } from './ingest-batch.js';
-import { TAIL_SOURCE_TYPE, tailRowId, tailStateOf, mergeEnvelopeWithTails, pageEnvelope, peekEnvelopeTail, markerTail, rebuildTailId, splitInRowRebuild, scanEnvelopeText, type EnvelopePage, type TailBody, type TailState } from './session-tails.js';
+import { messagesOf, TAIL_SOURCE_TYPE, tailRowId, tailStateOf, mergeEnvelopeWithTails, pageEnvelope, peekEnvelopeTail, markerTail, rebuildTailId, splitInRowRebuild, scanEnvelopeText, type EnvelopePage, type TailBody, type TailState } from './session-tails.js';
 
 import type { LiveSession, StorageDriver } from './driver.js';
 import { itemBytes } from './driver.js';
@@ -161,6 +161,17 @@ export class SqliteStore implements StorageDriver {
     const row = this.inner.getCachedContentStale(id, 'session');
     if (!row || !row.content || row.mtime < (opts.minMtime ?? 0)) return null;
     return pageEnvelope(row.content, this.tailRows(id), opts.offset, opts.limit, row.mtime);
+  }
+  async visitSessionMessages(id: string, visit: (messages: unknown[]) => void): Promise<boolean> {
+    const base = messagesOf(this.inner.getCachedContentStale(id, 'session')?.content ?? null);
+    if (!base) return false;
+    visit(base);
+    for (const { body } of this.tailRows(id)) {
+      const messages = messagesOf(body);
+      if (!messages) break;
+      visit(messages);
+    }
+    return true;
   }
   async getSessionTailBody(sessionId: string, seq: number): Promise<TailBody | null> {
     const r = this.inner.getCachedContentStale(tailRowId(sessionId, seq), TAIL_SOURCE_TYPE);

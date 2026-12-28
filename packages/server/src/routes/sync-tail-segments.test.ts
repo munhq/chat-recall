@@ -86,6 +86,10 @@ describe('append as a tail segment', () => {
     expect(merged.messages.map((m: { line: number }) => m.line)).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9]);
     expect(merged.o).toBe(1800);
     expect(merged.messages[8].content).toBe('message 9 quokkaflux');
+    const parts: unknown[][] = [];
+    expect(await store.visitSessionMessages(SESSION, (m) => { parts.push(m); })).toBe(true);
+    expect(parts.flat()).toEqual(merged.messages);
+    expect(parts.length).toBeGreaterThan(1);
     await store.close();
   });
 

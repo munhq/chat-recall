@@ -50,6 +50,8 @@ vi.mock('../imports.js', async (importOriginal) => ({
   }),
   createStore: async () => ({
     approxStoredBytes: async () => state.storedBytes,
+    kvGet: async () => null,
+    kvSet: async () => {},
     close: async () => {},
   }),
 }));

@@ -14,7 +14,7 @@ import { describe, test, expect, beforeAll, afterAll, afterEach } from 'vitest';
 import { createStore } from './index.js';
 import { ObjectNotFound, resetObjectStore, setObjectStoreForTests, type RawObjectStore } from './object-store.js';
 import { runWithAuthor } from './tenant-context.js';
-import { markerTail, tailRowId, TAIL_SOURCE_TYPE } from './session-tails.js';
+import { markerTail, tailRowId, TAIL_SOURCE_TYPE, VISIT_SEGMENTS } from './session-tails.js';
 import { pgAdminUrl, pgTestUrl } from '../../test-support/pg-urls.js';
 
 const PG_URL = pgTestUrl();
@@ -73,6 +73,28 @@ const base = (n: number, o: number) => JSON.stringify({ v: 6, messages: Array.fr
     await admin?.end();
   });
   afterEach(() => resetObjectStore());
+
+  test('a visit gives the messages of the merged envelope in order, and never the whole session at one time', async () => {
+    const id = 'visit-parts';
+    await seed(id, 3, 10);
+    const segment = (seq: number, messages: unknown[]) => admin.query(
+      `INSERT INTO content_cache (tenant,id,source_type,mtime,content_json,msg_count) VALUES ($1,$2,$3,1000,$4,$5)`,
+      [tenant, tailRowId(id, seq), TAIL_SOURCE_TYPE, JSON.stringify({ v: 6, base: seq, o: seq + 1, lastLine: seq, messages }), messages.length]);
+    // More segments than one read takes, so the visit goes on after the first group.
+    for (let seq = 0; seq < 2 * VISIT_SEGMENTS + 1; seq++) await segment(seq, seq === 0 ? [] : [msg(100 + 2 * seq), msg(101 + 2 * seq)]);
+    const parts: unknown[][] = [];
+    expect(await asAuthor(() => store.visitSessionMessages(id, (m: unknown[]) => { parts.push(m); }))).toBe(true);
+    const whole = JSON.parse((await asAuthor(() => store.getCachedContentStale(id, 'session'))).content).messages;
+    expect(parts.flat()).toEqual(whole);
+    expect(whole).toHaveLength(3 + 4 * VISIT_SEGMENTS);
+    expect(Math.max(...parts.map((p) => p.length))).toBe(3);
+  });
+
+  test('a visit of a session with no envelope gives false and no messages', async () => {
+    const parts: unknown[] = [];
+    expect(await asAuthor(() => store.visitSessionMessages('visit-none', (m: unknown[]) => { parts.push(m); }))).toBe(false);
+    expect(parts).toEqual([]);
+  });
 
   test('an ingest batch writes a segment as the member, which the visibility policy used to refuse', async () => {
     const id = 'tail-batch';

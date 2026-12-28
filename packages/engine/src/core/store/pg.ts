@@ -34,7 +34,7 @@ import { applyChunkPrivacy } from '../secret-redactor.js';
 import { SERVER_DETECTOR } from '../secret-detectors.js';
 import { currentAuthor, runUnrestricted } from './tenant-context.js';
 import { getObjectStore, rawObjectKey, contentObjectKey, contentDigest, gzipText, readCachedBody } from './object-store.js';
-import { TAIL_SOURCE_TYPE, TAIL_INLINE_MAX_BYTES, TAIL_COMPACT_MAX_SEGMENTS, TAIL_COMPACT_MAX_BYTES, TAIL_COMPACT_IDLE_MS, TAIL_SEGMENT_TARGET_BYTES, tailRowId, parseTailRowId, tailStateOf, mergeEnvelopeWithTails, pageEnvelope, peekEnvelopeTail, markerTail, planPageRead, rebuildTailId, repairTailId, splitInRowRebuild, scanEnvelopeText, INGEST_PARSE_MAX_BYTES, splitIntoPages, TAIL_REPAGE_MIN_BASE_BYTES, type EnvelopePage, type TailBody, type TailState } from './session-tails.js';
+import { messagesOf, VISIT_SEGMENTS, TAIL_SOURCE_TYPE, TAIL_INLINE_MAX_BYTES, TAIL_COMPACT_MAX_SEGMENTS, TAIL_COMPACT_MAX_BYTES, TAIL_COMPACT_IDLE_MS, TAIL_SEGMENT_TARGET_BYTES, tailRowId, parseTailRowId, tailStateOf, mergeEnvelopeWithTails, pageEnvelope, peekEnvelopeTail, markerTail, planPageRead, rebuildTailId, repairTailId, splitInRowRebuild, scanEnvelopeText, INGEST_PARSE_MAX_BYTES, splitIntoPages, TAIL_REPAGE_MIN_BASE_BYTES, type EnvelopePage, type TailBody, type TailState } from './session-tails.js';
 import { cachedSample, FTS_RANK_CAP, sampleWords, searchUsesIndex, selectiveTerms, type WordSample } from './fts-terms.js';
 import { embedPolicy, trivialSessionPredicateSql } from './embed-policy.js';
 
@@ -1092,6 +1092,28 @@ export class PgStore implements StorageDriver {
       for (let i = from; i < to; i++) messages.push(list[i]);
     }
     return { v: env.v, total, messages, subagents: env.subagents ?? [], mtime: Number(baseRow.mtime) };
+  }
+
+  async visitSessionMessages(id: string, visit: (messages: unknown[]) => void): Promise<boolean> {
+    const row = await this.one(
+      `SELECT content_json, object_key FROM content_cache WHERE tenant=$1 AND id=$2 AND source_type='session'`, [this.t, id]);
+    const base = row ? messagesOf(await readCachedBody(row)) : null;
+    if (!base) return false;
+    visit(base);
+    for (let after = '', more = true; more;) {
+      const rows = await runUnrestricted(() => this.q(
+        `SELECT id, content_json, object_key FROM content_cache
+          WHERE tenant=$1 AND source_type=$2 AND left(id, -11) = $3 AND id > $4 ORDER BY id LIMIT $5`,
+        [this.t, TAIL_SOURCE_TYPE, id, after, VISIT_SEGMENTS]));
+      for (const body of await Promise.all(rows.map((r: any) => readCachedBody(r)))) {
+        const messages = messagesOf(body);
+        if (!messages) return true;
+        visit(messages);
+      }
+      more = rows.length === VISIT_SEGMENTS;
+      if (more) after = rows[rows.length - 1].id as string;
+    }
+    return true;
   }
 
   /** The page of a session whose rows are not all counted: base and segments are read and parsed whole. */
@@ -2560,19 +2582,18 @@ export class PgStore implements StorageDriver {
    *  session from counting twice and a wiped account from staying "full".
    *  Callers cache it — the sums scan the tenant's rows. */
   async approxStoredBytes(): Promise<number> {
-    const chunks = (await this.oneRo(
-      `SELECT COALESCE(SUM(length(text)),0)::bigint AS b FROM memory_chunks WHERE tenant=$1`, [this.t],
-    ))?.b ?? 0;
-    let cache = 0;
+    const chunks = `(SELECT COALESCE(SUM(length(text)),0)::bigint FROM memory_chunks WHERE tenant=$1)`;
     try {
       // #11: an object-backed row has an empty content_json, so its body length
       // is kept in content_bytes. Summing both keeps the storage meter honest
       // whether the bytes sit in the table or in the bucket.
-      cache = (await this.oneRo(
-        `SELECT COALESCE(SUM(length(content_json) + content_bytes),0)::bigint AS b FROM content_cache WHERE tenant=$1`, [this.t],
-      ))?.b ?? 0;
-    } catch { /* table shape differs on old deployments — chunks alone still meter */ }
-    return Number(chunks) + Number(cache);
+      return Number((await this.oneRo(
+        `SELECT ${chunks} + (SELECT COALESCE(SUM(length(content_json) + content_bytes),0)::bigint FROM content_cache WHERE tenant=$1) AS b`, [this.t],
+      ))?.b ?? 0);
+    } catch {
+      // The table shape differs on old deployments: the chunks alone still meter.
+      return Number((await this.oneRo(`SELECT ${chunks} AS b`, [this.t]))?.b ?? 0);
+    }
   }
   /** The parsed query of each topic, and one query that matches any of them. */
   private async topicQueries(topics: readonly string[]): Promise<[string[], string]> {

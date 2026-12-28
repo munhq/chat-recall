@@ -26,7 +26,7 @@ The landing prints the run id of each check. Read the log of a run with `desk ru
 
 ## Keep a check under 60 s
 
-The goal of the owner is a check, a test run, a lint and an image build that end in under 60 s on the runners, with no new node and no raised CPU or memory request. These rules came from the measured runs of this repository (munhq/chat-recall#18). They hold for every repository on desk.
+The goal of the owner is a check, a test run, a lint and an image build that end in under 60 s on the runners, with no new node and no raised CPU or memory request. One check has a reserve that the owner approved on 2026-12-28: `request-budget` gets 4 CPU and 8 GB in every product, because it measures the time of each route. These rules came from the measured runs of this repository (munhq/chat-recall#18). They hold for every repository on desk.
 
 1. Find the time before you change anything. Read `desk runs log <id>` and sort the test files by their duration. In this repository 5 files held 330 CPU-seconds of 450 (the vault tests derived a 64 MiB Argon2 key in each test; the waiter test slept 30 s).
 2. A test must not pay the production cost of a thing that it does not test. Give the function an option (`kdf` in `vaultEnable`, `vaultSync` and `vaultRestore`) or a setting (`CHAT_RECALL_WAIT_BACKOFF_UNIT_MS`) whose default is the production value, and set the cheap value in the test. Keep one test that proves the default.

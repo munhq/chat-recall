@@ -313,11 +313,11 @@ router.post('/delete-all', express.json({ limit: '4kb' }), async (req, res) => {
   try {
     const deleted = await deleteSessions(store);
     // The STORAGE meter measures reality, so the wipe corrects it by itself —
-    // this only busts the 10-minute cache, or an empty account keeps being
-    // refused for bytes that no longer exist until the TTL rolls. The monthly
+    // this resets the stored size, or an empty account keeps being refused
+    // for bytes that no longer exist until the next measurement. The monthly
     // QUOTA is deliberately untouched: it meters traffic, and wipe + re-sync
     // must not be an infinite month.
-    if (req.tenant) noteStorageWiped(req.tenant);
+    if (req.tenant) await noteStorageWiped(req.tenant);
     log.warn({ deleted }, 'user deleted ALL their data');
     res.json({ deleted });
   } catch (e) {

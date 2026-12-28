@@ -89,6 +89,18 @@ export function peekEnvelopeTail(base: string): { o: number; lastLine: number } 
   return digits ? { o: Number(o[1]), lastLine: Number(digits[0]) } : null;
 }
 
+/** The segments that a visit of a session reads at a time: at most about 4 MB. */
+export const VISIT_SEGMENTS = 8;
+
+/** The messages of a stored envelope or segment, or null when the body holds none that can be read. */
+export function messagesOf(body: string | null): unknown[] | null {
+  if (!body) return null;
+  try {
+    const list = (JSON.parse(body) as { messages?: unknown } | null)?.messages;
+    return Array.isArray(list) ? list : null;
+  } catch { return null; }
+}
+
 /** The body of the marker that gives a session its tail state. */
 export function markerTail(version: number, o: number, lastLine: number): TailBody {
   return { v: version, base: o, o, lastLine, messages: [] };
