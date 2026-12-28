@@ -35,10 +35,9 @@ export interface TailState {
   bytes: number;
 }
 
-/** A segment below this size takes the next append instead of a new segment, so a
- *  session that appends every few seconds adds one row for each 256 KB of tail. */
+/** The size of a full segment of a rebuilt view. The compaction counts the smaller ones. */
 export const TAIL_SEGMENT_TARGET_BYTES = 256 * 1024;
-/** A segment body below this size is kept in the row, with no object-store write. */
+/** A segment body below this size is kept in the row, with no object-store write, and it takes the next append. */
 export const TAIL_INLINE_MAX_BYTES = 32 * 1024;
 /** A session is compacted when its segments pass either limit and none is newer than the idle time. */
 export const TAIL_COMPACT_MAX_SEGMENTS = 16;

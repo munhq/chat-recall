@@ -36,7 +36,7 @@ redacted payload
    removes the secrets before a byte leaves the device.
 2. **Append.** The request holds the new messages, `base_offset` and `from_offset`. It
    holds no archive. The server adds them to the newest segment, or starts a new one
-   when that segment has 256 KB (`TAIL_SEGMENT_TARGET_BYTES`).
+   when that segment has 32 KB (`TAIL_INLINE_MAX_BYTES`).
 3. **Full sync.** The archive goes to S3 before the request, and the request holds its
    key in `raw_key` ("An archive goes to S3 first"). The server reads the object as a
    stream, parses it and writes the base row of the session.
@@ -365,9 +365,10 @@ The server now keeps a tail as a segment:
   one from the end of its envelope text (`peekEnvelopeTail`), which reads the text
   and does not parse it.
 - **Append.** The tail must start where the state ends (`base_offset` equals `o`),
-  otherwise the server asks for a full sync. A newest segment under 256 KB takes the
-  tail, so a session adds about one row for each 256 KB. The stored envelope is not
-  read.
+  otherwise the server asks for a full sync. A newest segment under 32 KB takes the
+  tail, so a session adds about one row for each 32 KB. A tail that makes a segment
+  of 32 KB or more gets a marker after it, and the next append reads its state from
+  that row. An append reads no object and no stored envelope.
 - **Read.** `getCachedContent`, `getCachedContentStale` and `getSessionPage` return
   base plus segments in order. `getSessionPage` returns one page of messages and
   does not build the merged envelope.

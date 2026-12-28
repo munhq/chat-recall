@@ -188,6 +188,27 @@ describe('append as a tail segment', () => {
     await store.close();
   });
 
+  test('a tail of 32 KB or more gets a marker after it, and the next append goes into the marker', async () => {
+    const { createStore, post } = await harness();
+    const id = 'f1f1f1f1-aaaa-4bbb-8ccc-000000000005';
+    expect((await post({ conversations: [{ ...full(2, 100), session_id: id }] })).body.conv).toBe(1);
+    const big = msgs(3, 40).map((m) => ({ ...m, content: `${m.content} ${'x'.repeat(1000)}` }));
+    expect((await post({ conversations: [{ ...append(100, 50_000, 2, big, MTIME + 1000), session_id: id }] })).body.full_resync_needed ?? []).toEqual([]);
+    const store = await createStore();
+    const state = (await store.getSessionTailStates([id])).get(id)!;
+    expect(state).toMatchObject({ seq: 2, o: 50_000, lastLine: 42 });
+    expect(state.bytes).toBeLessThan(200);
+    expect((await store.getSessionTailBody(id, 1))?.messages).toHaveLength(40);
+
+    expect((await post({ conversations: [{ ...append(50_000, 50_100, 42, msgs(43, 2), MTIME + 2000), session_id: id }] })).body.full_resync_needed ?? []).toEqual([]);
+    expect((await store.getSessionTailStates([id])).get(id)).toMatchObject({ seq: 2, o: 50_100, lastLine: 44 });
+    expect((await store.getSessionTailBody(id, 1))?.messages).toHaveLength(40);
+    const merged = JSON.parse((await store.getCachedContentStale(id, 'session'))!.content);
+    expect(merged.messages.map((m: { line: number }) => m.line)).toEqual(Array.from({ length: 44 }, (_, i) => i + 1));
+    expect(merged.o).toBe(50_100);
+    await store.close();
+  });
+
   test('a request that names more sessions than the limit is refused', async () => {
     const prev = process.env.CHAT_RECALL_INGEST_MAX_CONVERSATIONS;
     process.env.CHAT_RECALL_INGEST_MAX_CONVERSATIONS = '2';

@@ -232,7 +232,10 @@ const base = (n: number, o: number) => JSON.stringify({ v: 6, messages: Array.fr
     expect(result?.messages).toBe(N);
     expect(result?.pages).toBeGreaterThan(3);
     const rows = await segmentRows(id);
-    expect(rows.length).toBe((result!.pages as number) + 1);          // the marker and the pages
+    expect(rows.length).toBe((result!.pages as number) + 2);          // the pages, with a marker before and after
+    objects.gets = 0;
+    expect((await asAuthor(() => store.getSessionTailStates([id]))).get(id)).toMatchObject({ seq: (result!.pages as number) + 1, o: 9000, lastLine: N });
+    expect(objects.gets).toBe(0);                                       // the next append reads no object
     const baseCount = (await admin.query(`SELECT msg_count FROM content_cache WHERE tenant=$1 AND id=$2 AND source_type='session'`, [tenant, id])).rows[0].msg_count;
     expect(Number(baseCount)).toBe(0);                                  // the base keeps no messages
     expect(await store.sessionsNeedingCompaction({ limit: 50, idleMs: 0 })).not.toContain(id);

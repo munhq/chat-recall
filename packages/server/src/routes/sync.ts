@@ -39,7 +39,7 @@
 import express from 'express';
 import { tombstoneBatchTooLarge, TombstoneBatchRefused, splitTombstoned } from './tombstone-guard.js';
 import { summariseIngestBatch } from './ingest-log.js';
-import { markerTail, rebuildTailId, rebuildHeadBody, REBUILD_SUFFIX, INGEST_PARSE_MAX_BYTES, TAIL_SEGMENT_TARGET_BYTES, type TailState, type TailBody } from '@chat-recall/engine/core/store/session-tails.js';
+import { markerTail, rebuildTailId, rebuildHeadBody, INGEST_PARSE_MAX_BYTES, TAIL_INLINE_MAX_BYTES, type TailState, type TailBody } from '@chat-recall/engine/core/store/session-tails.js';
 import {
   createControlPlane, createStore, createMetadataCache, createOutcomeCache,
   createKnowledgeGraph, runWithTenant, runWithAuthor, classifyChunk,
@@ -192,17 +192,22 @@ export function parseInventory(raw: unknown): Array<{ sourceType: string; ids: s
 }
 
 /**
- * The next segment of a tail: a small newest segment takes the tail, so a session
- * that appends every few seconds adds one row for each 256 KB.
+ * The segments that store the tail of an append. The newest segment takes the tail
+ * while its body stays in its row, so a session that appends every few seconds adds
+ * one row for each 32 KB. A tail that goes to object storage gets a marker after it:
+ * the next append then finds the offset and the last line in a row. On 2026-12-28 an
+ * append read its newest segment from object storage two times, 0.3 to 0.9 s each
+ * (issue #62).
  */
-async function nextSegment(store: StorageDriver, sessionId: string, state: TailState, cv: SyncConversation): Promise<{ seq: number; tail: TailBody }> {
+async function nextSegments(store: StorageDriver, sessionId: string, state: TailState, cv: SyncConversation): Promise<Array<{ seq: number; tail: TailBody }>> {
   const tailMsgs = (cv.envelope?.messages ?? []) as EnvelopeMessage[];
   const numbered = numberTail([{ line: state.lastLine } as EnvelopeMessage], tailMsgs, cv.base_line);
   const lastLine = numbered.length > 0 ? (numbered[numbered.length - 1].line ?? state.lastLine) : state.lastLine;
+  const o = cv.from_offset ?? state.o;
   let seq = state.seq + 1;
   let base = state.o;
   let messages: unknown[] = numbered;
-  if (state.seq >= 1 && state.bytes < TAIL_SEGMENT_TARGET_BYTES) {
+  if (state.seq >= 1 && state.bytes < TAIL_INLINE_MAX_BYTES) {
     const open = await store.getSessionTailBody(sessionId, state.seq);
     if (open && Array.isArray(open.messages)) {
       seq = state.seq;
@@ -210,7 +215,10 @@ async function nextSegment(store: StorageDriver, sessionId: string, state: TailS
       messages = [...open.messages, ...numbered];
     }
   }
-  return { seq, tail: { v: PARSER_VERSION, base, o: cv.from_offset ?? state.o, lastLine, messages } };
+  const tail: TailBody = { v: PARSER_VERSION, base, o, lastLine, messages };
+  const segments = [{ seq, tail }];
+  if (Buffer.byteLength(JSON.stringify(tail), 'utf8') >= TAIL_INLINE_MAX_BYTES) segments.push({ seq: seq + 1, tail: markerTail(PARSER_VERSION, o, lastLine) });
+  return segments;
 }
 
 async function ingestConversation(cv: SyncConversation, ctx: ConvContext): Promise<void> {
@@ -248,10 +256,10 @@ async function ingestConversation(cv: SyncConversation, ctx: ConvContext): Promi
       const rebuild = rebuildStates.get(cv.session_id);
       if (rebuild && rebuild.o === (cv.base_offset ?? -1)) {
         const rid = rebuildTailId(cv.session_id);
-        const segment = await nextSegment(store, rid, rebuild, cv);
+        const segments = (await nextSegments(store, rid, rebuild, cv)).map((g) => ({ sessionId: rid, seq: g.seq, mtime, tail: g.tail }));
         tally.appendConv++;
         if (!cv.final) {
-          sessionTailBatch.push({ sessionId: rid, seq: segment.seq, mtime, tail: segment.tail });
+          sessionTailBatch.push(...segments);
           return;
         }
         // The head must be readable before the rebuild replaces the stored copy. If
@@ -266,7 +274,7 @@ async function ingestConversation(cv: SyncConversation, ctx: ConvContext): Promi
           return;
         }
         // The last chunk: write it now, then promote the rebuild with row moves.
-        await store.appendSessionTails([{ sessionId: rid, seq: segment.seq, mtime, tail: segment.tail }]);
+        await store.appendSessionTails(segments);
         const promoted = await store.promoteSessionRebuild(cv.session_id, mtime);
         if (!promoted?.promoted) {
           log.warn({ session: cv.session_id, storedCount: promoted?.storedCount, rebuiltCount: promoted?.rebuiltCount }, 'rebuild: kept the fuller stored conversation');
@@ -302,23 +310,7 @@ async function ingestConversation(cv: SyncConversation, ctx: ConvContext): Promi
           return;
         }
         const tailMsgs = cv.envelope.messages as EnvelopeMessage[];
-        const numbered = numberTail([{ line: state.lastLine } as EnvelopeMessage], tailMsgs, cv.base_line);
-        const lastLine = numbered.length > 0 ? (numbered[numbered.length - 1].line ?? state.lastLine) : state.lastLine;
-        // A small newest segment takes this tail, so a session that appends every few
-        // seconds adds one row for each 256 KB and not one for each append.
-        let seq = state.seq + 1;
-        let base = state.o;
-        let messages: unknown[] = numbered;
-        if (state.seq >= 1 && state.bytes < TAIL_SEGMENT_TARGET_BYTES) {
-          const open = await store.getSessionTailBody(cv.session_id, state.seq);
-          if (open && Array.isArray(open.messages)) {
-            seq = state.seq;
-            base = open.base;
-            messages = [...open.messages, ...numbered];
-          }
-        }
-        const segment: TailBody = { v: PARSER_VERSION, base, o: cv.from_offset ?? state.o, lastLine, messages };
-        sessionTailBatch.push({ sessionId: cv.session_id, seq, mtime, tail: segment });
+        for (const g of await nextSegments(store, cv.session_id, state, cv)) sessionTailBatch.push({ sessionId: cv.session_id, seq: g.seq, mtime, tail: g.tail });
         const textSource = tailMsgs.filter((m) => m.content?.trim()).map((m) => ({ role: m.role, text: m.content! }));
         if (textSource.length > 0) {
           const maxIdx = priorChunkIdx.get(cv.session_id) ?? 0;
@@ -1092,7 +1084,6 @@ router.post('/', async (req, res) => {
           // PREFETCHED, before the loop. Both of these were read once per session
           // inside it — `getCachedContentStale` twice. One query each for the
           // whole batch. See docs/SYNC-BATCH-WRITES.md §4.
-          const convIds = conversations.map((c) => c.session_id).filter(Boolean);
           // A session that appends as a segment needs only where its tail ends. Its
           // stored envelope is not read, so the batch holds the envelopes of the
           // full conversations alone (issue #27).
@@ -1100,7 +1091,14 @@ router.post('/', async (req, res) => {
           const fullIds = conversations.filter((c) => !c.append).map((c) => c.session_id).filter(Boolean);
           keyed = await KeyedArchives.lock(store, getObjectStore(), conversations.flatMap((c) => (typeof c.raw_key === 'string' && c.raw_key ? [c.raw_key] : [])));
           ingestStage('before states', agent.tenant);
-          const tailStates = await store.getSessionTailStates(appendIds);
+          // The state of each appended session and of its staged rebuild (issue #53),
+          // in one read.
+          const tailStates = await store.getSessionTailStates([...appendIds, ...appendIds.map(rebuildTailId)]);
+          const rebuildStates = new Map<string, TailState>();
+          for (const id of appendIds) {
+            const staged = tailStates.get(rebuildTailId(id));
+            if (staged) rebuildStates.set(id, staged);
+          }
           ingestStage('after states', agent.tenant);
           // An appended session that has no state yet gets one from the end of its
           // stored envelope. Without it the first append of each session would
@@ -1110,10 +1108,7 @@ router.post('/', async (req, res) => {
             for (const [id, s] of await store.seedSessionTailStates(unseeded, PARSER_VERSION)) tailStates.set(id, s);
           }
           ingestStage('after seed', agent.tenant);
-          // A staged rebuild of an appended session (issue #53), and the stored
-          // message count of each full sync, both read with no parse.
-          const rebuildStates = new Map<string, TailState>();
-          for (const [rid, st] of await store.getSessionTailStates(appendIds.map(rebuildTailId))) rebuildStates.set(rid.slice(0, -REBUILD_SUFFIX.length), st);
+          // The stored message count of each full sync, read with no parse.
           const storedCounts = await store.sessionMessageCounts(fullIds);
           // The stored envelope is read only for an append that has no tail state and
           // continues no rebuild, and only when its row is at most INGEST_PARSE_MAX_BYTES.
@@ -1123,8 +1118,10 @@ router.post('/', async (req, res) => {
           const priorContent = await store.getCachedContentStaleMany('session',
             wanted.filter((id) => (sizes.get(id) ?? 0) <= INGEST_PARSE_MAX_BYTES));
           ingestStage('after prior content', agent.tenant);
-          const priorChunkIdx = await store.maxSyncChunkIndexMany(convIds);
-          const priorArchive = await store.rawSessionMetaMany(convIds);
+          // An append numbers its chunks from the cursor, and a full sync compares
+          // its archive with the stored one. Each query names the sessions that use it.
+          const priorChunkIdx = await store.maxSyncChunkIndexMany(appendIds);
+          const priorArchive = await store.rawSessionMetaMany(fullIds);
           ingestStage('after prefetch', agent.tenant);
 
           const tally = { conv: 0, appendConv: 0, shrinkGuarded: 0 };

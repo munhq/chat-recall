@@ -1514,7 +1514,9 @@ export class PgStore implements StorageDriver {
           sessionId, seq: i + 1, mtime,
           tail: { v: env.v ?? version, base: o, o, lastLine: lastLineOf(page), messages: page } as TailBody,
         }));
-        await this.writeSessionTails(client, [{ sessionId, seq: 0, mtime, tail: markerTail(version, o, lastLineOf(env.messages)) }, ...segments]);
+        await this.writeSessionTails(client, [{ sessionId, seq: 0, mtime, tail: markerTail(version, o, lastLineOf(env.messages)) }, ...segments,
+          // The next append reads its state from this row: the last page is in object storage.
+          { sessionId, seq: pages.length + 1, mtime, tail: markerTail(version, o, lastLineOf(env.messages)) }]);
       } else {
         await this.writeCachedContent(client, [{ id: sessionId, sourceType: 'session', mtime, content: merged, messageCount }]);
         await this.writeSessionTails(client, [{ sessionId, seq: 0, mtime, tail: markerTail(version, o, lastLineOf(env.messages)) }]);
@@ -1578,21 +1580,16 @@ export class PgStore implements StorageDriver {
   async maxSyncChunkIndexMany(itemIds: string[]): Promise<Map<string, number>> {
     const out = new Map<string, number>();
     if (itemIds.length === 0) return out;
-    const rows = await this.q(
-      `SELECT item_id, chunk_id FROM memory_chunks
-        WHERE tenant=$1 AND source_type='session' AND item_id = ANY($2) AND chunk_id LIKE '%:sync:%'`,
-      [this.t, itemIds]);
     // The SAME pattern maxSyncChunkIndex uses, anchored at the end and digits
-    // only. A looser parse here would report a different cursor for the same
-    // rows, and the caller numbers new chunks from it — a wrong cursor re-issues
-    // ids that already exist and the upsert overwrites them.
-    for (const r of rows) {
-      const m = /:sync:(\d+)$/.exec(String(r.chunk_id));
-      if (!m) continue;
-      const n = Number(m[1]);
-      const prev = out.get(r.item_id);
-      if (prev === undefined || n > prev) out.set(r.item_id, n);
-    }
+    // only: the caller numbers new chunks from this cursor, and a lower one
+    // re-issues ids that already exist. Postgres takes the maximum, so the answer
+    // holds one row for each session.
+    const rows = await this.q(
+      `SELECT item_id, max(substring(chunk_id FROM ':sync:([0-9]+)$')::bigint) AS n FROM memory_chunks
+        WHERE tenant=$1 AND source_type='session' AND item_id = ANY($2) AND chunk_id LIKE '%:sync:%'
+        GROUP BY item_id`,
+      [this.t, itemIds]);
+    for (const r of rows) if (r.n !== null) out.set(r.item_id, Number(r.n));
     return out;
   }
 
