@@ -3383,8 +3383,17 @@ export class PgStore implements StorageDriver {
     return (r ? pgRowToCodeProject(r) : null) as Ret<'getCodeProject'>;
   }
   async listCodeProjects(): Promise<Ret<'listCodeProjects'>> {
-    const rows = await this.qr(`SELECT * FROM code_projects WHERE tenant=$1 ORDER BY last_indexed_at DESC`, [this.t]);
-    return rows.map(pgRowToCodeProject) as Ret<'listCodeProjects'>;
+    // No map_json: on 2026-12-28 the maps of all projects of a tenant took a server
+    // from 76 to 254 MB of heap in 3 s, and it ended at its heap limit.
+    return (await this.codeProjectListRows()).map(pgRowToCodeProjectListed) as Ret<'listCodeProjects'>;
+  }
+  /** `cycles` adds the import cycles of each map, which Postgres takes out of the text. */
+  private codeProjectListRows(opts: { cycles?: boolean } = {}): Promise<any[]> {
+    return this.qr(
+      `SELECT project_id, root_path, file_count, symbol_count, langs_json, health_json, label,
+              indexed_by, last_indexed_at, collector_version, created_at, updated_at
+              ${opts.cycles ? `, map_json::json #> '{buckets,cycles}' AS cycles` : ''}
+         FROM code_projects WHERE tenant=$1 ORDER BY last_indexed_at DESC`, [this.t]);
   }
   async setCodeProjectLabel(projectId: string, label: Args<'setCodeProjectLabel'>[1]): Promise<boolean> {
     const r = await tenantQuery(this.pool, this.tenant,
@@ -3513,7 +3522,7 @@ export class PgStore implements StorageDriver {
 
   async codeProjectSignals(): Promise<CodeProjectSignals[]> {
     const [projects, counts, findings, hotspots, sessions] = await Promise.all([
-      this.listCodeProjects(),
+      this.codeProjectListRows({ cycles: true }),
       this.qr(`SELECT project_id, severity, category, COUNT(*)::int AS c FROM code_findings WHERE tenant=$1 GROUP BY project_id, severity, category`, [this.t]),
       this.qr(`SELECT * FROM (SELECT f.*, row_number() OVER (PARTITION BY project_id
                  ORDER BY CASE severity WHEN 'critical' THEN 0 WHEN 'high' THEN 1 WHEN 'medium' THEN 2 WHEN 'low' THEN 3 ELSE 4 END, last_seen_at DESC) AS place
@@ -3531,10 +3540,10 @@ export class PgStore implements StorageDriver {
       return out;
     };
     const [c, f, h, s] = [counts, findings, hotspots, sessions].map(of);
-    return projects.map((project) => {
-      const id = project.projectId;
+    return projects.map((r) => {
+      const id = r.project_id as string;
       return {
-        project,
+        project: { ...pgRowToCodeProjectListed(r), map: { buckets: { cycles: pgJson<string[][]>(r.cycles, []) } } },
         summary: PgStore.findingsSummary(c.get(id) ?? []),
         findings: (f.get(id) ?? []).map(pgRowToCodeFinding) as Ret<'listCodeFindings'>,
         hotspots: (h.get(id) ?? []).map(pgRowToCodeHotspot) as Ret<'listCodeHotspots'>,
@@ -3645,9 +3654,12 @@ function pgJson<T>(s: any, fallback: T): T {
   try { return JSON.parse(s) as T; } catch { return fallback; }
 }
 function pgRowToCodeProject(r: any): any {
+  return { ...pgRowToCodeProjectListed(r), map: pgJson(r.map_json, {}) };
+}
+function pgRowToCodeProjectListed(r: any): any {
   return {
     projectId: r.project_id, rootPath: r.root_path, fileCount: r.file_count, symbolCount: r.symbol_count,
-    langs: pgJson(r.langs_json, {}), health: pgJson(r.health_json, {}), map: pgJson(r.map_json, {}),
+    langs: pgJson(r.langs_json, {}), health: pgJson(r.health_json, {}),
     label: r.label ?? null, indexedBy: r.indexed_by ?? null, lastIndexedAt: Number(r.last_indexed_at),
     collectorVersion: r.collector_version == null ? null : Number(r.collector_version),
     createdAt: Number(r.created_at), updatedAt: Number(r.updated_at),

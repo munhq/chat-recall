@@ -11,7 +11,7 @@ import React, { useEffect, useState } from 'react';
 import { Chip } from './primitives';
 import {
   getMemoryStatus, getStatus, getCodeProjects,
-  type MemoryStatus, type CodeProject,
+  type MemoryStatus, type CodeProjectListed,
 } from '../services/api';
 
 const TOOL_LABELS: Record<string, string> = {
@@ -33,7 +33,7 @@ function shortProject(p: string): string {
 export default function SyncCoverage({ onOpenProject }: { onOpenProject?: (project: string) => void }) {
   const [memory, setMemory] = useState<MemoryStatus | null>(null);
   const [projects, setProjects] = useState<Record<string, number>>({});
-  const [code, setCode] = useState<CodeProject[]>([]);
+  const [code, setCode] = useState<CodeProjectListed[]>([]);
   const [err, setErr] = useState(false);
 
   useEffect(() => {

@@ -543,7 +543,7 @@ export class SqliteStore implements StorageDriver {
   async getCodeProject(...a: Args<'getCodeProject'>) { return this.inner.getCodeProject(...a); }
   async codeProjectSignals() {
     return this.inner.listCodeProjects().map((project) => ({
-      project,
+      project: { ...project, map: { buckets: { cycles: this.inner.getCodeProject(project.projectId)?.map?.buckets?.cycles ?? [] } } },
       summary: this.inner.codeFindingsSummary(project.projectId),
       findings: this.inner.listCodeFindings(project.projectId, { limit: 500 }),
       hotspots: this.inner.listCodeHotspots(project.projectId, 50),

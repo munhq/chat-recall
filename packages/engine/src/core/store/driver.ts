@@ -249,7 +249,8 @@ export interface TopicSessions {
 }
 
 export interface CodeProjectSignals {
-  project: ReturnType<MemoryStore['listCodeProjects']>[number];
+  /** `map` holds the import cycles only: a recommendation reads no other part. */
+  project: ReturnType<MemoryStore['listCodeProjects']>[number] & { map: { buckets: { cycles: string[][] } } };
   summary: ReturnType<MemoryStore['codeFindingsSummary']>;
   findings: ReturnType<MemoryStore['listCodeFindings']>;
   hotspots: ReturnType<MemoryStore['listCodeHotspots']>;

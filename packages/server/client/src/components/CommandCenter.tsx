@@ -24,7 +24,7 @@ import { staleSyncAlert } from '../services/sync-label';
 import {
   getCodeProjects, getAccountRecommendations, applyAccountRecommendation, getSecretsSummary, getStatus, getSyncStatus, getOutcomeSummary,
   getMe, listDevices, getSyncSources,
-  type CodeProject, type CodeRecommendation, type SecretsSummary, type OutcomeDayRow,
+  type CodeProjectListed, type CodeRecommendation, type SecretsSummary, type OutcomeDayRow,
 } from '../services/api';
 import FirstRunChecklist from './FirstRunChecklist';
 
@@ -34,7 +34,7 @@ type Nav = (v: string) => void;
 type FirstRunState = { devices: string[]; sessions: number; tools: string[]; firstRecallAt: number | null };
 
 export default function CommandCenter({ setView, onOpenProject, onFocusProjects, onSearch, cloud }: { setView: Nav; onOpenProject: (id: string) => void; onFocusProjects?: (emphasis: 'critical' | 'hotspots') => void; onSearch?: (q: string) => void; cloud?: boolean }) {
-  const [projects, setProjects] = useState<CodeProject[]>([]);
+  const [projects, setProjects] = useState<CodeProjectListed[]>([]);
   const [recs, setRecs] = useState<CodeRecommendation[]>([]);
   const [showAllRecs, setShowAllRecs] = useState(false);
   const [secrets, setSecrets] = useState<SecretsSummary | null>(null);

@@ -272,6 +272,8 @@ export interface CodeCouplingMetric { file: string; fanIn: number; fanOut: numbe
 export interface CodeBlastRadius { fileRole: string; fanIn: number; fanOut: number; direct: number; transitive: number; maxDepth: number; directFiles?: string[]; }
 export interface CodeMap { nodes: CodeMapNode[]; edges: Array<{ from: string; to: string }>; buckets: { god_modules: string[]; stable_cores: string[]; unstable_drivers: string[]; islands: string[]; cycles: string[][] }; pkgFiles?: Record<string, string[]>; fileEdges?: Array<{ from: string; to: string }>; fileMeta?: Record<string, { symbols: number; lang: string }>; langSymbols?: Record<string, number>; coupling?: { god_modules: CodeCouplingMetric[]; stable_cores: CodeCouplingMetric[]; unstable_drivers: CodeCouplingMetric[]; islands: CodeCouplingMetric[] }; blast?: Record<string, CodeBlastRadius>; }
 export interface CodeProject { projectId: string; rootPath: string; fileCount: number; symbolCount: number; langs: Record<string, number>; health: CodeHealth; map: CodeMap; label?: string | null; lastIndexedAt: number; collectorVersion?: number | null; }
+/** A project in the list: the server gives its map only with getCodeProject. */
+export type CodeProjectListed = Omit<CodeProject, 'map'>;
 export interface CodeFinding { id: string; projectId: string; category: string; severity: string; file: string; line: number | null; rule: string; title: string; snippet: string; why: string; agentPrompt: string; status: string; }
 export interface CodeHotspot { id: string; file: string; churn: number; complexity: number; score: number; aiAuthored: boolean; lines: number; suggestion?: string; }
 export interface CodeAction { id: string; pri: number; category: string; title: string; fix: string; loc: Array<{ file: string; line?: number | null }>; agentPrompt: string; status: string; queued: boolean; }
@@ -282,7 +284,7 @@ const qs = (params: Record<string, string | number | boolean | undefined>) => {
   return p.length ? `?${p.join('&')}` : '';
 };
 
-export async function getCodeProjects(): Promise<CodeProject[]> {
+export async function getCodeProjects(): Promise<CodeProjectListed[]> {
   const r = await fetchWithTimeout(`${API_BASE}/code/projects`);
   if (!r.ok) return [];
   return (await r.json()).projects ?? [];

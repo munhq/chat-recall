@@ -21,7 +21,7 @@ import {
   getCodeActions, patchCodeAction, patchCodeProjectLabel,
   getCodeRecommendations, applyCodeRecommendation, dismissCodeRecommendation,
   undismissCodeRecommendation, writeTasksToProject, getFileSessions,
-  type CodeProject, type CodeFinding, type CodeHotspot, type CodeAction, type CodeFindingsSummary, type CodeRecommendation, type DismissedRecommendation, type CodeCouplingMetric, type SessionInfo,
+  type CodeProject, type CodeProjectListed, type CodeFinding, type CodeHotspot, type CodeAction, type CodeFindingsSummary, type CodeRecommendation, type DismissedRecommendation, type CodeCouplingMetric, type SessionInfo,
 } from '../services/api';
 
 type Tab = 'recs' | 'overview' | 'plan' | 'security' | 'quality' | 'structure' | 'integrity' | 'hotspots' | 'map';
@@ -41,7 +41,7 @@ export function hotspotPrompt(h: CodeHotspot): string {
 }
 
 export default function CodeExplorer({ projectFilter, embedded, onSessionClick }: { projectFilter?: string | null; embedded?: boolean; onSessionClick?: (sessionId: string) => void }) {
-  const [projects, setProjects] = useState<CodeProject[]>([]);
+  const [projects, setProjects] = useState<CodeProjectListed[]>([]);
   const [projectId, setProjectId] = useState<string | null>(null);
   const [project, setProject] = useState<CodeProject | null>(null);
   const [summary, setSummary] = useState<CodeFindingsSummary | null>(null);

@@ -12,7 +12,7 @@ import { dirname } from 'path';
 import { randomBytes } from 'crypto';
 import { codeFindingId, codeFindingIds, codeHotspotId, codeActionId } from '../types/code-intel.js';
 import type {
-  CodeProjectInput, CodeProjectRow, CodeFindingInput, CodeFindingRow, CodeFindingsSummary,
+  CodeProjectInput, CodeProjectRow, CodeProjectListRow, CodeFindingInput, CodeFindingRow, CodeFindingsSummary,
   CodeHotspotInput, CodeHotspotRow, CodeActionInput, CodeActionRow, CodeHealth, CodeMap,
   CodeActionLoc, CodeSeverity, CodeProjectLabel, CodeActionStatus,
 } from '../types/code-intel.js';
@@ -2146,8 +2146,10 @@ export class MemoryStore {
     return r ? rowToCodeProject(r) : null;
   }
 
-  listCodeProjects(): CodeProjectRow[] {
-    return (this.db.prepare(`SELECT * FROM code_projects ORDER BY last_indexed_at DESC`).all() as any[]).map(rowToCodeProject);
+  listCodeProjects(): CodeProjectListRow[] {
+    return (this.db.prepare(`SELECT project_id, root_path, file_count, symbol_count, langs_json, health_json, label,
+        indexed_by, last_indexed_at, collector_version, created_at, updated_at
+      FROM code_projects ORDER BY last_indexed_at DESC`).all() as any[]).map(rowToCodeProjectListed);
   }
 
   setCodeProjectLabel(projectId: string, label: CodeProjectLabel | null): boolean {
@@ -2360,11 +2362,13 @@ function safeJson<T>(s: string | null | undefined, fallback: T): T {
   try { return JSON.parse(s) as T; } catch { return fallback; }
 }
 function rowToCodeProject(r: any): CodeProjectRow {
+  return { ...rowToCodeProjectListed(r), map: safeJson<CodeMap>(r.map_json, {} as CodeMap) };
+}
+function rowToCodeProjectListed(r: any): CodeProjectListRow {
   return {
     projectId: r.project_id, rootPath: r.root_path, fileCount: r.file_count, symbolCount: r.symbol_count,
     langs: safeJson<Record<string, number>>(r.langs_json, {}),
     health: safeJson<CodeHealth>(r.health_json, {} as CodeHealth),
-    map: safeJson<CodeMap>(r.map_json, {} as CodeMap),
     label: (r.label ?? null) as CodeProjectLabel | null, indexedBy: r.indexed_by ?? null,
     lastIndexedAt: Number(r.last_indexed_at),
     collectorVersion: r.collector_version == null ? null : Number(r.collector_version),

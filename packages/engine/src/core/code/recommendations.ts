@@ -15,7 +15,7 @@
 
 import { createHash } from 'crypto';
 import type {
-  CodeProjectInput, CodeProjectRow, CodeFindingInput, CodeFindingRow,
+  CodeProjectInput, CodeFindingInput, CodeFindingRow,
   CodeHotspotInput, CodeHotspotRow, CodeFindingsSummary,
 } from '../../types/code-intel.js';
 
@@ -46,7 +46,7 @@ export interface BehaviorSignal {
 }
 
 export interface RecommendationInput {
-  project: CodeProjectInput | CodeProjectRow;
+  project: Omit<CodeProjectInput, 'map'> & { map?: { buckets?: { cycles?: string[][] } } };
   summary: CodeFindingsSummary;
   findings: Array<CodeFindingInput | CodeFindingRow>;
   hotspots: Array<CodeHotspotInput | CodeHotspotRow>;

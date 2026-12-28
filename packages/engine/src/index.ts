@@ -11,7 +11,7 @@ export {
   severityOfPri, PRI_SEVERITY, type PriSeverity,
   type CodeFindingCategory, type CodeSeverity, type CodeFindingStatus, type CodeActionStatus,
   type CodeProjectLabel, type CodeHealth, type CodeMap, type CodeMapNode, type CodeMapEdge,
-  type CodeProjectInput, type CodeProjectRow,
+  type CodeProjectInput, type CodeProjectRow, type CodeProjectListRow,
   type CodeFindingInput, type CodeFindingRow, type CodeFindingsSummary,
   type CodeHotspotInput, type CodeHotspotRow,
   type CodeActionLoc, type CodeActionInput, type CodeActionRow,

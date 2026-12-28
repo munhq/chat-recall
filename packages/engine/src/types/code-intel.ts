@@ -144,6 +144,9 @@ export interface CodeProjectRow extends CodeProjectInput {
   updatedAt: number;
 }
 
+/** A project in a list. The map of one project can be megabytes, so only the read of one project gives it. */
+export type CodeProjectListRow = Omit<CodeProjectRow, 'map'>;
+
 // ── Finding ─────────────────────────────────────────────────────────────────
 
 export interface CodeFindingInput {

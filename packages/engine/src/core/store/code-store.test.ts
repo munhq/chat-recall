@@ -64,7 +64,17 @@ function suite(label: string, setup: () => Promise<Harness>) {
       expect(p?.langs.zig).toBe(33);
       expect(p?.health.score).toBe(72);
       expect(p?.map.buckets.god_modules[0]).toBe('a.ts');
-      expect((await store.listCodeProjects()).length).toBe(1);
+      const listed = await store.listCodeProjects();
+      expect(listed).toHaveLength(1);
+      const { map, ...rest } = p!;
+      expect(listed[0]).toEqual(rest);                 // every field but the map
+    });
+
+    test('the signals of a project hold its import cycles and no other part of the map', async () => {
+      const buckets = { god_modules: ['a.ts'], stable_cores: [], unstable_drivers: [], islands: [], cycles: [['a.ts', 'b.ts', 'a.ts']] };
+      await store.upsertCodeProject(project({ map: { nodes: [{ file: 'a.ts', symbols: 1, lines: 1 }], edges: [], buckets } }));
+      const [signal] = await store.codeProjectSignals();
+      expect(signal.project.map).toEqual({ buckets: { cycles: [['a.ts', 'b.ts', 'a.ts']] } });
     });
 
     test('user label survives re-index; counts refresh', async () => {

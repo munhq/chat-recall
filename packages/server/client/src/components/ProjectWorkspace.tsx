@@ -24,7 +24,7 @@ import { useConversation, type UseConversation } from '../hooks/useConversation'
 import {
   getRecentSessionsPage, patchCodeAction, applyCodeRecommendation, getEditsTimeline,
   patchCodeProjectLabel,
-  type CodeProject, type CodeAction, type CodeRecommendation, type SessionInfo, type EditRow,
+  type CodeProjectListed, type CodeAction, type CodeRecommendation, type SessionInfo, type EditRow,
 } from '../services/api';
 
 type Lens = 'overview' | 'code' | 'conversations' | 'activity' | 'knowledge';

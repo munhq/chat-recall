@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { Metrics, Icon, Button, Input, Chip, Plate } from './primitives';
-import { getAdminMetrics, getCodeProjects, type AdminMetricsResponse, type CodeProject } from '../services/api';
+import { getAdminMetrics, getCodeProjects, type AdminMetricsResponse, type CodeProjectListed } from '../services/api';
 import { formatBytes } from '../utils/bytes';
 
 interface AdminPageProps {
@@ -32,7 +32,7 @@ export default function AdminPage({ onClose }: AdminPageProps) {
   const [isAuthed, setIsAuthed] = useState(false);
   const [needsOperatorAccount, setNeedsOperatorAccount] = useState(false);
   const [metrics, setMetrics] = useState<AdminMetricsResponse | null>(null);
-  const [projects, setProjects] = useState<CodeProject[]>([]);
+  const [projects, setProjects] = useState<CodeProjectListed[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 

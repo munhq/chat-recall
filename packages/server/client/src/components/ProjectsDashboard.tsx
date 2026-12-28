@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { Chip, Input, Button, Icon, SegmentedControl, Schedule } from './primitives';
 import type { ProjectTreeNode } from '../App';
-import { getCodeProjects, type CodeProject } from '../services/api';
+import { getCodeProjects, type CodeProjectListed } from '../services/api';
 import ActivityTimeline from './ActivityTimeline';
 import CodeExplorer from './CodeExplorer';
 import FindingsPanel from './FindingsPanel';
@@ -39,7 +39,7 @@ export default function ProjectsDashboard({
     else if (emphasis === 'hotspots') setActiveTab('repos');
   }, [emphasis]);
   const [searchQuery, setSearchQuery] = useState('');
-  const [codeProjects, setCodeProjects] = useState<CodeProject[]>([]);
+  const [codeProjects, setCodeProjects] = useState<CodeProjectListed[]>([]);
   const [loadingCodeProjects, setLoadingCodeProjects] = useState(false);
 
   // Fetch project health details (file count, symbol count, score)

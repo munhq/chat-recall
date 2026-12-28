@@ -5,10 +5,10 @@
  * old Pulse tab each duplicated.
  */
 import { useState, useEffect, useCallback } from 'react';
-import { getCodeProjects, getCodeRecommendations, getCodeActions, type CodeProject, type CodeRecommendation, type CodeAction } from '../services/api';
+import { getCodeProjects, getCodeRecommendations, getCodeActions, type CodeProjectListed, type CodeRecommendation, type CodeAction } from '../services/api';
 
 export interface UseCodeProject {
-  project: CodeProject | null;
+  project: CodeProjectListed | null;
   recs: CodeRecommendation[];
   actions: CodeAction[];
   behavior: { failedOrAbandoned: number; totalSessions: number } | null;
@@ -17,7 +17,7 @@ export interface UseCodeProject {
 }
 
 export function useCodeProject(projectId: string): UseCodeProject {
-  const [project, setProject] = useState<CodeProject | null>(null);
+  const [project, setProject] = useState<CodeProjectListed | null>(null);
   const [recs, setRecs] = useState<CodeRecommendation[]>([]);
   const [actions, setActions] = useState<CodeAction[]>([]);
   const [behavior, setBehavior] = useState<{ failedOrAbandoned: number; totalSessions: number } | null>(null);
