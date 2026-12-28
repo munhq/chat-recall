@@ -34,6 +34,22 @@ const quote = (value) => `'${String(value).replaceAll("'", "''")}'`;
 const json = (value) => quote(JSON.stringify(value));
 /** The id of row `g` of a kind. */
 const id = (kind, g = 'g') => `'${kind}-' || to_char(${g}, 'FM00000')`;
+/** The code map of a project with 500 files. The collector keeps up to 4,000 imports between files, so a map is about 400 KB. */
+const codeMap = () => {
+  const file = (i) => `packages/package-${i % 25}/src/services/module-${i % 500}.ts`;
+  const files = Array.from({ length: 500 }, (_, i) => file(i));
+  const pkgFiles = {};
+  for (const f of files) (pkgFiles[f.split('/').slice(0, 2).join('/')] ??= []).push(f);
+  return {
+    nodes: Object.keys(pkgFiles).map((name) => ({ file: name, symbols: 200, lines: 6000 })),
+    edges: Array.from({ length: 100 }, (_, i) => ({ from: `packages/package-${i % 25}`, to: `packages/package-${(i * 7 + 1) % 25}` })),
+    buckets: { god_modules: files.slice(0, 15), stable_cores: files.slice(15, 30), unstable_drivers: files.slice(30, 45), islands: files.slice(45, 60), cycles: Array.from({ length: 25 }, (_, i) => [file(i), file(i + 1), file(i)]) },
+    pkgFiles,
+    fileEdges: Array.from({ length: 4000 }, (_, i) => ({ from: file(i), to: file(i * 13 + (i >> 5) + 1) })),
+    fileMeta: Object.fromEntries(files.map((f, i) => [f, { symbols: i % 40, lang: 'typescript' }])),
+    langSymbols: { typescript: 5000 },
+  };
+};
 const pick = (values, g = 'g') => `(ARRAY[${values.map(quote).join(', ')}])[1 + (${g}) % ${values.length}]`;
 
 const VERBS = ['change', 'check', 'move', 'test', 'review', 'split', 'rename', 'measure', 'remove', 'restore', 'compare'];
@@ -145,7 +161,7 @@ export async function seed(sql, items, { now = Date.now(), home = '/home/user' }
   await put('kv_store', { ...tenant, scope: `'notes'`, key: id('key'), value: json({ text: 'A value' }), updated_at: at() }, n);
 
   // The code of the projects. The first project has `items` findings, hotspots and actions.
-  await put('code_projects', { ...tenant, project_id: projectId(), root_path: projectPath(), file_count: '500', symbol_count: '5000', langs_json: json({ typescript: 500 }), health_json: json({ score: 80, grade: 'B' }), map_json: json({ modules: [] }), last_indexed_at: now, created_at: now, updated_at: now, ...by }, some(PROJECTS));
+  await put('code_projects', { ...tenant, project_id: projectId(), root_path: projectPath(), file_count: '500', symbol_count: '5000', langs_json: json({ typescript: 500 }), health_json: json({ score: 80, grade: 'B' }), map_json: json(codeMap()), last_indexed_at: now, created_at: now, updated_at: now, ...by }, some(PROJECTS));
   await put('code_projects', { ...tenant, project_id: `'git:github.com/acme/spare-' || g`, root_path: `'/home/user/code/spare-' || g`, last_indexed_at: now - 300 * DAY, created_at: now, updated_at: now, ...by }, SPARES);
   // A person sees the code of a project when a session of the project is theirs.
   await put('memory_metadata', { ...session(id('code-session'), `${now - 390 * DAY} - g * 1000::bigint`), project_id: `'git:github.com/acme/spare-' || g`, project_path: `'/home/user/code/spare-' || g` }, SPARES);
