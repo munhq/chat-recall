@@ -166,15 +166,27 @@ node_action(
     priority = 4,
 )
 
-# The root of the image layer. The sources are links into the project tree, so the folder of the migrations is copied with -L.
-# A link with no target in the root fails the build.
+# The production packages, as the root of the image chat-recall-deps. The self-host and the cloud image name it in `baseFrom`,
+# so a landing that keeps the lock file builds, fetches and pushes only the files of the app: with the packages in the same
+# layer, the runner fetched 590 MiB and pushed 193 MB for each cloud image (run 74420, munhq/desk#413).
+action(
+    name = "image-deps",
+    srcs = [],
+    deps = {"prod": ":prod_modules"},
+    out = "image-deps",
+    directory = True,
+    cmd = "O=`realpath -m $OUT` && P=`realpath $DEP_prod` && mkdir -p $O/app/packages/server && cp -R $P/node_modules $O/app/node_modules && cp -R $P/packages/server/node_modules $O/app/packages/server/node_modules",
+)
+
+# The root of the image layer over chat-recall-deps. The sources are links into the project tree, so the folder of the
+# migrations is copied with -L. A link with no target in the root fails the build.
 action(
     name = "selfhost-image",
     srcs = ["package.json", "package-lock.json", "packages/engine/package.json", "packages/server/package.json", "packages/server/cloud/migrate.mjs", "scripts/seed-demo-account.mjs"] + glob(["packages/server/cloud/migrations/**", "packages/server/scripts/import-*-users.mjs"]),
-    deps = {"prod": ":prod_modules", "engine": ":engine_dist", "server": ":server_dist", "client": ":client_dist", "cli": ":cli_pack"},
+    deps = {"engine": ":engine_dist", "server": ":server_dist", "client": ":client_dist", "cli": ":cli_pack"},
     out = "selfhost-image",
     directory = True,
-    cmd = "O=`realpath -m $OUT` && P=`realpath $DEP_prod` && E=`realpath $DEP_engine` && S=`realpath $DEP_server` && C=`realpath $DEP_client` && L=`realpath $DEP_cli` && cd $SRCDIR && A=$O/app && mkdir -p $A/packages/engine $A/packages/server/scripts $A/migrate $A/install $A/packages/cli $A/scripts && cp package.json package-lock.json $A/ && cp packages/engine/package.json $A/packages/engine/ && cp packages/server/package.json $A/packages/server/ && cp -R $P/node_modules $A/node_modules && cp -R $P/packages/server/node_modules $A/packages/server/node_modules && cp -R $E $A/packages/engine/dist && cp -R $S/server $A/packages/server/dist && cp -R $C $A/client && cp packages/server/cloud/migrate.mjs $A/migrate/migrate.mjs && cp -RL packages/server/cloud/migrations $A/migrate/migrations && cp packages/server/scripts/import-*-users.mjs $A/packages/server/scripts/ && cp -R $L/install/. $A/install/ && cp -R $L/packages/cli/. $A/packages/cli/ && cp scripts/seed-demo-account.mjs $A/scripts/seed-demo-account.mjs && L=`find $A -xtype l` && if [ -n \"$L\" ]; then echo \"dead links in the image: $L\" >&2; exit 1; fi",
+    cmd = "O=`realpath -m $OUT` && E=`realpath $DEP_engine` && S=`realpath $DEP_server` && C=`realpath $DEP_client` && L=`realpath $DEP_cli` && cd $SRCDIR && A=$O/app && mkdir -p $A/packages/engine $A/packages/server/scripts $A/migrate $A/install $A/packages/cli $A/scripts && cp package.json package-lock.json $A/ && cp packages/engine/package.json $A/packages/engine/ && cp packages/server/package.json $A/packages/server/ && cp -R $E $A/packages/engine/dist && cp -R $S/server $A/packages/server/dist && cp -R $C $A/client && cp packages/server/cloud/migrate.mjs $A/migrate/migrate.mjs && cp -RL packages/server/cloud/migrations $A/migrate/migrations && cp packages/server/scripts/import-*-users.mjs $A/packages/server/scripts/ && cp -R $L/install/. $A/install/ && cp -R $L/packages/cli/. $A/packages/cli/ && cp scripts/seed-demo-account.mjs $A/scripts/seed-demo-account.mjs && L=`find $A -xtype l` && if [ -n \"$L\" ]; then echo \"dead links in the image: $L\" >&2; exit 1; fi",
 )
 
 # ── The cloud image (docker/Dockerfile.server, target `cloud`) ─────────────────────────────────────────────────────────────────

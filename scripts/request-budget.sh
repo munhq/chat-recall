@@ -4,8 +4,8 @@
 #
 #   sh scripts/request-budget.sh [--only "GET /api/projects"] [--list]
 #
-# 1. The app is the root of the self-host image. A runner with Buck2 takes it from the target //:selfhost-image, whose
-#    parts come from the cache, so the gate of a landing needs no registry token. A machine with no Buck2 builds the
+# 1. The app is the root of the self-host image. A runner with Buck2 takes it from the targets //:image-deps (the packages)
+#    and //:selfhost-image (the app), whose parts come from the cache, so the gate of a landing needs no registry token. A machine with no Buck2 builds the
 #    server with npm, and that install needs NODE_AUTH_TOKEN.
 # 2. PostgreSQL and the JavaScript API of TypeScript are public packages (test/request-budget/tools).
 # 3. The check of munhq/desk starts the server through test/request-budget/edge.mjs, on the data of seed.mjs.
@@ -27,7 +27,12 @@ app="${REQUEST_BUDGET_APP:-$work/root/app}"
 if [ "${1:-}" != "--list" ] && [ -z "${REQUEST_BUDGET_APP:-}" ]; then
   if command -v buck2 >/dev/null 2>&1; then
     mkdir "$work/root"
-    DESK_IMAGE_ROOT="$work/root" sh .desk/workflows/buck-node/scripts/image-target.sh //:selfhost-image
+    for target in image-deps selfhost-image; do
+      DESK_IMAGE_ROOT="$work/root" sh .desk/workflows/buck-node/scripts/image-target.sh "//:$target"
+    done
+    # The two roots together are the image: a link with no target fails here, also one inside the packages.
+    dead="$(find "$work/root/app" -xtype l)"
+    [ -z "$dead" ] || { echo "dead links in the image: $dead" >&2; exit 1; }
   else
     [ -d node_modules ] || npm ci --no-audit --no-fund
     npx tsc -b packages/server
