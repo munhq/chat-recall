@@ -626,10 +626,15 @@ export interface StorageDriver {
   upsertCodeProject: AsyncMethod<MemoryStore['upsertCodeProject']>;
   getCodeProject: AsyncMethod<MemoryStore['getCodeProject']>;
   /**
-   * What the recommendations of every indexed project are built from: at most 500
-   * findings, 50 hotspots and the 200 newest session ids of each project.
+   * What the recommendations of every indexed project are built from: the stored evidence
+   * and the 200 newest session ids of each project. A project whose evidence is not stored
+   * yet is not in the answer: `fillCodeEvidence` stores it.
    */
   codeProjectSignals(): Promise<CodeProjectSignals[]>;
+  /** The ids of the projects that have no stored evidence. */
+  codeProjectsWithoutEvidence: AsyncMethod<MemoryStore['codeProjectsWithoutEvidence']>;
+  /** Store the evidence of a project that has none, from its rows. False when it has it already. */
+  fillCodeEvidence: AsyncMethod<MemoryStore['fillCodeEvidence']>;
   listCodeProjects: AsyncMethod<MemoryStore['listCodeProjects']>;
   setCodeProjectLabel: AsyncMethod<MemoryStore['setCodeProjectLabel']>;
   deleteCodeProject: AsyncMethod<MemoryStore['deleteCodeProject']>;

@@ -2,7 +2,7 @@
 // as a process of its own, because the code of the app reads its settings from the environment at its start.
 //
 //   node schema.mjs tables    make the tables of the app and of better-auth, and print an access token for the MCP endpoint
-//   node schema.mjs indexes   make the indexes that the app makes in the background after its start
+//   node schema.mjs indexes   make the indexes that the app makes in the background after its start, and store the evidence
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { connect } from './postgres.mjs';
@@ -16,6 +16,12 @@ if (process.argv[2] === 'indexes') {
   const client = await connect(url);
   await pool.buildConcurrentIndexes(client);
   await client.end();
+  // The seed writes rows and no evidence, as in a database from before the column. The job of the worker stores it.
+  await load('server/dist/data/register.js');
+  const { job } = await load('server/dist/data/rules.js');
+  const { fillEvidenceAllTenants } = await load('server/dist/services/evidence-fill.js');
+  const { failed } = await job('evidence-fill', () => fillEvidenceAllTenants());
+  if (failed > 0) throw new Error(`the evidence of ${failed} projects was not stored`);
 } else {
   await load('server/dist/data/register.js');
   const { job, withMigration } = await load('server/dist/data/rules.js');

@@ -75,6 +75,40 @@ export function recommendationEvidence(findings: EvidenceFinding[], hotspots: Ev
   };
 }
 
+/** What `code_projects` stores of a project, so the recommendations of all projects read one small row for each. */
+export interface StoredEvidence extends RecommendationEvidence {
+  /** The import cycles of the code map. */
+  cycles: string[][];
+  summary: CodeFindingsSummary;
+}
+
+const SEVERITIES = ['critical', 'high', 'medium', 'low'];
+const severityRank = (f: EvidenceFinding) => { const n = SEVERITIES.indexOf(f.severity); return n < 0 ? SEVERITIES.length : n; };
+
+/** The part of the stored evidence that the findings of a project give. `rows` has every finding, the newest first. */
+export function findingsEvidence(rows: EvidenceFinding[]): Pick<StoredEvidence, 'findings' | 'criticalSecurity' | 'summary'> {
+  const summary: CodeFindingsSummary = { total: 0, bySeverity: { critical: 0, high: 0, medium: 0, low: 0, info: 0 }, byCategory: {} };
+  for (const f of rows) {
+    summary.total++;
+    if (f.severity in summary.bySeverity) summary.bySeverity[f.severity]++;
+    summary.byCategory[f.category] = (summary.byCategory[f.category] ?? 0) + 1;
+  }
+  const first = [...rows].sort((a, b) => severityRank(a) - severityRank(b)).slice(0, PROJECT_ROWS.findings);
+  const { findings, criticalSecurity } = recommendationEvidence(first, []);
+  return { findings, criticalSecurity, summary };
+}
+
+/** The part of the stored evidence that the hotspots of a project give. `rows` has every hotspot, in any order. */
+export function hotspotsEvidence(rows: Array<EvidenceHotspot & { score: number }>): Pick<StoredEvidence, 'hotspots' | 'hotspotCount'> {
+  const first = [...rows].sort((a, b) => b.score - a.score).slice(0, PROJECT_ROWS.hotspots);
+  const { hotspots, hotspotCount } = recommendationEvidence([], first);
+  return { hotspots, hotspotCount };
+}
+
+export function storedEvidence(cycles: string[][] | undefined, findings: EvidenceFinding[], hotspots: Array<EvidenceHotspot & { score: number }>): StoredEvidence {
+  return { cycles: cycles ?? [], ...findingsEvidence(findings), ...hotspotsEvidence(hotspots) };
+}
+
 export interface RecommendationInput {
   project: Omit<CodeProjectInput, 'map'> & { map?: { buckets?: { cycles?: string[][] } } };
   summary: CodeFindingsSummary;

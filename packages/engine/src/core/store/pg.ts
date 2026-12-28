@@ -27,7 +27,8 @@ import type {
   CodeProjectSignals,
 } from './driver.js';
 import { ITEM_ROW_BYTES, itemBytes, SessionOwnedElsewhereError, isFolderAddress, normalizeFolder, LIVE_SESSION_STALE_MS } from './driver.js';
-import { EVIDENCE, PROJECT_ROWS } from '../code/recommendations.js';
+import { findingsEvidence, hotspotsEvidence, storedEvidence, type StoredEvidence } from '../code/recommendations.js';
+import type { CodeMap } from '../../types/code-intel.js';
 import { isPresenceSession, isMessageKind, DEFAULT_MESSAGE_KIND } from '../session-messages.js';
 import { resolveProjectId } from '../project-resolver.js';
 import { METADATA_VERSION } from '../model-pricing.js';
@@ -3368,16 +3369,18 @@ export class PgStore implements StorageDriver {
     // code_*, tenant isolation still applies, reads stay gated. See runUnrestricted.
     // label omitted from the UPDATE set so a user-assigned label survives re-index.
     await runUnrestricted(() => this.q(`INSERT INTO code_projects
-      (tenant, project_id, root_path, file_count, symbol_count, langs_json, health_json, map_json, label, indexed_by, last_indexed_at, collector_version, created_at, updated_at)
-      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$13)
+      (tenant, project_id, root_path, file_count, symbol_count, langs_json, health_json, map_json, label, indexed_by, last_indexed_at, collector_version, created_at, updated_at, evidence)
+      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$13,$14::jsonb)
       ON CONFLICT (tenant, project_id) DO UPDATE SET
         root_path=excluded.root_path, file_count=excluded.file_count, symbol_count=excluded.symbol_count,
         langs_json=excluded.langs_json, health_json=excluded.health_json, map_json=excluded.map_json,
         indexed_by=excluded.indexed_by, last_indexed_at=excluded.last_indexed_at,
-        collector_version=excluded.collector_version, updated_at=excluded.updated_at`,
+        collector_version=excluded.collector_version, updated_at=excluded.updated_at,
+        evidence=code_projects.evidence || jsonb_build_object('cycles', excluded.evidence->'cycles')`,
       [this.t, p.projectId, p.rootPath, p.fileCount | 0, p.symbolCount | 0,
        JSON.stringify(p.langs ?? {}), JSON.stringify(p.health ?? {}), JSON.stringify(p.map ?? {}),
-       p.label ?? null, p.indexedBy ?? null, intMs(p.lastIndexedAt), p.collectorVersion ?? null, now]));
+       p.label ?? null, p.indexedBy ?? null, intMs(p.lastIndexedAt), p.collectorVersion ?? null, now,
+       evidenceJson(storedEvidence(p.map?.buckets?.cycles, [], []))]));
   }
   async getCodeProject(projectId: string): Promise<Ret<'getCodeProject'>> {
     const r = await this.oneRo(`SELECT * FROM code_projects WHERE tenant=$1 AND project_id=$2`, [this.t, projectId]);
@@ -3388,13 +3391,13 @@ export class PgStore implements StorageDriver {
     // from 76 to 254 MB of heap in 3 s, and it ended at its heap limit.
     return (await this.codeProjectListRows()).map(pgRowToCodeProjectListed) as Ret<'listCodeProjects'>;
   }
-  /** `cycles` adds the import cycles of each map, which Postgres takes out of the text. */
-  private codeProjectListRows(opts: { cycles?: boolean } = {}): Promise<any[]> {
+  /** `evidence` adds the stored evidence, and leaves out a project that has none. */
+  private codeProjectListRows(opts: { evidence?: boolean } = {}): Promise<any[]> {
     return this.qr(
       `SELECT project_id, root_path, file_count, symbol_count, langs_json, health_json, label,
               indexed_by, last_indexed_at, collector_version, created_at, updated_at
-              ${opts.cycles ? `, map_json::json #> '{buckets,cycles}' AS cycles` : ''}
-         FROM code_projects WHERE tenant=$1 ORDER BY last_indexed_at DESC`, [this.t]);
+              ${opts.evidence ? ', evidence' : ''}
+         FROM code_projects WHERE tenant=$1 ${opts.evidence ? 'AND evidence IS NOT NULL' : ''} ORDER BY last_indexed_at DESC`, [this.t]);
   }
   async setCodeProjectLabel(projectId: string, label: Args<'setCodeProjectLabel'>[1]): Promise<boolean> {
     const r = await tenantQuery(this.pool, this.tenant,
@@ -3459,6 +3462,8 @@ export class PgStore implements StorageDriver {
       await bulkInsert(c, 'code_findings',
         ['tenant','id','project_id','category','severity','file','line','rule','title','snippet','why','agent_prompt','status','first_seen_at','last_seen_at','extra_json'],
         stored);
+      const kept = new Map(rows.map((row, i) => [row[1] as string, findings[i]]));
+      await this.changeCodeEvidence(c, projectId, findingsEvidence([...kept.values()]));
 
       // Move the CARDS with the ids, in this transaction.
       //
@@ -3523,69 +3528,54 @@ export class PgStore implements StorageDriver {
     return sum;
   }
 
-  /**
-   * The findings that the recommendations show, from the counts of each project. The counts name the groups that
-   * exist, so the index gives the newest rows of those groups only. A project has up to 500 findings with their
-   * texts: on 2026-12-28 those of 446 projects ended a server at its heap limit.
-   */
-  private async evidenceFindings(projects: Array<Array<{ project_id: string; category: string; severity: string; c: number }>>): Promise<any[]> {
-    const rank = (severity: string) => { const n = ['critical', 'high', 'medium', 'low'].indexOf(severity); return n < 0 ? 4 : n; };
-    const groups = projects.flatMap((own) => {
-      const copies = own.filter((g) => g.category === 'duplication' || g.category === 'clone');
-      const needed = copies.filter((g) => copies.filter((o) => rank(o.severity) < rank(g.severity)).reduce((n, o) => n + o.c, 0) < EVIDENCE.findings);
-      return [...own.filter((g) => g.category === 'security' && g.severity === 'critical'), ...needed];
-    });
-    const rows = await this.qr(
-      `SELECT f.* FROM unnest($2::text[], $3::text[], $4::text[]) AS g(project_id, category, severity)
-         CROSS JOIN LATERAL (
-           SELECT project_id, category, severity, rule, file, line, title, last_seen_at FROM code_findings
-            WHERE tenant=$1 AND project_id=g.project_id AND category=g.category AND severity=g.severity
-            ORDER BY last_seen_at DESC LIMIT $5) f`,
-      [this.t, groups.map((g) => g.project_id), groups.map((g) => g.category), groups.map((g) => g.severity), EVIDENCE.findings]);
-    rows.sort((a, b) => rank(a.severity) - rank(b.severity) || Number(b.last_seen_at) - Number(a.last_seen_at));
-    const shown = new Map<string, number>();
-    const first = (r: any) => {
-      const key = `${r.category === 'security'} ${r.project_id}`;
-      const n = (shown.get(key) ?? 0) + 1;
-      shown.set(key, n);
-      return n <= EVIDENCE.findings;
-    };
-    return [...rows.filter((r) => r.category === 'security'), ...rows.filter((r) => r.category !== 'security')].filter(first);
-  }
-
   async codeProjectSignals(): Promise<CodeProjectSignals[]> {
-    const [projects, counts, hotspots, sessions] = await Promise.all([
-      this.codeProjectListRows({ cycles: true }),
-      this.qr(`SELECT project_id, severity, category, COUNT(*)::int AS c FROM code_findings WHERE tenant=$1 GROUP BY project_id, severity, category`, [this.t]),
-      this.qr(`SELECT p.project_id, p.total, h.file, h.churn, h.complexity
-                 FROM (SELECT project_id, count(*)::int AS total FROM code_hotspots WHERE tenant=$1 GROUP BY project_id) p
-                CROSS JOIN LATERAL (SELECT file, churn, complexity, score FROM code_hotspots
-                                     WHERE tenant=$1 AND project_id=p.project_id ORDER BY score DESC LIMIT $2) h
-                ORDER BY p.project_id, h.score DESC`, [this.t, EVIDENCE.hotspots]),
-      this.qr(`SELECT project_id, id FROM (SELECT project_id, id, row_number() OVER (PARTITION BY project_id ORDER BY mtime DESC) AS place
-                 FROM memory_metadata WHERE tenant=$1 AND source_type='session' AND project_id <> ''
-                  AND project_id IN (SELECT project_id FROM code_projects WHERE tenant=$1)) ranked
-                WHERE place <= 200 ORDER BY project_id, place`, [this.t]),
-    ]);
-    const of = (rows: any[]): Map<string, any[]> => {
-      const out = new Map<string, any[]>();
-      for (const r of rows) { const own = out.get(r.project_id); if (own) own.push(r); else out.set(r.project_id, [r]); }
-      return out;
-    };
-    const [c, h, s] = [counts, hotspots, sessions].map(of);
-    const f = of(await this.evidenceFindings([...c.values()]));
+    const projects = await this.codeProjectListRows({ evidence: true });
+    // The ids come from the read before it, so the row policy of code_projects runs one time.
+    const sessions = await this.qr(
+      `SELECT project_id, id FROM (SELECT project_id, id, row_number() OVER (PARTITION BY project_id ORDER BY mtime DESC) AS place
+         FROM memory_metadata WHERE tenant=$1 AND source_type='session' AND project_id <> '' AND project_id = ANY($2)) ranked
+        WHERE place <= 200 ORDER BY project_id, place`, [this.t, projects.map((r) => r.project_id)]);
+    const ids = new Map<string, string[]>();
+    for (const r of sessions) { const own = ids.get(r.project_id); if (own) own.push(r.id); else ids.set(r.project_id, [r.id]); }
     return projects.map((r) => {
-      const id = r.project_id as string;
+      const { cycles, ...evidence } = r.evidence as StoredEvidence;
       return {
-        project: { ...pgRowToCodeProjectListed(r), map: { buckets: { cycles: pgJson<string[][]>(r.cycles, []) } } },
-        summary: PgStore.findingsSummary(c.get(id) ?? []),
-        findings: (f.get(id) ?? []).map(({ category, severity, rule, file, line, title }) => ({ category, severity, rule, file, line: line ?? null, title })),
-        hotspots: (h.get(id) ?? []).map(({ file, churn, complexity }) => ({ file, churn, complexity })),
-        criticalSecurity: Math.min(PROJECT_ROWS.findings, (c.get(id) ?? []).find((n) => n.category === 'security' && n.severity === 'critical')?.c ?? 0),
-        hotspotCount: Math.min(PROJECT_ROWS.hotspots, h.get(id)?.[0].total ?? 0),
-        sessionIds: (s.get(id) ?? []).map((r) => r.id),
+        project: { ...pgRowToCodeProjectListed(r), map: { buckets: { cycles } } },
+        ...evidence,
+        sessionIds: ids.get(r.project_id) ?? [],
       };
     });
+  }
+
+  /**
+   * Put the part that a write changed into the stored evidence, in the transaction of the write. The statement
+   * locks the row of the project also when it has no evidence yet, so `fillCodeEvidence` waits for the write.
+   */
+  private async changeCodeEvidence(c: any, projectId: string, part: Partial<StoredEvidence>): Promise<void> {
+    await c.query(`UPDATE code_projects SET evidence = evidence || $3::jsonb WHERE tenant=$1 AND project_id=$2`,
+      [this.t, projectId, evidenceJson(part)]);
+  }
+  async codeProjectsWithoutEvidence(): Promise<string[]> {
+    const rows = await runUnrestricted(() => this.q(
+      `SELECT project_id FROM code_projects WHERE tenant=$1 AND evidence IS NULL ORDER BY last_indexed_at DESC`, [this.t]));
+    return rows.map((r) => r.project_id);
+  }
+  async fillCodeEvidence(projectId: string): Promise<boolean> {
+    return runUnrestricted(() => this.tx(async (c) => {
+      // The lock comes first, so the reads after it see each write that ended, and a later write waits for this one.
+      const own = (await c.query(
+        `SELECT map_json FROM code_projects WHERE tenant=$1 AND project_id=$2 AND evidence IS NULL FOR UPDATE`, [this.t, projectId])).rows[0];
+      if (!own) return false;
+      const findings = (await c.query(
+        `SELECT category, severity, rule, file, line, title FROM code_findings WHERE tenant=$1 AND project_id=$2 ORDER BY last_seen_at DESC`,
+        [this.t, projectId])).rows;
+      const hotspots = (await c.query(
+        `SELECT file, churn, complexity, score FROM code_hotspots WHERE tenant=$1 AND project_id=$2`, [this.t, projectId])).rows;
+      const cycles = pgJson<Partial<CodeMap>>(own.map_json, {}).buckets?.cycles;
+      await c.query(`UPDATE code_projects SET evidence = $3::jsonb WHERE tenant=$1 AND project_id=$2`,
+        [this.t, projectId, evidenceJson(storedEvidence(cycles, findings, hotspots))]);
+      return true;
+    }));
   }
 
   async replaceCodeHotspots(projectId: string, hotspots: Args<'replaceCodeHotspots'>[1]): Promise<number> {
@@ -3597,6 +3587,7 @@ export class PgStore implements StorageDriver {
         h.churn | 0, h.complexity | 0, h.score, h.aiAuthored ? 1 : 0, h.lines | 0, h.suggestion ?? '', now]);
       await bulkInsert(c, 'code_hotspots',
         ['tenant','id','project_id','file','churn','complexity','score','ai_authored','lines','suggestion','last_seen_at'], dedupeById(rows));
+      await this.changeCodeEvidence(c, projectId, hotspotsEvidence([...new Map(hotspots.map((h) => [h.file, h])).values()]));
       return hotspots.length;
     }));
   }
@@ -3688,6 +3679,10 @@ function pgJson<T>(s: any, fallback: T): T {
   if (s == null) return fallback;
   if (typeof s === 'object') return s as T;          // jsonb would arrive parsed
   try { return JSON.parse(s) as T; } catch { return fallback; }
+}
+/** Evidence as text for a JSONB value, which refuses a half of a surrogate pair and the character NUL. A cut title can end in a half. */
+function evidenceJson(part: Partial<StoredEvidence>): string {
+  return JSON.stringify(part, (_key, v) => (typeof v === 'string' ? Buffer.from(v).toString().replaceAll('\0', '') : v));
 }
 function pgRowToCodeProject(r: any): any {
   return { ...pgRowToCodeProjectListed(r), map: pgJson(r.map_json, {}) };

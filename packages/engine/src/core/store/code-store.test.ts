@@ -17,7 +17,7 @@ import { tmpdir } from 'os';
 import { join } from 'path';
 
 import { createStore, type StorageDriver } from './index.js';
-import { buildRecommendations } from '../code/recommendations.js';
+import { buildRecommendations, recommendationEvidence } from '../code/recommendations.js';
 import { codeActionId } from '../../types/code-intel.js';
 import type { CodeProjectInput } from '../../types/code-intel.js';
 
@@ -100,6 +100,33 @@ function suite(label: string, setup: () => Promise<Harness>) {
       await store.upsertCodeProject(project({ map: { nodes: [{ file: 'a.ts', symbols: 1, lines: 1 }], edges: [], buckets } }));
       const [signal] = await store.codeProjectSignals();
       expect(signal.project.map).toEqual({ buckets: { cycles: [['a.ts', 'b.ts', 'a.ts']] } });
+    });
+
+    test('each write of an index keeps the stored evidence current', async () => {
+      const cycles = (n: number) => ({ nodes: [], edges: [], buckets: { god_modules: [], stable_cores: [], unstable_drivers: [], islands: [], cycles: Array.from({ length: n }, (_, i) => [`a${i}.ts`, `b${i}.ts`]) } });
+      const whole = async () => ({
+        project: { map: { buckets: { cycles: (await store.getCodeProject(P))!.map.buckets.cycles } } },
+        summary: await store.codeFindingsSummary(P),
+        ...recommendationEvidence(await store.listCodeFindings(P, { limit: 500 }), await store.listCodeHotspots(P, 50)),
+      });
+      const finding = (n: number, severity: string) => ({ category: 'security', severity, rule: 'r', file: `f${n}.ts`, line: n, title: `Finding ${n}` });
+      for (const [size, severity] of [[3, 'critical'], [1, 'critical'], [2, 'low'], [0, 'low']] as const) {
+        const rows = Array.from({ length: size }, (_, i) => i + 1);
+        await store.upsertCodeProject(project({ map: cycles(size) }));
+        await store.replaceCodeFindings(P, rows.map((n) => finding(n, severity)) as never);
+        await store.replaceCodeHotspots(P, rows.map((n) => ({ file: `h${n}.ts`, churn: n, complexity: n, score: n })) as never);
+        const [signal] = await store.codeProjectSignals();
+        expect(signal).toMatchObject(await whole());
+        expect(signal).toMatchObject({ criticalSecurity: severity === 'critical' ? size : 0, hotspotCount: size });
+      }
+      expect(await store.codeProjectsWithoutEvidence()).toEqual([]);
+    });
+
+    test('a title that ends in a half of a character is stored', async () => {
+      await store.upsertCodeProject(project());
+      await store.replaceCodeFindings(P, [{ category: 'security', severity: 'critical', rule: 'r', file: 'a.ts', line: 1, title: `cut ${'😀'.slice(0, 1)}` }]);
+      const [signal] = await store.codeProjectSignals();
+      expect(signal.findings[0].title).toMatch(/^cut /);
     });
 
     test('user label survives re-index; counts refresh', async () => {

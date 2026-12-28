@@ -30,6 +30,7 @@ import { getCacheDbPath } from './paths.js';
 import { resolveProjectId } from './project-resolver.js';
 import { METADATA_VERSION } from './model-pricing.js';
 import { applyChunkPrivacy } from './secret-redactor.js';
+import { findingsEvidence, hotspotsEvidence, storedEvidence, type StoredEvidence } from './code/recommendations.js';
 import { SERVER_DETECTOR } from './secret-detectors.js';
 
 /**
@@ -157,7 +158,8 @@ export class MemoryStore {
         last_indexed_at INTEGER NOT NULL DEFAULT 0,
         collector_version INTEGER,
         created_at      INTEGER NOT NULL,
-        updated_at      INTEGER NOT NULL
+        updated_at      INTEGER NOT NULL,
+        evidence_json   TEXT
       );
       CREATE TABLE IF NOT EXISTS code_findings (
         id            TEXT PRIMARY KEY,
@@ -801,6 +803,7 @@ export class MemoryStore {
       CREATE INDEX IF NOT EXISTS idx_secret_findings_detector ON secret_findings(detector);
       CREATE INDEX IF NOT EXISTS idx_secret_findings_rule ON secret_findings(rule);
     `);
+    try { this.db.exec(`ALTER TABLE code_projects ADD COLUMN evidence_json TEXT;`); } catch { /* exists */ }
     try { this.db.exec(`ALTER TABLE secret_findings ADD COLUMN verified INTEGER DEFAULT NULL;`); } catch { /* exists */ }
     try {
       this.db.exec(`CREATE UNIQUE INDEX IF NOT EXISTS idx_secret_findings_unique
@@ -2126,19 +2129,56 @@ export class MemoryStore {
     // label survives every re-index (set separately via setCodeProjectLabel).
     this.db.prepare(`
       INSERT INTO code_projects
-        (project_id, root_path, file_count, symbol_count, langs_json, health_json, map_json, label, indexed_by, last_indexed_at, collector_version, created_at, updated_at)
-      VALUES (@project_id, @root_path, @file_count, @symbol_count, @langs_json, @health_json, @map_json, @label, @indexed_by, @last_indexed_at, @collector_version, @now, @now)
+        (project_id, root_path, file_count, symbol_count, langs_json, health_json, map_json, label, indexed_by, last_indexed_at, collector_version, created_at, updated_at, evidence_json)
+      VALUES (@project_id, @root_path, @file_count, @symbol_count, @langs_json, @health_json, @map_json, @label, @indexed_by, @last_indexed_at, @collector_version, @now, @now, @evidence_json)
       ON CONFLICT(project_id) DO UPDATE SET
         root_path=excluded.root_path, file_count=excluded.file_count, symbol_count=excluded.symbol_count,
         langs_json=excluded.langs_json, health_json=excluded.health_json, map_json=excluded.map_json,
         indexed_by=excluded.indexed_by, last_indexed_at=excluded.last_indexed_at,
-        collector_version=excluded.collector_version, updated_at=excluded.updated_at
+        collector_version=excluded.collector_version, updated_at=excluded.updated_at,
+        evidence_json=json_set(code_projects.evidence_json, '$.cycles', json_extract(excluded.evidence_json, '$.cycles'))
     `).run({
       project_id: p.projectId, root_path: p.rootPath, file_count: p.fileCount, symbol_count: p.symbolCount,
       langs_json: JSON.stringify(p.langs ?? {}), health_json: JSON.stringify(p.health ?? {}),
       map_json: JSON.stringify(p.map ?? {}), label: p.label ?? null, indexed_by: p.indexedBy ?? null,
       last_indexed_at: p.lastIndexedAt, collector_version: p.collectorVersion ?? null, now,
+      evidence_json: JSON.stringify(storedEvidence(p.map?.buckets?.cycles, [], [])),
     });
+  }
+
+  /** The stored evidence of each project that has it. */
+  codeEvidence(): Map<string, StoredEvidence> {
+    const rows = this.db.prepare(`SELECT project_id, evidence_json FROM code_projects WHERE evidence_json IS NOT NULL`)
+      .all() as Array<{ project_id: string; evidence_json: string }>;
+    return new Map(rows.map((r) => [r.project_id, JSON.parse(r.evidence_json) as StoredEvidence]));
+  }
+
+  /** Put the part that a write changed into the stored evidence. A project with none waits for `fillCodeEvidence`. */
+  private changeCodeEvidence(projectId: string, part: Partial<StoredEvidence>): void {
+    const own = this.db.prepare(`SELECT evidence_json FROM code_projects WHERE project_id = ? AND evidence_json IS NOT NULL`)
+      .get(projectId) as { evidence_json: string } | undefined;
+    if (!own) return;
+    this.db.prepare(`UPDATE code_projects SET evidence_json = ? WHERE project_id = ?`)
+      .run(JSON.stringify({ ...JSON.parse(own.evidence_json), ...part }), projectId);
+  }
+
+  codeProjectsWithoutEvidence(): string[] {
+    return (this.db.prepare(`SELECT project_id FROM code_projects WHERE evidence_json IS NULL ORDER BY last_indexed_at DESC`)
+      .all() as Array<{ project_id: string }>).map((r) => r.project_id);
+  }
+
+  fillCodeEvidence(projectId: string): boolean {
+    return this.db.transaction(() => {
+      const own = this.db.prepare(`SELECT map_json FROM code_projects WHERE project_id = ? AND evidence_json IS NULL`)
+        .get(projectId) as { map_json: string } | undefined;
+      if (!own) return false;
+      const findings = this.db.prepare(
+        `SELECT category, severity, rule, file, line, title FROM code_findings WHERE project_id = ? ORDER BY last_seen_at DESC`).all(projectId);
+      const hotspots = this.db.prepare(`SELECT file, churn, complexity, score FROM code_hotspots WHERE project_id = ?`).all(projectId);
+      const evidence = storedEvidence(safeJson<Partial<CodeMap>>(own.map_json, {}).buckets?.cycles, findings as never, hotspots as never);
+      this.db.prepare(`UPDATE code_projects SET evidence_json = ? WHERE project_id = ?`).run(JSON.stringify(evidence), projectId);
+      return true;
+    })();
   }
 
   getCodeProject(projectId: string): CodeProjectRow | null {
@@ -2205,7 +2245,7 @@ export class MemoryStore {
         VALUES (@id, @project_id, @category, @severity, @file, @line, @rule, @title, @snippet, @why, @agent_prompt, @status, @first_seen_at, @last_seen_at, @extra_json)
       `);
       const batchIds = codeFindingIds(projectId, items);
-      const seen = new Set<string>();
+      const kept = new Map<string, CodeFindingInput>();
       items.forEach((f, i) => {
         const id = f.id ?? batchIds[i];
         const carried = carriedById.get(id);
@@ -2216,7 +2256,7 @@ export class MemoryStore {
           first_seen_at: carried?.first_seen_at ?? now, last_seen_at: now,
           extra_json: JSON.stringify(f.extra ?? {}),
         });
-        seen.add(id);
+        kept.set(id, f);
       });
 
       // NO CARD MOVE HERE. `team_tasks` is a server-side table and does not
@@ -2225,9 +2265,11 @@ export class MemoryStore {
       // still built above because the carry-forward needs it.
       void remap;
 
+      this.changeCodeEvidence(projectId, findingsEvidence([...kept.values()]));
+
       // What was stored, not what was offered: the difference is exactly the
       // duplicates the collector emitted.
-      return seen.size;
+      return kept.size;
     });
     return tx(findings);
   }
@@ -2285,6 +2327,7 @@ export class MemoryStore {
         });
         n++;
       }
+      this.changeCodeEvidence(projectId, hotspotsEvidence([...new Map(items.map((h) => [h.file, h])).values()]));
       return n;
     });
     return tx(hotspots);

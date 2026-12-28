@@ -681,6 +681,9 @@ CREATE TABLE IF NOT EXISTS code_projects (
 -- Additive for databases created before collector_version existed (idempotent;
 -- lets the watch daemon re-derive projects indexed by an older collector).
 ALTER TABLE code_projects ADD COLUMN IF NOT EXISTS collector_version INTEGER;
+-- What the recommendations show of the project (StoredEvidence in core/code/recommendations.ts). Each write of an
+-- index keeps it current. NULL is a project from before the column: the worker fills it (services/evidence-fill.ts).
+ALTER TABLE code_projects ADD COLUMN IF NOT EXISTS evidence JSONB;
 
 CREATE TABLE IF NOT EXISTS code_findings (
   tenant        TEXT NOT NULL DEFAULT 'default',
@@ -702,7 +705,7 @@ CREATE TABLE IF NOT EXISTS code_findings (
   PRIMARY KEY (tenant, id)
 );
 CREATE INDEX IF NOT EXISTS idx_code_findings_proj ON code_findings(tenant, project_id, severity);
--- The counts of the findings of each project, and the newest of one kind (codeProjectSignals).
+-- The newest findings of one kind of a project (listCodeFindings).
 CREATE INDEX IF NOT EXISTS idx_code_findings_kind ON code_findings(tenant, project_id, category, severity, last_seen_at DESC);
 -- The newest findings of one severity in all projects (services/auto-tasks.ts).
 CREATE INDEX IF NOT EXISTS idx_code_findings_recent ON code_findings(tenant, severity, last_seen_at DESC);

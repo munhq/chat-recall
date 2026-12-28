@@ -335,24 +335,15 @@ async function dismissedRecs(
 type ProjectSignals = Omit<Awaited<ReturnType<Awaited<ReturnType<typeof createStore>>['codeProjectSignals']>>[number], 'sessionIds'>
   & { behavior: BehaviorSignal | undefined };
 
-// The findings, hotspots and outcomes of every project of a tenant are about
-// 10,000 rows. Two tools ask for them one after the other. The applied and the
-// dismissed ids are read again on each request.
-const projectSignals = new TenantTtlCache<ProjectSignals[]>(30_000);
-
 async function allProjectSignals(store: Awaited<ReturnType<typeof createStore>>): Promise<ProjectSignals[]> {
-  const cached = projectSignals.get();
-  if (cached) return cached;
   const rows = await store.codeProjectSignals();
   const interrupted = await interruptedSessions(rows.flatMap((r) => r.sessionIds));
-  const signals = rows.map(({ sessionIds, ...rest }) => ({
+  return rows.map(({ sessionIds, ...rest }) => ({
     ...rest,
     behavior: interrupted && sessionIds.length > 0
       ? { failedOrAbandoned: sessionIds.filter((id) => interrupted.has(id)).length, totalSessions: sessionIds.length }
       : undefined,
   }));
-  projectSignals.set(signals);
-  return signals;
 }
 
 // GET /api/code/recommendations?project= — behavior × code → actionable recommendations.

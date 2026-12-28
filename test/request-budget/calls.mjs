@@ -40,7 +40,8 @@ const PATHS = {
   'GET /api/code/hotspots': () => `/api/code/hotspots?project=${project}`,
   'GET /api/code/actions': () => `/api/code/actions?project=${project}`,
   'GET /api/code/summary': () => `/api/code/summary?project=${project}`,
-  'GET /api/code/recommendations': () => `/api/code/recommendations?project=${project}`,
+  // All projects: the request that reads the most. The reads for one project have routes of their own.
+  'GET /api/code/recommendations': () => '/api/code/recommendations?project=*',
   'GET /api/code/file-sessions': () => `/api/code/file-sessions?project=${project}&file=src/file-1.ts`,
   'POST /api/code/recommendations/:id/apply': (n) => `/api/code/recommendations/${codeRec(n)}/apply`,
   'POST /api/code/recommendations/:id/dismiss': (n) => `/api/code/recommendations/rec-${n}/dismiss`,

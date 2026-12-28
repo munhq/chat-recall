@@ -1348,6 +1348,38 @@ const httpServer = app.listen(PORT, HOST, () => {
     log.info('tail compaction enabled (server mode)');
   }
 
+  // Evidence fill (issue #86): store the evidence of a code project from before the column, so the
+  // recommendations of all projects include it. A server of the version before it can write one more
+  // such project during a deploy, so the pass also runs each hour.
+  if (isServerMode() && runWorkers) {
+    let fillInFlight = false;
+    const fillPass = async (): Promise<void> => {
+      if (fillInFlight || shutdownAbort.signal.aborted) return;
+      fillInFlight = true;
+      const run = job('evidence-fill', async () => {
+        try {
+          const { fillEvidenceAllTenants } = await import('./services/evidence-fill.js');
+          if (shutdownAbort.signal.aborted) return;
+          const r = await fillEvidenceAllTenants({ signal: shutdownAbort.signal });
+          if (r.filled > 0 || r.failed > 0) log.info(r, 'evidence fill pass');
+        } catch (err) {
+          if (shutdownAbort.signal.aborted) log.info('evidence fill pass stopped for shutdown');
+          else log.error({ err }, 'evidence fill pass failed');
+        } finally {
+          fillInFlight = false;
+        }
+      });
+      activeWorkers.add(run);
+      try { await run; } finally { activeWorkers.delete(run); }
+    };
+    const fillBoot = setTimeout(() => { void fillPass(); }, 5_000);
+    fillBoot.unref();
+    const fillInterval = setInterval(() => { void fillPass(); }, 60 * 60 * 1000);
+    fillInterval.unref();
+    workerTimers.push(fillBoot, fillInterval);
+    log.info('evidence fill enabled (server mode)');
+  }
+
   // Secret re-scan: run TODAY's rules over text we ALREADY store. Detection
   // has to happen client-side (we never receive unredacted text), so the one
   // gap that leaves is a device whose redactor missed something — the secret is

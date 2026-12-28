@@ -10,7 +10,6 @@
  */
 
 import { MemoryStore } from '../memory-store.js';
-import { PROJECT_ROWS, recommendationEvidence } from '../code/recommendations.js';
 import { isEmptyBatch, emptyCounts, type IngestBatch, type IngestCounts, type IngestMetaWriter, type IngestSideWriters } from './ingest-batch.js';
 import { messagesOf, TAIL_SOURCE_TYPE, tailRowId, tailStateOf, mergeEnvelopeWithTails, pageEnvelope, peekEnvelopeTail, markerTail, rebuildTailId, splitInRowRebuild, scanEnvelopeText, type EnvelopePage, type TailBody, type TailState } from './session-tails.js';
 
@@ -543,15 +542,20 @@ export class SqliteStore implements StorageDriver {
   async upsertCodeProject(...a: Args<'upsertCodeProject'>) { return this.inner.upsertCodeProject(...a); }
   async getCodeProject(...a: Args<'getCodeProject'>) { return this.inner.getCodeProject(...a); }
   async codeProjectSignals() {
-    return this.inner.listCodeProjects().map((project) => ({
-      project: { ...project, map: { buckets: { cycles: this.inner.getCodeProject(project.projectId)?.map?.buckets?.cycles ?? [] } } },
-      summary: this.inner.codeFindingsSummary(project.projectId),
-      ...recommendationEvidence(
-        this.inner.listCodeFindings(project.projectId, { limit: PROJECT_ROWS.findings }),
-        this.inner.listCodeHotspots(project.projectId, PROJECT_ROWS.hotspots)),
-      sessionIds: this.inner.listItemsByProjectId('session', project.projectId, 200).map((s) => s.id),
-    }));
+    const stored = this.inner.codeEvidence();
+    return this.inner.listCodeProjects().flatMap((project) => {
+      const own = stored.get(project.projectId);
+      if (!own) return [];
+      const { cycles, ...evidence } = own;
+      return [{
+        project: { ...project, map: { buckets: { cycles } } },
+        ...evidence,
+        sessionIds: this.inner.listItemsByProjectId('session', project.projectId, 200).map((s) => s.id),
+      }];
+    });
   }
+  async codeProjectsWithoutEvidence(...a: Args<'codeProjectsWithoutEvidence'>) { return this.inner.codeProjectsWithoutEvidence(...a); }
+  async fillCodeEvidence(...a: Args<'fillCodeEvidence'>) { return this.inner.fillCodeEvidence(...a); }
   async listCodeProjects(...a: Args<'listCodeProjects'>) { return this.inner.listCodeProjects(...a); }
   async setCodeProjectLabel(...a: Args<'setCodeProjectLabel'>) { return this.inner.setCodeProjectLabel(...a); }
   async deleteCodeProject(...a: Args<'deleteCodeProject'>) { return this.inner.deleteCodeProject(...a); }
