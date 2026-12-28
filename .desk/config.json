@@ -101,6 +101,17 @@
     },
     {
       "name": "cloud",
+      "verify": {
+        "deployment": {
+          "namespace": "chat-recall",
+          "names": [
+            "chat-recall",
+            "chat-recall-worker"
+          ],
+          "container": "chat-recall"
+        },
+        "timeoutMinutes": 10
+      },
       "image": "ghcr.io/munhq/chat-recall-cloud",
       "changeArg": "GIT_SHA",
       "secrets": [

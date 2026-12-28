@@ -52,6 +52,12 @@ the cluster polls for it.
 
 Exit code 0 means the live pods run the cloud image of that landing.
 
+desk makes the same check after each landing that builds the cloud image, and it
+needs no operator. The run `verify cloud` reads the pods of the Deployments that
+`images[].verify` of `.desk/config.json` names. It passes when each pod is ready
+and runs the digest that the landing pushed. `desk runs landing <seq> --wait`
+prints the result.
+
 ## 2. Does a new account see the plate?
 
 The sign-up form sends a 6-digit code by email, so a check cannot walk it. The
