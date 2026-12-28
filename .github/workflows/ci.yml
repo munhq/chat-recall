@@ -151,7 +151,17 @@ jobs:
       DATABASE_URL: postgres://chat_recall:ci_only_password@127.0.0.1:5432/chat_recall
       # The scripts of packages/server/src/data/shared-counters.ts run in a real Redis.
       TEST_REDIS_URL: redis://127.0.0.1:6379
+      # The queries of packages/server/src/data/client-events.ts run in a real ClickHouse.
+      TEST_CLICKHOUSE_URL: http://127.0.0.1:8123
     services:
+      clickhouse:
+        image: clickhouse/clickhouse-server:26.8.27.9
+        env:
+          CLICKHOUSE_SKIP_USER_SETUP: '1'
+        ports: ['8123:8123']
+        options: >-
+          --health-cmd "clickhouse-client --query 'SELECT 1'"
+          --health-interval 5s --health-timeout 5s --health-retries 20
       redis:
         image: redis:7-alpine
         ports: ['6379:6379']

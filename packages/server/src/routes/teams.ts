@@ -34,6 +34,8 @@ import { sensitiveLimiter } from '../middleware/rate-limit.js';
 import { featureRequired } from '../util/entitlements.js';
 import { tenantLimits } from '../util/billing.js';
 import { isDemoEmail } from '../auth/demo.js';
+import { openPgPool } from '@chat-recall/engine/core/store/pg-pool.js';
+import { deleteEvents } from '../data/client-events.js';
 import { timingSafeEqual } from 'node:crypto';
 
 const router = express.Router();
@@ -296,6 +298,8 @@ router.delete('/tenants/:slug', async (req, res) => {
   if (!(await adminOk(req, res))) return;
   const cp = await createControlPlane();
   try {
+    // First, so a purge that fails here can run again: the second call still finds the tenant.
+    await deleteEvents(await openPgPool(), req.params.slug);
     const deleted = await cp.deleteTenant(req.params.slug);
     if (!deleted) return res.status(404).json({ error: 'tenant not found' });
     res.json({ ok: true, deleted: req.params.slug });

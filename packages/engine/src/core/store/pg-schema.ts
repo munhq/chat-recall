@@ -777,6 +777,22 @@ ALTER TABLE client_events ADD COLUMN IF NOT EXISTS data JSONB NOT NULL DEFAULT '
 CREATE INDEX IF NOT EXISTS idx_client_events_tenant_ts ON client_events(tenant, ts DESC);
 CREATE INDEX IF NOT EXISTS idx_client_events_tenant_kind ON client_events(tenant, kind);
 
+-- The last report, the last heartbeat and the last failure of each device: one
+-- row for each device. The events themselves go to NATS and ClickHouse
+-- (server/src/data/client-events.ts).
+CREATE TABLE IF NOT EXISTS device_state (
+  tenant             TEXT NOT NULL DEFAULT 'default',
+  device_id          TEXT NOT NULL,
+  last_report_at     BIGINT NOT NULL,
+  last_heartbeat_at  BIGINT,
+  last_failure_at    BIGINT,
+  last_failure_kind  TEXT NOT NULL DEFAULT '',
+  last_failure_class TEXT NOT NULL DEFAULT '',
+  cli_version        TEXT NOT NULL DEFAULT '',
+  os                 TEXT NOT NULL DEFAULT '',
+  PRIMARY KEY (tenant, device_id)
+);
+
 -- ── Author attribution (team collaboration) ─────────────────────────────
 -- Who produced each row within a team (= tenant): author_sub = the Keycloak
 -- user that owns the syncing device (from agent_tokens.user_sub), author_device
@@ -1040,7 +1056,7 @@ BEGIN
     'summary_errors','compute_cache','session_outcome_cache','kg_entities','kg_triples',
     'wal_log','diary_entries','sync_intents','raw_sessions',
     'code_projects','code_findings','code_hotspots','code_actions',
-    'client_events','team_tasks','team_task_comments','live_sessions','session_messages',
+    'client_events','device_state','team_tasks','team_task_comments','live_sessions','session_messages',
     'team_installs','vault_uploads','toolkit_presence'
   ] LOOP
     -- IDEMPOTENT: only configure a table that isn't already locked down. The
@@ -1144,6 +1160,20 @@ BEGIN
      AND NOT EXISTS (SELECT 1 FROM pg_policies
                       WHERE tablename = 'client_events' AND policyname = 'cockpit_read_all') THEN
     EXECUTE 'CREATE POLICY cockpit_read_all ON client_events FOR SELECT TO cockpit USING (true)';
+  END IF;
+END $$;
+
+-- ── The copy of client_events ────────────────────────────────────────────
+-- The copy to ClickHouse
+-- (server/src/services/client-events-copy.ts) reads the rows of all workspaces,
+-- also those of a workspace that was deleted. This policy permits that read in a
+-- transaction that sets app.copy_client_events, and it permits no write.
+DO $$
+BEGIN
+  IF EXISTS (SELECT 1 FROM pg_policies WHERE tablename = 'client_events' AND policyname = 'tenant_isolation')
+     AND NOT EXISTS (SELECT 1 FROM pg_policies WHERE tablename = 'client_events' AND policyname = 'copy_read_all') THEN
+    EXECUTE $p$CREATE POLICY copy_read_all ON client_events FOR SELECT
+               USING (current_setting('app.copy_client_events', true) = 'on')$p$;
   END IF;
 END $$;
 

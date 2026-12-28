@@ -28,6 +28,7 @@ import { edition } from '../util/mode.js';
 import { billingEnabled } from '../util/billing.js';
 import { queryBudgetMetrics } from '@munhq/data-kit/budget';
 import { job } from '../data/rules.js';
+import { eventStore, failureCounts, FLEET_FAILURE_KINDS, readDeviceStates, type DeviceStateRow } from '../data/client-events.js';
 import {
   registry,
   gUp, gSessions, gChunks, gRawSessions, gSecretFindings, gSecretFindingsVerified, gTenants,
@@ -173,15 +174,13 @@ async function collectCapacity(pool: any, slugs: string[]) {
 }
 
 /**
- * Fleet health from client_events — failures reported, and collectors that
- * stopped reporting at all. client_events carries no user content — kind,
- * tool, CLI version, OS, an opaque device id and a redacted message.
+ * Fleet health — failures reported, and collectors that stopped reporting at all.
  *
- * Summed per tenant inside each tenant's RLS context, like collectCapacity.
- * client_events is RLS-scoped by `app.tenant`, and the server's role is subject
- * to RLS. One cross-tenant read with no tenant set saw no rows, so active,
- * stale and every failure count read 0. A device reports under one tenant, so
- * the per-tenant device counts add up.
+ * The failures come from the events in ClickHouse. A server with no event store
+ * counts the devices whose last failure is in the window. The active and the
+ * stale devices come from `device_state`, one row for each device. The table is
+ * RLS-scoped by `app.tenant`, so each tenant is read in its own context, like
+ * collectCapacity. A device reports under one tenant, so the counts add up.
  *
  * A dead collector cannot report its own death, so `stale` is measured by
  * ABSENCE: a device that reported inside the last 7 days and has said nothing
@@ -190,64 +189,56 @@ async function collectCapacity(pool: any, slugs: string[]) {
  */
 export async function collectFleetHealth(pool: any, slugs: string[]): Promise<{ failures: Record<string, number>; active: number; stale: number }> {
   const now = Date.now();
-  const day = 24 * 60 * 60 * 1000;
-  const failures: Record<string, number> = {};
-  let active = 0, stale = 0;
+  const states: DeviceStateRow[] = [];
+  let failures: Record<string, number> = {};
   try {
     for (const t of slugs) {
-      let f: { rows: Array<{ kind: string; n: number }> };
-      let d: { rows: Array<{ active: string; stale: string }> };
       try {
-        f = await tenantQuery(pool, t,
-          `SELECT kind, count(*)::int AS n FROM client_events
-            WHERE tenant=$1 AND ts > $2
-              AND kind IN ('auto_update_failed','breaker_trip','target_failure','mcp_crash','oversized_session')
-            GROUP BY kind`, [t, now - day], { lockTimeoutMs: METRICS_LOCK_TIMEOUT_MS });
-
-        // Two windows, because two kinds of device report differently.
-        //
-        // A collector on a version that sends collector_heartbeat beats every 5
-        // minutes whether or not it had work, so 30 minutes of silence is already
-        // a fault. One on an older version is only heard from when a sync happens,
-        // so it needs a window wide enough for a closed laptop -- 6 hours -- and
-        // that wait is the reason the heartbeat exists.
-        //
-        // last_beat is NULL for a device that has never sent one, and the CASE
-        // puts it on the older, wider rule rather than alerting immediately.
-        // Every parameter here is REFERENCED. Postgres cannot infer a type for one
-        // that is not, so a spare in the array fails the whole statement with
-        // 42P18 "could not determine data type of parameter $N" — which this query
-        // did, on every scrape, for as long as the pod had been up. Fleet health
-        // was never recorded and the only sign was a warn line the catch below
-        // swallowed by design.
-        d = await tenantQuery(pool, t,
-          `SELECT
-             count(*) FILTER (WHERE last_ts > $2) AS active,
-             count(*) FILTER (
-               WHERE last_ts > $4
-                 AND CASE WHEN last_beat IS NOT NULL THEN last_beat <= $5 ELSE last_ts <= $3 END
-             ) AS stale
-           FROM (SELECT device_id,
-                        max(ts) AS last_ts,
-                        max(ts) FILTER (WHERE kind = 'collector_heartbeat') AS last_beat
-                   FROM client_events WHERE tenant=$1 AND device_id <> '' GROUP BY device_id) d`,
-          [t, now - day, now - 6 * 60 * 60 * 1000, now - 7 * day, now - 30 * 60 * 1000],
-          { lockTimeoutMs: METRICS_LOCK_TIMEOUT_MS });
+        states.push(...await readDeviceStates(pool, t, { lockTimeoutMs: METRICS_LOCK_TIMEOUT_MS }));
       } catch (e) {
         if (!isLockContention(e)) throw e;
         log.warn({ tenant: t }, 'fleet health: skipped a tenant waiting on a lock');
-        continue;
       }
-      for (const r of f.rows) failures[r.kind] = (failures[r.kind] ?? 0) + Number(r.n);
-      active += Number(d.rows[0]?.active ?? 0);
-      stale += Number(d.rows[0]?.stale ?? 0);
     }
+    failures = eventStore() ? await failureCounts(now - DAY_MS) : lastFailureCounts(states, now);
   } catch (e) {
     // Never void a scrape for this. Capacity and pool gauges are the ones that
     // page; fleet health is a diagnosis aid and can be a tick late.
     log.warn({ err: e }, 'fleet health: skipped this scrape');
   }
-  return { failures, active, stale };
+  return { failures, ...countCollectors(states, now) };
+}
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+/** The devices whose last failure is in the last 24 hours, by the kind of that failure. */
+export function lastFailureCounts(states: DeviceStateRow[], now: number): Record<string, number> {
+  const out: Record<string, number> = {};
+  for (const s of states) {
+    if (s.lastFailureAt == null || s.lastFailureAt <= now - DAY_MS || !FLEET_FAILURE_KINDS.includes(s.lastFailureKind)) continue;
+    out[s.lastFailureKind] = (out[s.lastFailureKind] ?? 0) + 1;
+  }
+  return out;
+}
+
+/**
+ * Two windows, because two kinds of device report differently.
+ *
+ * A collector on a version that sends collector_heartbeat beats every 5 minutes
+ * whether or not it had work, so 30 minutes of silence is already a fault. One on
+ * an older version is only heard from when a sync happens, so it needs a window
+ * wide enough for a closed laptop: 6 hours.
+ */
+export function countCollectors(states: DeviceStateRow[], now: number): { active: number; stale: number } {
+  let active = 0, stale = 0;
+  for (const s of states) {
+    if (s.lastReportAt > now - DAY_MS) active++;
+    const silent = s.lastHeartbeatAt != null
+      ? s.lastHeartbeatAt <= now - 30 * 60 * 1000
+      : s.lastReportAt <= now - 6 * 60 * 60 * 1000;
+    if (s.lastReportAt > now - 7 * DAY_MS && silent) stale++;
+  }
+  return { active, stale };
 }
 
 /**

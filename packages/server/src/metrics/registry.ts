@@ -130,7 +130,7 @@ export const gTenants = new Gauge({ name: 'chatrecall_tenants_total', help: 'Pro
 
 /* ── Fleet health ─────────────────────────────────────────────────────────────
  *
- * client_events has carried this all along and nothing read it. A collector
+ * The reports of the collectors carried this all along and nothing read them. A collector
  * that dies stops sending; a CLI that cannot upgrade says so every time it
  * tries. On the day these gauges were written the table held 4,204
  * auto_update_failed rows, three CLI versions were live in one person's own

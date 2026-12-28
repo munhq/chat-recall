@@ -490,11 +490,14 @@ e2e/                     Playwright tests for the dashboard
 | Large bodies: the session archives and the conversation bodies | An S3 bucket, with the key in PostgreSQL | PostgreSQL |
 | Rate limits, summary leases and the vectors of recent searches | Redis or Dragonfly (`REDIS_URL`) | The process, and locks of PostgreSQL for the leases |
 | The cost of the requests and the state of the connections | Prometheus, from `GET /metrics` | The newest samples in the process |
-| The reports of the collectors (`client_events`) | PostgreSQL now. They are events, and munhq/chat-recall#77 moves them to NATS and ClickHouse | |
+| The events: each failure and each measurement that a collector reports | NATS JetStream (`NATS_URL`), then the ClickHouse table `events` (`CLICKHOUSE_URL`) | The device page and the metrics show the last failure of each device |
+| The state of a device: its last report, its last heartbeat and its last failure | PostgreSQL (`device_state`, one row for each device) | The server does not start |
 
 Diffs, outcomes and commits are records too: the CLI makes them from the files and the git history of your machine, and the server cannot make them again.
 
-The comment of each table names its class. The check `sh scripts/data-policy.sh` makes the tables in an empty database and compares each class with the stores that it can use. `data-policy.json` holds the open exceptions.
+The table `client_events` in PostgreSQL gets a copy of each event, because the operator dashboard still reads it there. No page of this server reads the table. The server compares the rows of each day with ClickHouse, sends the rows that are absent there, and logs both numbers. munhq/chat-recall#77 stops this copy.
+
+The comment of each table names its class. The check `sh scripts/data-policy.sh` makes the tables in an empty database and compares each class with the stores that it can use. `data-policy.json` names the sources of the schema and holds the exception of `client_events`.
 
 Two extension points, both registry-driven:
 

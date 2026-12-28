@@ -22,7 +22,7 @@
 import { createHash, randomBytes } from 'crypto';
 import Database from 'better-sqlite3';
 import { resolveBackend, type CreateStoreOptions } from './index.js';
-import { openPgPool, ensurePgSchema, tenantQuery } from './pg-pool.js';
+import { openPgPool, ensurePgSchema, tenantQuery, tenantTx } from './pg-pool.js';
 import { getCacheDbPath } from '../paths.js';
 
 const sha256 = (s: string) => createHash('sha256').update(s).digest('hex');
@@ -1365,21 +1365,19 @@ class PgControlPlane implements ControlPlane {
   async deleteTenant(tenant: string): Promise<boolean> {
     const exists = (await this.q(`SELECT 1 FROM tenants WHERE tenant = $1`, [tenant]))[0];
     if (!exists) return false;
-    // Tenant-scoped data tables (these all carry a `tenant` column in pg).
-    // Connection role is the table owner / superuser-ish migrator, but rows
-    // are deleted with an explicit predicate — no GUC games needed since we
-    // bypass tenantQuery on purpose for this admin operation.
-    for (const t of [
-      'memory_metadata', 'memory_links', 'content_cache', 'kv_store', 'memory_chunks',
-      'secret_findings', 'secret_rules', 'secret_dismissals', 'session_metadata',
-      'summary_errors', 'compute_cache', 'session_outcome_cache', 'kg_entities',
-      'kg_triples', 'wal_log', 'diary_entries', 'team_tasks', 'team_task_comments',
-      'live_sessions', 'session_messages',
-    ]) {
-      // FORCE RLS applies to the owner too — scope the GUC to this tenant so
-      // the policy permits the delete.
-      await tenantQuery(this.pool, tenant, `DELETE FROM ${t} WHERE tenant = $1`, [tenant]);
-    }
+    // The tables of the workspace, in one transaction: all rows go, or none. FORCE
+    // RLS applies to the owner too, and the transaction has the scope of this tenant.
+    await tenantTx(this.pool, tenant, async (client) => {
+      for (const t of [
+        'memory_metadata', 'memory_links', 'content_cache', 'kv_store', 'memory_chunks',
+        'secret_findings', 'secret_rules', 'secret_dismissals', 'session_metadata',
+        'summary_errors', 'compute_cache', 'session_outcome_cache', 'kg_entities',
+        'kg_triples', 'wal_log', 'diary_entries', 'team_tasks', 'team_task_comments',
+        'live_sessions', 'session_messages', 'device_state',
+      ]) {
+        await client.query(`DELETE FROM ${t} WHERE tenant = $1`, [tenant]); // desk: allow Q-PERF-5 the list of tables is fixed, and the database stops a statement after 30 s, so each table has its own
+      }
+    });
     try { await tenantQuery(this.pool, tenant, `DELETE FROM memory_vectors WHERE tenant = $1`, [tenant]); } catch { /* table absent without pgvector */ }
     // Control-plane rows (not RLS-walled).
     await this.q(`DELETE FROM agent_tokens     WHERE tenant = $1`, [tenant]);

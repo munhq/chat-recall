@@ -124,9 +124,10 @@ export const STORE_TABLE_CLASSES: Record<string, TableClass> = {
   code_actions: { class: 'record', text: 'The proposed actions for a project' },
   client_events: {
     class: 'event',
-    retention: 'forever, the rows stay until they are in ClickHouse',
-    text: 'The failures and the measurements that a CLI or an MCP server reports',
+    retention: 'forever, the rows stay until the owner approves the removal of the table',
+    text: 'The failures and the measurements that a CLI or an MCP server reports. ClickHouse has each row too',
   },
+  device_state: { class: 'record', retention: 'forever, the table has one row for each device', text: 'The last report, the last heartbeat and the last failure of each device' },
   toolkit_presence: { class: 'record', retention: 'forever, a row goes when the device no longer has the item', text: 'The devices that have a skill, a command or a server' },
   team_project_shares: { class: 'record', retention: 'forever, a row goes when the person stops the share', text: 'The projects that a member shares with a team' },
   team_tasks: { class: 'record', text: 'The cards of the task board' },

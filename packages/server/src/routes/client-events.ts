@@ -8,9 +8,14 @@
  * On the SaaS this gives per-customer failure visibility; on self-host it stays
  * on the operator's own server. No transcript content or file paths — just the
  * error class + a redacted message + CLI/OS/version.
+ *
+ * Each event goes to NATS and then to ClickHouse, and Postgres keeps the last
+ * state of each device (data/client-events.ts). The table client_events gets the
+ * event too, because the cockpit reads its rows there.
  */
 import express from 'express';
-import { openPgPool, tenantQuery } from '@chat-recall/engine/core/store/pg-pool.js';
+import { openPgPool } from '@chat-recall/engine/core/store/pg-pool.js';
+import { deleteEvents, recentEvents, saveEvents, type ClientEvent } from '../data/client-events.js';
 import { isEntitled } from '../util/billing.js';
 
 const router = express.Router();
@@ -70,22 +75,27 @@ router.post('/', async (req, res) => {
   // ingested before this was attributed to nobody, which made the whole table
   // useless for answering "which machine is broken?".
   const authDevice = req.authorDevice || (req.userId?.startsWith('device:') ? req.userId.slice('device:'.length) : '');
+  const accepted: ClientEvent[] = [];
+  const now = Date.now();
+  for (const e of events) {
+    // The kind is a part of the subject of the stream, which has letters, digits, `_` and `-`.
+    const kind = clip(e?.kind, 64).replace(/[^\w-]+/g, '_');
+    if (!kind) continue;
+    accepted.push({
+      // A clock that runs ahead would hold the state of the device at a time that no later report reaches.
+      ts: Number(e.ts) > 0 && Number(e.ts) <= now ? Math.trunc(Number(e.ts)) : now,
+      kind,
+      tool: clip(e.tool, 64),
+      cli_version: clip(e.cliVersion, 32),
+      os: clip(e.os, 32),
+      device_id: clip(authDevice, 64) || clip(e.deviceId, 64),
+      message: clip(e.message, 2000),
+      data: measurements(e),
+    });
+  }
   try {
-    const rows = events.filter((e) => clip(e?.kind, 64)).map((e) => ({
-      ts: Number(e.ts) || Date.now(), kind: clip(e.kind, 64), tool: clip(e.tool, 64),
-      cli_version: clip(e.cliVersion, 32), os: clip(e.os, 32), device_id: clip(authDevice, 64) || clip(e.deviceId, 64),
-      message: clip(e.message, 2000), data: measurements(e),
-    }));
-    if (rows.length > 0) {
-      await tenantQuery(
-        await openPgPool(), tenant,
-        `INSERT INTO client_events (tenant, ts, kind, tool, cli_version, os, device_id, message, data)
-         SELECT $1, e.* FROM jsonb_to_recordset($2::jsonb)
-           AS e(ts bigint, kind text, tool text, cli_version text, os text, device_id text, message text, data jsonb)`,
-        [tenant, JSON.stringify(rows)],
-      );
-    }
-    res.json({ ok: true, ingested: rows.length });
+    if (accepted.length > 0) await saveEvents(await openPgPool(), tenant, accepted);
+    res.json({ ok: true, ingested: accepted.length });
   } catch (error) {
     res.status(500).json({ error: error instanceof Error ? error.message : 'client-events ingest failed' });
   }
@@ -98,13 +108,7 @@ router.get('/', async (req, res) => {
   const limit = Math.min(500, Math.max(1, parseInt(String(req.query.limit ?? '100'), 10) || 100));
   const kind = typeof req.query.kind === 'string' ? req.query.kind : null;
   try {
-    const pool = await openPgPool();
-    const sql =
-      `SELECT ts, kind, tool, cli_version, os, device_id, message, data
-         FROM client_events WHERE tenant=$1 ${kind ? 'AND kind=$2' : ''}
-        ORDER BY ts DESC LIMIT ${limit}`;
-    const r = await tenantQuery(pool, tenant, sql, kind ? [tenant, kind] : [tenant]);
-    res.json({ events: r.rows });
+    res.json({ events: await recentEvents(await openPgPool(), tenant, limit, kind) });
   } catch (error) {
     res.status(500).json({ error: error instanceof Error ? error.message : 'client-events list failed' });
   }
@@ -119,9 +123,7 @@ router.delete('/', async (req, res) => {
   const kind = typeof req.query.kind === 'string' ? req.query.kind : '';
   if (!kind) return res.status(400).json({ error: 'kind query param required (refusing to wipe all events)' });
   try {
-    const pool = await openPgPool();
-    const r = await tenantQuery(pool, tenant, `DELETE FROM client_events WHERE tenant=$1 AND kind=$2`, [tenant, kind]);
-    res.json({ ok: true, deleted: r.rowCount ?? 0 });
+    res.json({ ok: true, deleted: await deleteEvents(await openPgPool(), tenant, kind) });
   } catch (error) {
     res.status(500).json({ error: error instanceof Error ? error.message : 'client-events delete failed' });
   }

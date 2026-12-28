@@ -306,3 +306,20 @@ describe('a device behind the server it syncs to', () => {
     expect(compareCliVersions('dev', '0.0.0')).toBe(0);
   });
 });
+
+describe('a server with no event store', () => {
+  const state = {
+    deviceId: 'laptop', lastReportAt: NOW, lastHeartbeatAt: NOW, lastFailureAt: NOW - 3 * 3_600_000,
+    lastFailureKind: 'breaker_trip', lastFailureClass: 'dns', cliVersion: '1.2.3', os: 'linux',
+  };
+  const warningsOf = (s: typeof state) =>
+    classifyDevice(dev(), act(), [src({ decision: 'primary' })], NOW, undefined, null, s).warnings;
+
+  test('names the last failure of the device', () => {
+    expect(warningsOf(state)).toEqual(['last problem this device reported: breaker trip (dns), 3 hours ago']);
+  });
+
+  test('a failure from before the window is no warning', () => {
+    expect(warningsOf({ ...state, lastFailureAt: NOW - 8 * DAY })).toEqual([]);
+  });
+});

@@ -7,6 +7,7 @@
 import './otel-start.js';
 // Second: it registers the clients of Postgres and Redis, before a file below can open a store.
 import './data/register.js';
+import { closeEvents } from './data/clients.js';
 import { captureError } from '@munhq/otel-kit/errors';
 import { setupExpress } from '@munhq/data-kit/express';
 import express from 'express';
@@ -1313,6 +1314,35 @@ const httpServer = app.listen(PORT, HOST, () => {
     log.info('self-heal sweep enabled (server mode)');
   }
 
+  // The rows of client_events go to ClickHouse, and device_state is filled from
+  // them. A pass also sends the rows that the stream did not take.
+  if (isServerMode() && runWorkers) {
+    const COPY_MS = 5 * 60 * 1000;
+    let copyInFlight = false;
+    const copyPass = async (): Promise<void> => {
+      if (copyInFlight || shutdownAbort.signal.aborted) return;
+      copyInFlight = true;
+      const run = job('client-events-copy', async () => {
+        try {
+          const { copyClientEvents } = await import('./services/client-events-copy.js');
+          const r = await copyClientEvents({ signal: shutdownAbort.signal });
+          if (r.state === 'no-table' || r.state === 'seeded') clearInterval(copyInterval);
+        } catch (err) {
+          log.error({ err }, 'the copy of client_events failed');
+        } finally {
+          copyInFlight = false;
+        }
+      });
+      activeWorkers.add(run);
+      try { await run; } finally { activeWorkers.delete(run); }
+    };
+    const copyBoot = setTimeout(() => { void copyPass(); }, 15_000);
+    copyBoot.unref();
+    const copyInterval = setInterval(() => { void copyPass(); }, COPY_MS);
+    copyInterval.unref();
+    workerTimers.push(copyBoot, copyInterval);
+  }
+
   // Tail compaction (issue #27): merge the segments of an idle session back into
   // its base, one session at a time, so reads stay cheap.
   if (isServerMode() && runWorkers) {
@@ -1483,6 +1513,7 @@ async function shutdown(signal: string): Promise<void> {
     httpServer.close(() => resolve());
   });
   await Promise.allSettled([httpClosed, ...activeWorkers]);
+  try { await closeEvents(); } catch (err) { log.warn({ err }, 'shutdown: the event stream did not close'); }
   try { await closePgPools(); } catch (err) { log.warn({ err }, 'shutdown: pool close failed'); }
   log.info('shutdown: complete');
   process.exit(0);

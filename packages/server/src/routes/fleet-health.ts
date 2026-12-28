@@ -21,12 +21,18 @@
  * decision, and what CLI it is on — plus explicit WARNINGS, because a number the
  * reader has to interpret is a number that gets skipped.
  *
- * Read-only and cheap: one control-plane query, one aggregate, one settings read.
+ * Read-only: one control-plane query, one aggregate, one settings read, one row for
+ * each device from `device_state`, and the counts of 7 days from ClickHouse.
  */
 
 import express from 'express';
 import { createControlPlane, createStore } from '../imports.js';
 import { cliRelease } from '../util/cli-release.js';
+import { openPgPool } from '@chat-recall/engine/core/store/pg-pool.js';
+import { createLogger } from '@chat-recall/engine/core/logger.js';
+import { clickhouseRows, eventStore, readDeviceStates, type DeviceStateRow } from '../data/client-events.js';
+
+const log = createLogger('fleet-health');
 
 /**
  * Turn one device's raw facts into health + warnings. PURE and exported so the
@@ -41,6 +47,8 @@ export function classifyDevice(
   telemetry?: DeviceTelemetry,
   /** The CLI release this server ships, for the version-drift warning. */
   offeredCli?: string | null,
+  /** The last report of the device, from `device_state`. */
+  state?: DeviceStateRow,
 ): DeviceHealth {
   const mine = reported.filter((s) => (s.device || '') === d.deviceId);
   const folders = {
@@ -143,6 +151,13 @@ export function classifyDevice(
       );
     }
   }
+  // A server with no event store has no counts. The last failure of the device
+  // is in `device_state`, so the page still names it.
+  if (!telemetry && state?.lastFailureAt != null && now - state.lastFailureAt <= TELEMETRY_WINDOW_MS) {
+    const what = state.lastFailureKind.replace(/_/g, ' ');
+    const why = state.lastFailureClass ? ` (${state.lastFailureClass.replace(/_/g, ' ')})` : '';
+    warnings.push(`last problem this device reported: ${what}${why}, ${ago(now - state.lastFailureAt)}`);
+  }
   // VERSION DRIFT, the failure that hides behind every other one: a device
   // running old code has already missed whatever the newer releases fixed, and
   // no amount of correct telemetry from it can say so. Compared against what
@@ -167,6 +182,13 @@ export function classifyDevice(
   };
 }
 
+function ago(ms: number): string {
+  const hours = Math.floor(ms / 3_600_000);
+  if (hours < 1) return 'less than an hour ago';
+  const [n, unit] = hours < 48 ? [hours, 'hour'] : [Math.floor(hours / 24), 'day'];
+  return `${n} ${unit}${n === 1 ? '' : 's'} ago`;
+}
+
 /**
  * Compare two dotted release numbers. -1 / 0 / 1, numeric per segment.
  *
@@ -188,102 +210,98 @@ export function compareCliVersions(a: string, b: string): number {
 
 /** How far back a device's self-reported telemetry is worth believing. */
 const TELEMETRY_WINDOW_MS = 7 * 24 * 60 * 60 * 1000;
+/** The points of the scan-time trend of one device. */
+const RECENT_SCANS = 12;
+
+const EMPTY_TELEMETRY: DeviceTelemetry = {
+  breakerTrips: 0, failuresByClass: {}, worstFailureStreak: 0, breakerTripsAllLocal: false,
+  autoUpdateProblems: 0, oversizedSessions: 0, oversizedWorstMb: 0, rssPeakMb: null, lastScanMs: null, recentScanMs: [],
+};
+
+/** The measurement `name` of an event in ClickHouse, as a whole number. */
+const measured = (name: string): string => `toInt64(JSONExtractFloat(properties, 'data', '${name}'))`;
+const DEVICE = `JSONExtractString(properties, 'device_id')`;
+// A device can send a report late, so `ts` decides. `event_time` is never before it, and the table is ordered by it.
+const IN_WINDOW = `user_id = {tenant:String} AND event_time >= fromUnixTimestamp64Milli({since:Int64})
+         AND JSONExtractInt(properties, 'ts') >= {since:Int64}`;
 
 /**
- * Per-device collector telemetry from client_events.
+ * Per-device collector telemetry, counted in ClickHouse (data/client-events.ts).
+ * A server with no event store has none.
  *
- * One query, grouped in SQL, because a busy tenant has tens of thousands of rows
- * and the interesting values are counts and maxima rather than the rows.
+ * Grouped in SQL, because a busy tenant has tens of thousands of rows and the
+ * interesting values are counts and maxima.
  */
-async function collectorTelemetryByDevice(tenant: string): Promise<Map<string, DeviceTelemetry>> {
-  const { openPgPool, tenantQuery } = await import('@chat-recall/engine/core/store/pg-pool.js');
-  const pool = await openPgPool();
-  const since = Date.now() - TELEMETRY_WINDOW_MS;
+export async function collectorTelemetryByDevice(tenant: string): Promise<Map<string, DeviceTelemetry>> {
   const out = new Map<string, DeviceTelemetry>();
+  if (!eventStore()) return out;
+  const params = { tenant, since: Date.now() - TELEMETRY_WINDOW_MS };
+  // Failure classes are a second grouping (by device AND class): the set of
+  // classes grows, and a new class needs no change here.
+  const [rows, byClass] = await Promise.all([
+    clickhouseRows(`
+      SELECT ${DEVICE} AS device,
+             countIf(name = 'breaker_trip') AS breaker_trips,
+             -- The collector reports local:1 for a private/LAN target. The count of
+             -- the other trips lets the warning say "a server on your own network".
+             countIf(name = 'breaker_trip' AND ${measured('local')} <> 1) AS breaker_trips_remote,
+             countIf(name IN ('auto_update_failed', 'auto_update_skipped')) AS auto_update_problems,
+             -- DISTINCT SESSIONS. The report repeats on every walk while a transcript
+             -- stays oversized, and a count of the events showed one 117MB session as
+             -- 38 of them. dedupeKey is a non-reversible per-session mark. A collector
+             -- that predates it sends none, and those rows fall back to size+tool.
+             uniqExactIf(
+               if(JSONHas(properties, 'data', 'dedupeKey'),
+                  JSONExtractString(properties, 'data', 'dedupeKey'),
+                  concat(if(JSONHas(properties, 'data', 'mb'), toString(${measured('mb')}), '?'),
+                         ':', JSONExtractString(properties, 'tool'))),
+               name = 'oversized_session') AS oversized,
+             maxIf(${measured('mb')}, name = 'oversized_session') AS oversized_worst_mb,
+             countIf(name = 'sync_walk' AND JSONHas(properties, 'data', 'rssPeakMb')) AS rss_reports,
+             maxIf(${measured('rssPeakMb')}, name = 'sync_walk') AS rss_peak_mb,
+             arrayMap(x -> x.2, arraySlice(arraySort(groupArrayIf(
+               (JSONExtractInt(properties, 'ts'), ${measured('scanMs')}),
+               name = 'sync_walk' AND JSONHas(properties, 'data', 'scanMs'))), -${RECENT_SCANS})) AS recent_scan_ms
+        FROM events
+       WHERE ${IN_WINDOW} AND device <> ''
+       GROUP BY device`, params),
+    clickhouseRows(`
+      SELECT ${DEVICE} AS device,
+             if(JSONExtractString(properties, 'data', 'errorClass') = '', 'other',
+                JSONExtractString(properties, 'data', 'errorClass')) AS error_class,
+             count() AS n,
+             -- The streak is where the severity lives: 828 trips against one target
+             -- with a run of 109 consecutive failures is ONE box that is off.
+             max(${measured('failures')}) AS streak
+        FROM events
+       WHERE ${IN_WINDOW} AND device <> ''
+         AND name IN ('target_failure', 'breaker_trip', 'sync_error', 'auth_error')
+       GROUP BY device, error_class`, params),
+  ]);
 
-  const rows = await tenantQuery(pool, tenant, `
-    SELECT device_id,
-           count(*) FILTER (WHERE kind = 'breaker_trip')::int        AS breaker_trips,
-           -- The collector reports local:1 for a private/LAN target. Counting the
-           -- trips that were NOT local is what lets the warning say "a server on
-           -- your own network" instead of implying the whole fleet is down.
-           count(*) FILTER (WHERE kind = 'breaker_trip'
-                              AND COALESCE(data->>'local','0') <> '1')::int
-                                                                     AS breaker_trips_remote,
-           count(*) FILTER (WHERE kind IN ('auto_update_failed','auto_update_skipped'))::int
-                                                                     AS auto_update_problems,
-           -- DISTINCT SESSIONS, not events. This repeats on every walk while a
-           -- transcript stays oversized, so count(*) reported one 117MB session
-           -- as 38 of them, and the reader concluded 38 transcripts were losing
-           -- their archive.
-           --
-           -- dedupeKey is a non-reversible per-session mark. A collector that
-           -- predates it sends none, and those rows fall back to size+tool: two
-           -- reports of a 117MB OpenCode session are one session far more often
-           -- than they are two. That fallback can UNDERCOUNT two genuinely
-           -- same-size sessions, which is the right way round to be wrong here —
-           -- the warning's job is "some transcripts are not archived, the worst
-           -- is 117MB", and a 38x overcount got that fact wrong.
-           count(DISTINCT COALESCE(
-                   data->>'dedupeKey',
-                   COALESCE(data->>'mb','?') || ':' || COALESCE(tool,'')))
-             FILTER (WHERE kind = 'oversized_session')::int          AS oversized,
-           max((data->>'mb')::int) FILTER (WHERE kind = 'oversized_session') AS oversized_worst_mb,
-           max((data->>'rssPeakMb')::int) FILTER (WHERE kind = 'sync_walk')  AS rss_peak_mb,
-           (array_agg((data->>'scanMs')::int ORDER BY ts DESC)
-              FILTER (WHERE kind = 'sync_walk' AND data ? 'scanMs'))[1]      AS last_scan_ms
-      FROM client_events
-     WHERE tenant = $1 AND ts >= $2 AND device_id <> ''
-     GROUP BY device_id
-  `, [tenant, since]);
-
-  for (const r of rows.rows as Array<Record<string, unknown>>) {
-    out.set(String(r.device_id), {
-      breakerTrips: Number(r.breaker_trips) || 0,
+  for (const r of rows) {
+    const trips = Number(r.breaker_trips);
+    const recentScanMs = (r.recent_scan_ms as unknown[]).map(Number);
+    out.set(String(r.device), {
+      ...EMPTY_TELEMETRY,
+      breakerTrips: trips,
       failuresByClass: {},
-      worstFailureStreak: 0,
-      breakerTripsAllLocal: (Number(r.breaker_trips) || 0) > 0
-        && (Number(r.breaker_trips_remote) || 0) === 0,
-      autoUpdateProblems: Number(r.auto_update_problems) || 0,
-      oversizedSessions: Number(r.oversized) || 0,
-      oversizedWorstMb: Number(r.oversized_worst_mb) || 0,
-      rssPeakMb: r.rss_peak_mb == null ? null : Number(r.rss_peak_mb),
-      lastScanMs: r.last_scan_ms == null ? null : Number(r.last_scan_ms),
-      recentScanMs: Array.isArray(r.recent_scan_ms)
-        ? (r.recent_scan_ms as unknown[]).map(Number).filter((n) => Number.isFinite(n)).reverse()
-        : [],
+      breakerTripsAllLocal: trips > 0 && Number(r.breaker_trips_remote) === 0,
+      autoUpdateProblems: Number(r.auto_update_problems),
+      oversizedSessions: Number(r.oversized),
+      oversizedWorstMb: Number(r.oversized_worst_mb),
+      rssPeakMb: Number(r.rss_reports) ? Number(r.rss_peak_mb) : null,
+      lastScanMs: recentScanMs.at(-1) ?? null,
+      recentScanMs,
     });
   }
-
-  // Failure classes are a second grouping (by device AND class), so they are
-  // fetched separately rather than pivoted into fixed columns — the set of
-  // classes grows, and a column per class would need a migration to learn one.
-  const byClass = await tenantQuery(pool, tenant, `
-    SELECT device_id,
-           COALESCE(NULLIF(data->>'errorClass',''), 'other') AS error_class,
-           count(*)::int AS n,
-           -- The streak is where the severity lives: 828 trips against one target
-           -- with a run of 109 consecutive failures is ONE box that is off, and a
-           -- count on its own cannot say that.
-           max((data->>'failures')::int) AS streak
-      FROM client_events
-     WHERE tenant = $1 AND ts >= $2 AND device_id <> ''
-       AND kind IN ('target_failure','breaker_trip','sync_error','auth_error')
-     GROUP BY device_id, error_class
-  `, [tenant, since]);
-
-  for (const r of byClass.rows as Array<Record<string, unknown>>) {
-    const id = String(r.device_id);
-    const entry = out.get(id) ?? {
-      breakerTrips: 0, failuresByClass: {}, worstFailureStreak: 0, breakerTripsAllLocal: false,
-      autoUpdateProblems: 0, oversizedSessions: 0,
-      oversizedWorstMb: 0, rssPeakMb: null, lastScanMs: null, recentScanMs: [],
-    };
-    entry.failuresByClass[String(r.error_class)] = Number(r.n) || 0;
-    entry.worstFailureStreak = Math.max(entry.worstFailureStreak, Number(r.streak) || 0);
+  for (const r of byClass) {
+    const id = String(r.device);
+    const entry = out.get(id) ?? { ...EMPTY_TELEMETRY, failuresByClass: {} };
+    entry.failuresByClass[String(r.error_class)] = Number(r.n);
+    entry.worstFailureStreak = Math.max(entry.worstFailureStreak, Number(r.streak));
     out.set(id, entry);
   }
-
   return out;
 }
 
@@ -305,37 +323,38 @@ export interface FleetTelemetrySummary {
   versions: Array<{ version: string; devices: number }>;
 }
 
-async function fleetTelemetrySummary(tenant: string): Promise<FleetTelemetrySummary | null> {
+export async function fleetTelemetrySummary(tenant: string): Promise<FleetTelemetrySummary | null> {
+  if (!eventStore()) return null;
   try {
-    const { openPgPool, tenantQuery } = await import('@chat-recall/engine/core/store/pg-pool.js');
-    const pool = await openPgPool();
-    const since = Date.now() - TELEMETRY_WINDOW_MS;
-    const agg = await tenantQuery(pool, tenant, `
-      SELECT count(*)::int AS walks,
-             percentile_disc(0.5) WITHIN GROUP (ORDER BY (data->>'scanMs')::int)  AS p50,
-             percentile_disc(0.95) WITHIN GROUP (ORDER BY (data->>'scanMs')::int) AS p95,
-             max((data->>'rssPeakMb')::int) AS rss_max
-        FROM client_events
-       WHERE tenant=$1 AND ts >= $2 AND kind='sync_walk' AND data ? 'scanMs'
-    `, [tenant, since]);
-    const versions = await tenantQuery(pool, tenant, `
-      SELECT cli_version, count(DISTINCT device_id)::int AS devices
-        FROM client_events
-       WHERE tenant=$1 AND ts >= $2 AND cli_version <> ''
-       GROUP BY cli_version ORDER BY devices DESC LIMIT 10
-    `, [tenant, since]);
-    const r = agg.rows[0] as Record<string, unknown> | undefined;
+    const params = { tenant, since: Date.now() - TELEMETRY_WINDOW_MS };
+    const [walks, versions] = await Promise.all([
+      clickhouseRows(`
+        SELECT count() AS walks,
+               arraySort(groupArray(${measured('scanMs')})) AS scans,
+               scans[greatest(1, toUInt32(ceil(0.5 * length(scans))))]  AS p50,
+               scans[greatest(1, toUInt32(ceil(0.95 * length(scans))))] AS p95,
+               countIf(JSONHas(properties, 'data', 'rssPeakMb')) AS rss_reports,
+               max(${measured('rssPeakMb')}) AS rss_max
+          FROM events
+         WHERE ${IN_WINDOW} AND name = 'sync_walk' AND JSONHas(properties, 'data', 'scanMs')`, params),
+      clickhouseRows(`
+        SELECT JSONExtractString(properties, 'cli_version') AS version, uniqExact(${DEVICE}) AS devices
+          FROM events
+         WHERE ${IN_WINDOW} AND version <> ''
+         GROUP BY version ORDER BY devices DESC LIMIT 10`, params),
+    ]);
+    const r = walks[0];
     if (!r || Number(r.walks) === 0) return null;
     return {
-      walks: Number(r.walks) || 0,
-      scanMsP50: r.p50 == null ? null : Number(r.p50),
-      scanMsP95: r.p95 == null ? null : Number(r.p95),
-      rssPeakMbMax: r.rss_max == null ? null : Number(r.rss_max),
-      versions: (versions.rows as Array<Record<string, unknown>>)
-        .map((v) => ({ version: String(v.cli_version), devices: Number(v.devices) || 0 })),
+      walks: Number(r.walks),
+      scanMsP50: Number(r.p50),
+      scanMsP95: Number(r.p95),
+      rssPeakMbMax: Number(r.rss_reports) ? Number(r.rss_max) : null,
+      versions: versions.map((v) => ({ version: String(v.version), devices: Number(v.devices) })),
     };
-  } catch {
-    return null;   // no telemetry reported, or a schema without `data`
+  } catch (err) {
+    log.warn({ err: err instanceof Error ? err.message : String(err) }, 'the page shows no fleet telemetry: ClickHouse did not answer');
+    return null;
   }
 }
 
@@ -352,7 +371,7 @@ interface ReportedSource {
 }
 
 /**
- * What a device's own collector reported about itself, from client_events.
+ * What a device's own collector reported about itself, from its events in ClickHouse.
  *
  * Everything above is what the SERVER can see about a device. This is what only
  * the device knows: that its uploads are being rate-limited, that a sync target
@@ -426,16 +445,21 @@ router.get('/fleet', async (req, res) => {
   const cp = await createControlPlane();
   const store = await createStore();
   try {
-    const [devices, activity, sourcesRaw, telemetry, fleetTelemetry] = await Promise.all([
+    const [devices, activity, sourcesRaw, telemetry, fleetTelemetry, states] = await Promise.all([
       cp.listAgentTokens(tenant),
       store.sessionCountsByDevice?.() ?? Promise.resolve([]),
       cp.getTenantSetting(tenant, 'sync_sources'),
-      // Best-effort: a tenant on a free plan reports none, and a server whose
-      // schema predates the `data` column has nothing to read. Neither is an
-      // error — the panel simply shows what the server can see on its own, which
-      // is what it showed before this existed.
-      collectorTelemetryByDevice(tenant).catch(() => new Map<string, DeviceTelemetry>()),
+      // Best-effort: a tenant on a free plan reports none, and the panel then
+      // shows what the server can see on its own.
+      collectorTelemetryByDevice(tenant).catch((err: unknown) => {
+        log.warn({ err: err instanceof Error ? err.message : String(err) }, 'the page shows no device telemetry: ClickHouse did not answer');
+        return new Map<string, DeviceTelemetry>();
+      }),
       fleetTelemetrySummary(tenant),
+      openPgPool().then((pool) => readDeviceStates(pool, tenant)).catch((err: unknown) => {
+        log.warn({ err: err instanceof Error ? err.message : String(err) }, 'the page shows no last failure: device_state did not answer');
+        return [] as DeviceStateRow[];
+      }),
     ]);
 
     let reported: ReportedSource[] = [];
@@ -447,6 +471,7 @@ router.get('/fleet', async (req, res) => {
       if (row.device) byDevice.set(row.device, { sessions: row.sessions, lastSyncAt: row.lastIndexedAt });
     }
 
+    const stateOf = new Map(states.map((s) => [s.deviceId, s]));
     const now = Date.now();
     const live = devices.filter((d) => !d.revoked);
     // What this server ships is what a device would install, so it is the right
@@ -454,7 +479,7 @@ router.get('/fleet', async (req, res) => {
     // device happens to report, which drifts with whoever updated by hand.
     const offeredCli = cliRelease()?.version ?? null;
     const out: DeviceHealth[] = live.map((d) =>
-      classifyDevice(d, byDevice.get(d.deviceId) ?? null, reported, now, telemetry.get(d.deviceId), offeredCli));
+      classifyDevice(d, byDevice.get(d.deviceId) ?? null, reported, now, telemetry.get(d.deviceId), offeredCli, stateOf.get(d.deviceId)));
 
     out.sort((a, b) => (b.lastSeenAt ?? 0) - (a.lastSeenAt ?? 0));
 

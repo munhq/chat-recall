@@ -11,7 +11,7 @@
     {
       "rule": "table-store",
       "table": "client_events",
-      "reason": "The pods have no address of NATS and ClickHouse yet, and the device page and the cockpit read the table",
+      "reason": "ClickHouse has each row, and the cockpit still reads the table in PostgreSQL",
       "issue": "munhq/chat-recall#77"
     }
   ]

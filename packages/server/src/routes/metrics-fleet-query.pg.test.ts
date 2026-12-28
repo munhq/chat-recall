@@ -1,79 +1,59 @@
 /**
- * The fleet-health query must actually run.
+ * The fleet counts of /metrics, from the rows of `device_state` in a real Postgres.
  *
- * It did not. It passed five parameters and referenced four, and Postgres
- * cannot infer a type for a parameter no part of the statement uses — so every
- * scrape died with 42P18 "could not determine data type of parameter $3". The
- * route catches that on purpose (a diagnosis panel must never void a scrape
- * that also carries the gauges which page), so the only trace was a warn line,
- * every 30 seconds, for the life of the pod. Fleet health was simply never
- * recorded.
- *
- * No unit test could have caught it: an unreferenced parameter is legal
- * JavaScript and legal SQL text. Only a real parse fails. So this runs the
- * real query against a real Postgres, and asserts the thing the route cannot:
- * that it did not throw.
+ * The route catches an error of this read, because a diagnosis panel must never
+ * void a scrape that also carries the gauges which page. So a query that fails
+ * gives zeros and one warn line, and only a real run shows it.
  *
  * Gated on DATABASE_URL.
  */
 import { describe, test, expect, beforeAll, afterAll } from 'vitest';
-import pg from 'pg';
+import { ensurePgSchema, openPgPool, tenantQuery, tenantTx } from '@chat-recall/engine/core/store/pg-pool.js';
+import { mergeDeviceStates, readDeviceStates, type ClientEvent } from '../data/client-events.js';
 import { collectFleetHealth } from './metrics.js';
-import { pgAdminUrl } from '@chat-recall/engine/test-support/pg-urls.js';
 
 const PG_URL = process.env.DATABASE_URL || process.env.CHAT_RECALL_DATABASE_URL;
 
-// The two devices report under different tenants. client_events is RLS-scoped
-// by tenant, so the query must count inside each one and add them up.
-const TENANTS = ['default', 'fleet_other'];
+// The two devices report under different tenants. device_state is RLS-scoped
+// by tenant, so the read must run inside each one and add them up.
+const TENANTS = ['fleet_one', 'fleet_two'];
 
-(PG_URL ? describe : describe.skip)('the fleet-health query', () => {
+(PG_URL ? describe : describe.skip)('the fleet counts', () => {
   let pool: any;
-  // Seeds and cleans past RLS: client_events is tenant-walled, and these rows
-  // stand for devices in any tenant.
-  let admin: any;
+  const now = Date.now();
+  const event = (o: Partial<ClientEvent>): ClientEvent => ({
+    ts: now, kind: 'sync_walk', tool: '', cli_version: '1.2.3', os: 'linux', device_id: 'laptop', message: '', data: {}, ...o,
+  });
+  const save = (tenant: string, events: ClientEvent[]) =>
+    tenantTx(pool, tenant, (client: any) => mergeDeviceStates(client, tenant, events));
+  const clean = async () => {
+    for (const t of TENANTS) await tenantQuery(pool, t, 'DELETE FROM device_state WHERE tenant = $1', [t]);
+  };
 
   beforeAll(async () => {
-    pool = new pg.Pool({ connectionString: PG_URL });
-    admin = new pg.Pool({ connectionString: pgAdminUrl() });
-    await admin.query(`CREATE TABLE IF NOT EXISTS client_events (
-      tenant TEXT NOT NULL DEFAULT 'default', device_id TEXT NOT NULL DEFAULT '',
-      kind TEXT NOT NULL, ts BIGINT NOT NULL, payload JSONB NOT NULL DEFAULT '{}')`);
-    await admin.query(`DELETE FROM client_events WHERE device_id IN ('laptop','desktop')`);
-    const now = Date.now();
-    await admin.query(
-      `INSERT INTO client_events (tenant, device_id, kind, ts) VALUES
-        ('default','laptop','collector_heartbeat',$1), ('default','laptop','sync',$1),
-        ('fleet_other','desktop','collector_heartbeat',$2), ('fleet_other','desktop','sync',$2),
-        ('default','laptop','breaker_trip',$1)`,
-      [now - 60_000, now - 3 * 60 * 60 * 1000]);
+    await ensurePgSchema(PG_URL!);
+    pool = await openPgPool();
+    await clean();
+    await save('fleet_one', [
+      event({ ts: now - 60_000, kind: 'collector_heartbeat' }),
+      event({ ts: now - 60_000, kind: 'breaker_trip', data: { errorClass: 'dns' } }),
+    ]);
+    // The last beat was 3 hours ago, against a rule of 30 minutes.
+    await save('fleet_two', [event({ ts: now - 3 * 3_600_000, kind: 'collector_heartbeat', device_id: 'desktop' })]);
   }, 30000);
 
-  afterAll(async () => {
-    try { await admin.query(`DELETE FROM client_events WHERE device_id IN ('laptop','desktop')`); } catch { /* best effort */ }
-    await pool?.end();
-    await admin?.end();
+  afterAll(async () => { if (pool) await clean(); });
+
+  test('the active, the stale and the failed devices of all tenants add up', async () => {
+    expect(await collectFleetHealth(pool, TENANTS)).toEqual({ failures: { breaker_trip: 1 }, active: 2, stale: 1 });
   });
 
-  test('THE FAILURE: the query runs, so the panel gets numbers', async () => {
-    // NOT "it did not throw" — the route catches its own error and returns
-    // zeros, so a resolves-assertion passes just as happily on the broken
-    // query. The only observable difference between a query that ran and one
-    // that died is whether the counts are real. Verified by reintroducing the
-    // spare parameter: this test fails, a resolves-assertion does not.
-    const r = await collectFleetHealth(pool, TENANTS);
-    expect(r.active, 'zero active devices means the query never ran').toBeGreaterThan(0);
-  });
-
-  test('it counts an active device and the failures it reported', async () => {
-    const r = await collectFleetHealth(pool, TENANTS);
-    expect(r.active).toBeGreaterThanOrEqual(2);
-    expect(r.failures.breaker_trip).toBeGreaterThanOrEqual(1);
-  });
-
-  test('a device whose heartbeat stopped is stale, one beating now is not', async () => {
-    // desktop last beat 3h ago against a 30-minute rule; laptop beat a minute ago.
-    const r = await collectFleetHealth(pool, TENANTS);
-    expect(r.stale).toBeGreaterThanOrEqual(1);
+  test('an older report changes nothing, and a newer one keeps the last failure', async () => {
+    await save('fleet_one', [event({ ts: now - 3_600_000, kind: 'sync_error', cli_version: '1.0.0' })]);
+    await save('fleet_one', [event({ ts: now, cli_version: '1.2.4' })]);
+    expect(await readDeviceStates(pool, 'fleet_one')).toEqual([{
+      deviceId: 'laptop', lastReportAt: now, lastHeartbeatAt: now - 60_000, lastFailureAt: now - 60_000,
+      lastFailureKind: 'breaker_trip', lastFailureClass: 'dns', cliVersion: '1.2.4', os: 'linux',
+    }]);
   });
 });

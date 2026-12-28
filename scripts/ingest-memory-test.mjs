@@ -240,6 +240,7 @@ async function start(name, heap, env) {
   const it = {
     peak: 0,
     seconds: {},
+    get output() { return output; },
     call: async (call, args) => {
       const from = performance.now();
       const reply = answer();
@@ -380,5 +381,7 @@ async function measure({ size, heap, limit, work, pg, connect, stops }) {
   const seconds = Object.entries({ ...device.seconds, ...app.seconds }).map(([k, v]) => `${k} ${v.toFixed(1)}`).join(', ');
   console.log(`ingest-memory: ${size} MB, ${want.messages} messages, ${want.broken} broken lines, archive ${(sent.gzSize / MB).toFixed(1)} MB: `
     + `peak of the collector ${peaks.collector.toFixed(0)} MB, of the server ${peaks.server.toFixed(0)} MB (${idle.toFixed(0)} MB at the start); seconds: ${seconds}`);
+  // The services catch an error of one session and write it to their log.
+  if (missed.length && app.output) console.log(`ingest-memory: the log of the server\n${app.output}`);
   return missed;
 }

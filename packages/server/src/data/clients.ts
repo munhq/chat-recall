@@ -1,11 +1,12 @@
 /**
- * The clients of Postgres and Redis of this server, from the data module of the
+ * The clients of Postgres, Redis and NATS of this server, from the data module of the
  * platform (`@munhq/data-kit`). It is the one file that builds a client.
  * register.ts gives the clients to the stores of the engine.
  */
 import pg from 'pg';
 import { connectPool } from '@munhq/data-kit/pg';
 import { createRedis } from '@munhq/data-kit/redis';
+import { createEvents } from '@munhq/data-kit/events';
 
 let int8Parsed = false;
 
@@ -36,4 +37,16 @@ export function redis(): typeof kit.redis | null {
     listening = true;
   }
   return kit.redis;
+}
+
+const events = createEvents({ service: 'chat-recall' });
+
+/** Send one event to the stream of `NATS_URL`. False when the stream does not have it. */
+export async function sendEvent(name: string, data: Record<string, unknown>, id: string): Promise<boolean> {
+  return events.event(name, data, { id });
+}
+
+/** Send the events that wait and close the connection of NATS. */
+export async function closeEvents(): Promise<void> {
+  await events.close();
 }
