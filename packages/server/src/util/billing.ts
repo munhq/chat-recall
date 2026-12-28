@@ -380,7 +380,7 @@ export type SyncAdmission =
   | { ok: true; limits: PlanLimits }
   | { ok: false; status: number; body: Record<string, unknown> };
 
-export async function syncAdmission(tenant: string, incomingBytes: number): Promise<SyncAdmission> {
+export async function syncAdmission(tenant: string, incomingBytes: number, { measure = true }: { measure?: boolean } = {}): Promise<SyncAdmission> {
   if (!billingEnabled()) return { ok: true, limits: FULL_LIMITS };
   const entitled = await isEntitled(tenant);   // lazily grants the trial on first contact
   if (!entitled && (await needsEmailConfirmation(tenant))) {
@@ -420,7 +420,8 @@ export async function syncAdmission(tenant: string, incomingBytes: number): Prom
     // legitimately re-ships a session whenever it grows, and billing traffic
     // as storage made a 3 MB session synced twenty times read as 60 MB,
     // permanently. Measuring reality also makes deletes self-correcting.
-    const storedBytes = await tenantStoredBytes(tenant);
+    // `measure: false` is for a request that comes before a sync request: the sync measures.
+    const storedBytes = measure ? await tenantStoredBytes(tenant) : storedBytesCache.get(tenant) ?? 0;
     if (limits.syncStorageBytes !== null && storedBytes + incomingBytes > limits.syncStorageBytes) {
       return { ok: false, status: 402, body: limitReached('sync_storage', storedBytes, limits.syncStorageBytes) };
     }

@@ -15,6 +15,8 @@ const RUN = '.desk/workflows/request-budget/run.mjs';
 /**
  * A part keeps about two processors busy: its database and its server. The number is the same on each machine, because a
  * route reads less when a route before it in the same part filled a cache of the server.
+ * The position of a route in the config gives its part. Add a new route at the end of its lists, so that each other
+ * route keeps its part and its caches.
  */
 const PARTS = 4;
 /** A line that names a fault. The other lines are the table and the notes of a run. */

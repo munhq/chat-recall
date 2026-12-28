@@ -58,6 +58,7 @@ import { dropFuzzyFindings } from '@chat-recall/engine/core/secret-precision.js'
 import { isEntitled, syncAdmission, recordSyncUsage, recordSyncPresence } from '../util/billing.js';
 import { getObjectStore } from '@chat-recall/engine/core/store/object-store.js';
 import { multipartStore, startRawUpload, completeRawUpload } from '../services/raw-upload.js';
+import { announcedBytes, directStore, issueRawKeys, KeyedArchives, type SentArchive } from '../services/raw-key.js';
 import { notifyVerifiedSecrets, type VerifiedHit } from '../services/notify.js';
 import { ingestGate } from '../middleware/rate-limit.js';
 import { tenantIngestConcurrency } from '../middleware/rate-limit.js';
@@ -82,6 +83,8 @@ function ingestStage(stage: string, tenant: string): void {
 interface ConvContext {
   store: StorageDriver;
   agent: { tenant: string; deviceId: string };
+  /** The archives that the collector put into object storage before this request. */
+  keyed: KeyedArchives;
   /** Sessions tombstoned in this request — never resurrect one. */
   deadSet: Set<string>;
   /** Prefetched for the whole batch, so the loop makes no database call. */
@@ -207,7 +210,7 @@ async function nextSegment(store: StorageDriver, sessionId: string, state: TailS
 
 async function ingestConversation(cv: SyncConversation, ctx: ConvContext): Promise<void> {
   const {
-    store, agent, deadSet, priorContent, priorChunkIdx, priorArchive, tailStates, rebuildStates, storedCounts, sessionTailBatch,
+    store, agent, keyed, deadSet, priorContent, priorChunkIdx, priorArchive, tailStates, rebuildStates, storedCounts, sessionTailBatch,
     itemBatch, chunkBatch, appendChunkBatch, cachedContentBatch, sessionMetaBatch,
     touchBatch, fullResyncNeeded, shrinkGuardedIds, rebuildStagedIds, tally,
   } = ctx;
@@ -399,15 +402,18 @@ async function ingestConversation(cv: SyncConversation, ctx: ConvContext): Promi
     // Falls back to the client envelope, then legacy turns.
     let envelope: { v: number; messages: SyncEnvelopeMessage[]; subagents: unknown[] } | null = null;
     let rawArchiveResult: ArchiveResult | null = null;
-    if (cv.raw_b64) {
+    const byKey = cv.raw_key ? keyed.get(cv.raw_key, cv.session_id) : null;
+    // The collector sends a request again when its answer did not arrive in time.
+    if (byKey === 'done') { tally.conv++; return; }
+    let archive: SentArchive | null = byKey ?? (cv.raw_b64 ? inlineArchive(Buffer.from(cv.raw_b64, 'base64')) : null);
+    if (archive) {
       try {
-        let gz: Buffer = Buffer.from(cv.raw_b64, 'base64');
-        let rawSize = Number(cv.raw_size) || gz.length;
+        let rawSize = Number(cv.raw_size) || archive.gzSize;
         let container: RawContainer | null = null;
         let large = false;
-        try { container = await readRawContainer(gz); } catch (e) { if (!(e instanceof ArchiveTooLargeError)) throw e; large = true; }
+        try { container = await readRawContainer(await archive.open()); } catch (e) { if (!(e instanceof ArchiveTooLargeError)) throw e; large = true; }
         if (large) {
-          const view = await ingestLargeArchive(store, cv, gz, { mtime, projectPath, prior: priorArchive.get(cv.session_id) ?? null });
+          const view = await ingestLargeArchive(store, cv, archive, keyed, { mtime, projectPath, prior: priorArchive.get(cv.session_id) ?? null });
           rawArchiveResult = view?.archive ?? null;
           if (view && view.messages.length + view.subagents.length > 0) envelope = { v: PARSER_VERSION, messages: view.messages as any, subagents: view.subagents };
         } else if (container) {
@@ -417,12 +423,14 @@ async function ingestConversation(cv: SyncConversation, ctx: ConvContext): Promi
           const rep = repairContainer(container);
           if (rep.repaired > 0) {
             container = rep.container;
-            ({ gz, size: rawSize } = await gzipContainerStreamed(container));
+            const fixed = await gzipContainerStreamed(container);
+            archive = inlineArchive(fixed.gz);
+            rawSize = fixed.size;
           }
           // The archive metadata came with the batch's prefetch, so this
           // no longer reads per session — `?? null` says "prefetched, and
           // there is no row", which is what stops it reading again.
-          rawArchiveResult = await store.putRawSession(cv.session_id, container.tool, mtime, gz, rawSize, cv.project_id || '', projectPath, priorArchive.get(cv.session_id) ?? null);
+          rawArchiveResult = await storeArchive(store, keyed, cv, archive, { tool: container.tool, mtime, size: rawSize, projectPath, prior: priorArchive.get(cv.session_id) ?? null });
 
           // ── Smaller is not the same as stale ────────────────────────
           // The shrink guard exists to survive a resume-truncated file,
@@ -441,7 +449,7 @@ async function ingestConversation(cv: SyncConversation, ctx: ConvContext): Promi
           const priorSize = priorArchive.get(cv.session_id)?.size ?? 0;
           if (rawArchiveResult === 'shrink-protected' && priorSize <= RAW_PARSE_MAX_BYTES) {
             try {
-              rawArchiveResult = await mergeIntoStored(store, cv, gz, { mtime, projectPath, tool: container.tool, priorSize });
+              rawArchiveResult = await mergeIntoStored(store, cv, archive, { mtime, projectPath, tool: container.tool, priorSize });
             } catch (err) {
               // A failed merge must leave the stored archive exactly as it
               // was — the fragment is lost either way, but the history is not.
@@ -454,6 +462,7 @@ async function ingestConversation(cv: SyncConversation, ctx: ConvContext): Promi
           }
         }
       } catch { /* corrupt raw — derived fallbacks below still apply */ }
+      keyed.throwIfUnread();
     }
     if (!envelope && cv.envelope && cv.envelope.v === PARSER_VERSION && Array.isArray(cv.envelope.messages)) {
       envelope = { v: PARSER_VERSION, messages: cv.envelope.messages, subagents: cv.envelope.subagents ?? [] };
@@ -614,15 +623,31 @@ async function ingestConversation(cv: SyncConversation, ctx: ConvContext): Promi
 /** What became of an archive. `merged`: the session has more records than this request, so the request is not its whole view. */
 type ArchiveResult = 'stored' | 'shrink-protected' | 'unchanged' | 'merged';
 
+const inlineArchive = (gz: Buffer): SentArchive => ({ gzSize: gz.length, open: async () => gz });
+
+/** Store the archive of a session. An archive that came by key is an object already, so a row that names it is enough. */
+async function storeArchive(store: StorageDriver, keyed: KeyedArchives, cv: SyncConversation, archive: SentArchive, at: { tool: string; mtime: number; size: number; projectPath: string; prior: { size: number; mtime: number; project_id: string } | null }): Promise<ArchiveResult> {
+  if (archive.objectKey && store.putRawSessionObject) {
+    const result = await store.putRawSessionObject(cv.session_id, at.tool, at.mtime, archive.objectKey, at.size, cv.project_id || '', at.projectPath, at.prior);
+    if (result === 'stored') keyed.keep(archive.objectKey);
+    return result;
+  }
+  // SQLite keeps the bytes in its own row.
+  const parts: Uint8Array[] = [];
+  const bytes = await archive.open();
+  if (bytes instanceof Uint8Array) parts.push(bytes); else for await (const part of bytes) parts.push(part);
+  return store.putRawSession(cv.session_id, at.tool, at.mtime, Buffer.concat(parts), at.size, cv.project_id || '', at.projectPath, at.prior);
+}
+
 /** Store the union of the archive that the shrink guard refused and the stored one, when it holds more than the stored one. */
-async function mergeIntoStored(store: StorageDriver, cv: SyncConversation, gz: Buffer, at: { mtime: number; projectPath: string; tool: string; priorSize: number }): Promise<ArchiveResult> {
+async function mergeIntoStored(store: StorageDriver, cv: SyncConversation, archive: SentArchive, at: { mtime: number; projectPath: string; tool: string; priorSize: number }): Promise<ArchiveResult> {
   const merged = await mergedArchive({
     stored: async () => {
       const bytes = await store.rawSessionBytes(cv.session_id);
       if (!bytes) throw new Error('the stored archive was deleted during the merge');
       return bytes;
     },
-    current: async () => gz,
+    current: archive.open,
   });
   if (!merged) return 'shrink-protected';
   const parts: Buffer[] = [];
@@ -630,40 +655,40 @@ async function mergeIntoStored(store: StorageDriver, cv: SyncConversation, gz: B
   if (merged.size() <= at.priorSize) return 'shrink-protected';
   const result = await store.putRawSession(cv.session_id, at.tool, at.mtime, Buffer.concat(parts), merged.size(), cv.project_id || '', at.projectPath);
   log.info(
-    { session: cv.session_id, priorSize: at.priorSize, incoming: Number(cv.raw_size) || gz.length, mergedSize: merged.size() },
+    { session: cv.session_id, priorSize: at.priorSize, incoming: Number(cv.raw_size) || archive.gzSize, mergedSize: merged.size() },
     'raw archive: merged a disjoint fragment that the shrink guard would have dropped',
   );
   return result === 'stored' ? 'merged' : result;
 }
 
 /**
- * Store an inline archive that is too large to read as one object, and give its view.
+ * Store an archive that is too large to read as one object, and give its view.
  * It makes the same steps as the FULL path of ingestConversation, one line at a time.
  * Null when the archive cannot be read, or when its tool has no line reader.
  */
-async function ingestLargeArchive(store: StorageDriver, cv: SyncConversation, sent: Buffer, at: { mtime: number; projectPath: string; prior: { size: number; mtime: number; project_id: string } | null }): Promise<{ archive: ArchiveResult; messages: TranscriptMessage[]; subagents: Subagent[] } | null> {
-  let gz = sent;
-  let size = Number(cv.raw_size) || gz.length;
-  const header = await scanArchive(gz, () => {});
+async function ingestLargeArchive(store: StorageDriver, cv: SyncConversation, sent: SentArchive, keyed: KeyedArchives, at: { mtime: number; projectPath: string; prior: { size: number; mtime: number; project_id: string } | null }): Promise<{ archive: ArchiveResult; messages: TranscriptMessage[]; subagents: Subagent[] } | null> {
+  let archive = sent;
+  let size = Number(cv.raw_size) || sent.gzSize;
+  const header = await scanArchive(await sent.open(), () => {});
   if (!header) return null;
   const view = readsByLine(header.tool)
-    ? await viewOfArchive({ sessionId: cv.session_id, tool: header.tool, mtime: header.mtime, size, projectPath: at.projectPath, projectId: cv.project_id || '', open: async () => sent })
+    ? await viewOfArchive({ sessionId: cv.session_id, tool: header.tool, mtime: header.mtime, size, projectPath: at.projectPath, projectId: cv.project_id || '', open: sent.open })
     : { messages: [], subagents: [], repairedLines: 0 };
   if (!view) return null;
   if (view.repairedLines > 0) {
-    const fixed = repairedArchive(gz);
+    const fixed = repairedArchive(await sent.open());
     const parts: Buffer[] = [];
     for await (const part of fixed.bytes) parts.push(part);
-    gz = Buffer.concat(parts);
+    archive = inlineArchive(Buffer.concat(parts));
     size = fixed.size();
   }
-  let archive: ArchiveResult = await store.putRawSession(cv.session_id, header.tool, at.mtime, gz, size, cv.project_id || '', at.projectPath, at.prior);
+  let result = await storeArchive(store, keyed, cv, archive, { ...at, tool: header.tool, size });
   const priorSize = at.prior?.size ?? 0;
-  if (archive === 'shrink-protected' && priorSize <= RAW_PARSE_MAX_BYTES) {
-    try { archive = await mergeIntoStored(store, cv, gz, { ...at, tool: header.tool, priorSize }); }
+  if (result === 'shrink-protected' && priorSize <= RAW_PARSE_MAX_BYTES) {
+    try { result = await mergeIntoStored(store, cv, archive, { ...at, tool: header.tool, priorSize }); }
     catch (err) { log.warn({ err, session: cv.session_id }, 'raw archive fragment merge failed; kept the stored copy'); }
   }
-  return { archive, messages: view.messages, subagents: view.subagents };
+  return { archive: result, messages: view.messages, subagents: view.subagents };
 }
 
 const router = express.Router();
@@ -703,6 +728,9 @@ interface SyncConversation {
    *  from it — the client envelope becomes a fallback. */
   raw_b64?: string;
   raw_size?: number;
+  /** The key of an archive that the collector put into object storage before this
+   *  request (POST /api/sync/raw-upload/keys). It takes the place of `raw_b64`. */
+  raw_key?: string;
   /** Legacy per-turn payload (older clients). */
   turns?: SyncTurn[];
   first_prompt?: string;
@@ -955,6 +983,8 @@ router.post('/', async (req, res) => {
     return res.status(admission.status).json(admission.body);
   }
 
+  // The gzipped bytes that this request read from object storage.
+  let archiveBytes = 0;
   try {
     // First line of the request, before any read: a pod that is killed during
     // the work leaves this as the last line that names the batch (issue #27).
@@ -962,6 +992,7 @@ router.post('/', async (req, res) => {
     const result = await runWithTenant(agent.tenant, () => runWithAuthor({ sub: agent!.userSub, device: agent!.deviceId }, async () => {
       const store = await createStore();
       const metaCache = await createMetadataCache();
+      let keyed!: KeyedArchives;
 
       // COLLECTOR PROGRESS. The web UI could only show an AGE ("25m behind"),
       // which during a first sync is indistinguishable from broken — and a first
@@ -1062,6 +1093,7 @@ router.post('/', async (req, res) => {
           // full conversations alone (issue #27).
           const appendIds = conversations.filter((c) => c.append).map((c) => c.session_id).filter(Boolean);
           const fullIds = conversations.filter((c) => !c.append).map((c) => c.session_id).filter(Boolean);
+          keyed = await KeyedArchives.lock(store, getObjectStore(), conversations.flatMap((c) => (typeof c.raw_key === 'string' && c.raw_key ? [c.raw_key] : [])));
           ingestStage('before states', agent.tenant);
           const tailStates = await store.getSessionTailStates(appendIds);
           ingestStage('after states', agent.tenant);
@@ -1093,7 +1125,7 @@ router.post('/', async (req, res) => {
           const tally = { conv: 0, appendConv: 0, shrinkGuarded: 0 };
           for (const cv of conversations) {
             await ingestConversation(cv, {
-              store, agent: { tenant: agent.tenant, deviceId: agent.deviceId },
+              store, agent: { tenant: agent.tenant, deviceId: agent.deviceId }, keyed,
               deadSet, priorContent, priorChunkIdx, priorArchive, tailStates, rebuildStates, storedCounts, sessionTailBatch,
               itemBatch, chunkBatch, appendChunkBatch, cachedContentBatch,
               sessionMetaBatch, touchBatch, fullResyncNeeded, shrinkGuardedIds, rebuildStagedIds, tally,
@@ -1331,6 +1363,7 @@ router.post('/', async (req, res) => {
               enabled: r.enabled !== false,
             });
           }
+          await keyed.markTaken(store);
         });
       } finally {
         await metaCache.close();
@@ -1352,13 +1385,16 @@ router.post('/', async (req, res) => {
       if (req.body?.prune_empty_sessions === true) {
         try { pruned = await store.pruneEmptySessions(); } catch { /* best-effort */ }
       }
+      // The archives are rows and views now, so an object that no row names is not needed.
+      await keyed.deleteRest();
+      archiveBytes = keyed.gzBytes;
       return { conv, item, link, find, der, kgE, kgT, chunks, dead, pruned, fielded, appendConv, shrinkGuarded, inventory_removed: inventoryRemoved, full_resync_needed: fullResyncNeeded, shrink_guarded: shrinkGuardedIds, rebuild_staged: rebuildStagedIds };
     }));
 
     const { cliRelease } = await import('../util/cli-release.js');
     // Meter AFTER the write: a batch the server failed to store consumes no
     // quota. Never let the meter fail the sync that already succeeded.
-    try { await recordSyncUsage(agent.tenant, batchBytes); }
+    try { await recordSyncUsage(agent.tenant, batchBytes + archiveBytes); }
     catch (err) { log.warn(`sync usage record failed for ${agent.tenant}: ${err instanceof Error ? err.message : String(err)}`); }
     // TELL THE CLIENT WHETHER IT MAY REPORT TELEMETRY. It cannot know its own
     // plan — the entitlement lives in the control plane — so it is told here, on
@@ -1433,6 +1469,30 @@ async function rawUploadRoute(req: express.Request, res: express.Response, step:
     res.status(500).json({ error: e instanceof Error ? e.message : String(e) });
   }
 }
+
+// ── The archives of the next sync request, straight to object storage ──
+// See services/raw-key.ts. The collector asks for the keys, PUTs each archive to its
+// URL, and names the keys in the sync request.
+router.post('/raw-upload/keys', async (req, res) => {
+  const who = await resolveSyncAgent(req);
+  if ('error' in who) return res.status(401).json({ error: who.error });
+  const agent = who.agent;
+  const objects = directStore(getObjectStore());
+  if (!objects) return res.status(501).json({ error: 'this server has no object storage' });
+  const body = (req.body ?? {}) as Record<string, unknown>;
+  const admission = await syncAdmission(agent.tenant, announcedBytes(body) ?? 0, { measure: false });
+  if (!admission.ok) return res.status(admission.status).json(admission.body);
+  try {
+    const reply = await runWithTenant(agent.tenant, async () => {
+      const store = await createStore();
+      try { return await issueRawKeys(store, objects, agent.tenant, body); } finally { await store.close(); }
+    });
+    res.status(reply.status).json(reply.body);
+  } catch (e) {
+    log.error({ err: e }, 'raw upload keys failed');
+    res.status(500).json({ error: e instanceof Error ? e.message : String(e) });
+  }
+});
 
 router.post('/raw-upload/start', (req, res) => rawUploadRoute(req, res, 'start'));
 router.post('/raw-upload/complete', (req, res) => rawUploadRoute(req, res, 'complete'));

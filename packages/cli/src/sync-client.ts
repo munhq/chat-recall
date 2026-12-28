@@ -238,6 +238,7 @@ let lastServerPackSpec: { version: string; rules: Array<{ name: string; regex: s
 import { reportWalkProgress, readCollectorHealth, updateCollectorHealth } from '@chat-recall/engine/core/collector-health.js';
 import { withSessionReadCache , withSessionScanScope, resolveSessionContentGroups } from '@chat-recall/engine/core/live-session-scan.js';
 import { scanSessionGroupsChunked, scanLinesChunkedAsync, sessionGroupsBytes } from './session-file-scan.js';
+import { sendArchivesFirst } from './raw-archive-first.js';
 import { writeArchiveFile, uploadArchiveFile, releaseArchive, sweepOrphanArchives, type ArchiveSource, type ArchiveFile } from './raw-archive-parts.js';
 import { yieldToEventLoop } from './yield-loop.js';
 import { SYNC_CHUNK_BYTES, scanTranscriptFindingsChunked, writeStreamedArchive } from './heavy-session-work.js';
@@ -1373,13 +1374,9 @@ const refs = listAvailableBackends().flatMap((b) => {
   // JSON. Measured over five real sessions, 11.47 MB of envelope became 6.69 MB:
   // 42% off the wire for one header and one gzipSync.
   //
-  // Why gzip and not a binary/multipart redesign. The payload is ~64% `raw_b64`
-  // — a gzipped transcript, base64'd into JSON, which inflates it ~33%. Sending
-  // those bytes binary alongside a compressed metadata part measures 6.66 MB:
-  // the SAME bytes as just gzipping the whole thing, because gzip recovers most
-  // of what base64 wasted. Binary buys CPU (115 ms vs 318 ms), not bandwidth,
-  // and costs a new wire format on both sides. Brotli reaches 6.07 MB — another
-  // 5% — and is where to go if bandwidth ever matters more than simplicity.
+  // The archive of a session goes to object storage before the request (raw-archive-first.ts).
+  // For a server with no object storage it stays in the body as `raw_b64`, and gzip then
+  // recovers most of the 33% that base64 adds.
   //
   // Gated on the server advertising it: body-parser inflates transparently and
   // its size limit still applies to the DECOMPRESSED body, so the 32 MB ceiling
@@ -1549,7 +1546,11 @@ const refs = listAvailableBackends().flatMap((b) => {
     if (poolError) throw poolError;
     inflightBytes += bytesHint;
     let task: Promise<void>;
-    task = (async () => { await post(body); after(); })()
+    task = (async () => {
+      if (Array.isArray(body.conversations)) await sendArchivesFirst(base, cred.token, body.conversations);
+      await post(body);
+      after();
+    })()
       .catch((e) => { poolError = poolError ?? e; })
       .finally(() => { inflight.delete(task); inflightBytes -= bytesHint; });
     inflight.add(task);

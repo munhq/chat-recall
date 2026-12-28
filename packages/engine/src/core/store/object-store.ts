@@ -341,6 +341,11 @@ export class ObjectStore {
     return presignUrl(this.cfg, 'PUT', key, expiresSec, new Date(), { partNumber: String(partNumber), uploadId });
   }
 
+  /** A URL the holder can PUT the whole object to, for `expiresSec`. */
+  presignPut(key: string, expiresSec: number): string {
+    return presignUrl(this.cfg, 'PUT', key, expiresSec);
+  }
+
   /** Join the parts into the object. `etag` is what each part PUT returned. */
   async completeMultipart(key: string, uploadId: string, parts: Array<{ partNumber: number; etag: string }>): Promise<void> {
     const xml = `<CompleteMultipartUpload>${[...parts].sort((a, b) => a.partNumber - b.partNumber)
@@ -363,7 +368,7 @@ export class ObjectStore {
 
 /** What the raw archive uses: put, get, delete, and the bucket name for log lines. */
 export type RawObjectStore = Pick<ObjectStore, 'put' | 'get' | 'delete' | 'bucket'>
-  & Partial<Pick<ObjectStore, 'size' | 'getStream' | 'putStream' | 'createMultipart' | 'presignPart' | 'completeMultipart' | 'abortMultipart'>>;
+  & Partial<Pick<ObjectStore, 'size' | 'getStream' | 'putStream' | 'createMultipart' | 'presignPart' | 'presignPut' | 'completeMultipart' | 'abortMultipart'>>;
 
 let cached: RawObjectStore | null | undefined;
 /** The process-wide store, or null when the environment configures none. */

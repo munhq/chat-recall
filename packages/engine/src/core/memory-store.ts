@@ -2017,6 +2017,30 @@ export class MemoryStore {
     return r.changes > 0;
   }
 
+  kvSetMany(scope: string, rows: ReadonlyArray<{ key: string; value: string }>): void {
+    this.db.transaction(() => { for (const r of rows) this.kvSet(scope, r.key, r.value); })();
+  }
+
+  /** The values of the keys that exist, by key. */
+  kvLockMany(scope: string, keys: readonly string[]): Map<string, string> {
+    const found = new Map<string, string>();
+    for (const key of new Set(keys)) {
+      const row = this.kvGet(scope, key);
+      if (row) found.set(key, row.value);
+    }
+    return found;
+  }
+
+  kvDeleteMany(scope: string, keys: readonly string[]): void {
+    this.db.transaction(() => { for (const key of keys) this.kvDelete(scope, key); })();
+  }
+
+  /** The keys of a scope that nothing wrote since `before`, oldest first. */
+  kvKeysBefore(scope: string, before: number, limit: number): string[] {
+    return (this.db.prepare('SELECT key FROM kv_store WHERE scope = ? AND updated_at < ? ORDER BY updated_at LIMIT ?')
+      .all(scope, before, limit) as Array<{ key: string }>).map((r) => r.key);
+  }
+
   /** List keys in a scope (or all scopes if scope is undefined). */
   kvList(scope?: string, limit = 200): Array<{ scope: string; key: string; value: string; updated_at: number }> {
     if (scope === undefined) {

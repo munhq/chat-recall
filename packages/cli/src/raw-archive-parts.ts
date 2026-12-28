@@ -246,11 +246,11 @@ export type UploadOutcome = 'stored' | 'unchanged' | 'shrink-protected' | 'unsup
 const PART_TIMEOUT_MS = 120_000;
 const PART_ATTEMPTS = 3;
 
-async function putPart(url: string, body: Buffer): Promise<string> {
+export async function putPart(url: string, body: Buffer, { attempts = PART_ATTEMPTS, timeoutMs = PART_TIMEOUT_MS } = {}): Promise<string> {
   let last: unknown;
-  for (let attempt = 1; attempt <= PART_ATTEMPTS; attempt++) {
+  for (let attempt = 1; attempt <= attempts; attempt++) {
     const ac = new AbortController();
-    const timer = setTimeout(() => ac.abort(), PART_TIMEOUT_MS);
+    const timer = setTimeout(() => ac.abort(), timeoutMs);
     try {
       const r = await fetch(url, { method: 'PUT', body, signal: ac.signal });
       const etag = r.headers.get('etag');

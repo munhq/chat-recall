@@ -514,6 +514,10 @@ export class SqliteStore implements StorageDriver {
   async kvGet(...a: Args<'kvGet'>) { return this.inner.kvGet(...a); }
   async kvDelete(...a: Args<'kvDelete'>) { return this.inner.kvDelete(...a); }
   async kvList(...a: Args<'kvList'>) { return this.inner.kvList(...a); }
+  async kvSetMany(...a: Args<'kvSetMany'>) { return this.inner.kvSetMany(...a); }
+  async kvLockMany(...a: Args<'kvLockMany'>) { return this.inner.kvLockMany(...a); }
+  async kvDeleteMany(...a: Args<'kvDeleteMany'>) { return this.inner.kvDeleteMany(...a); }
+  async kvKeysBefore(...a: Args<'kvKeysBefore'>) { return this.inner.kvKeysBefore(...a); }
 
   // ── cross-tool sync intents (Model B queue) ──
   async enqueueSyncIntent(...a: Args<'enqueueSyncIntent'>) { return this.inner.enqueueSyncIntent(...a); }

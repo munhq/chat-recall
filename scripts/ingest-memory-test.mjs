@@ -15,6 +15,8 @@
 //      row, and the lines of the archive that an old redactor broke.
 //   4. The server scans the chat for secrets with `rescanTenant`, with a rule that the collector does not have.
 //   5. The test reads the view and the rows, and compares them with the numbers of the chat that it wrote.
+//   6. A small archive goes to the object storage by key (packages/server/src/services/raw-key.ts), and two requests name
+//      the key at the same time.
 //
 // PostgreSQL is the package @embedded-postgres/linux-x64 (test/request-budget/tools), and the object storage is a server
 // of this file that keeps each object on the disk.
@@ -30,12 +32,14 @@ import { dirname, join } from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
+import { gzipSync } from 'node:zlib';
 
 const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
 const MB = 1024 * 1024;
 const TENANT = 'memory_test';
 const SESSION = '44444444-5555-6666-7777-888888888888';
 const MTIME = Date.UTC(2026, 0, 1);
+const BY_KEY = '44444444-5555-6666-7777-999999999999';
 /** A key in the form of a rule that only the server has. It is no real key. */
 const RULE = { name: 'example-key', regex: 'exk_[a-z0-9]{20}' };
 const PLANTED = `exk_${'a1b2c3d4e5'.repeat(2)}`;
@@ -291,6 +295,19 @@ async function main() {
   process.exit(status);
 }
 
+/** Send one archive to the object storage, and name its key in two requests at the same time. */
+async function sendByKey({ url, token, check }) {
+  const post = (path, body) => fetch(`${url}/api/sync${path}`, { method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` }, body: JSON.stringify(body) });
+  const text = `${JSON.stringify({ type: 'user', uuid: 'u1', message: { role: 'user', content: 'sent by key' } })}\n`;
+  const json = JSON.stringify({ v: 1, tool: 'claude', mtime: MTIME, files: [{ name: `${BY_KEY}.jsonl`, text }] });
+  const gz = gzipSync(json);
+  const [{ raw_key, url: target }] = (await (await post('/raw-upload/keys', { archives: [{ session_id: BY_KEY, gz_size: gz.length }] })).json()).uploads;
+  check('the answer of the object storage', (await fetch(target, { method: 'PUT', body: gz })).status, 200);
+  const body = { conversations: [{ session_id: BY_KEY, tool: 'claude', project_path: '/home/user/code/example', mtime: MTIME, raw_key, raw_size: json.length }] };
+  const answers = await Promise.all([post('', body), post('', body)]);
+  check('the answers to two requests with one key', answers.map((a) => a.status), [200, 200]);
+}
+
 /** Take one chat of `size` MB through the path. Gives a text for each thing that is wrong. */
 async function measure({ size, heap, limit, work, pg, connect, stops }) {
   const missed = [];
@@ -342,7 +359,11 @@ async function measure({ size, heap, limit, work, pg, connect, stops }) {
   check('the view', await app.call('view'), { messages: want.messages, results: want.results, ordered: true, last: LAST });
   const again = await app.call('again');
   check('the second repair', { damaged: again.damaged, reason: again.reason }, { damaged: false, reason: 'healthy' });
+  await sendByKey({ url, token, check });
   await app.stop();
+  const named = (await sql.query('SELECT object_key FROM raw_sessions WHERE session_id = $1', [BY_KEY])).rows;
+  check('the number of archives by key in the object storage', named.filter((r) => r.object_key).length, 1);
+  check('the key', (await sql.query("SELECT value FROM kv_store WHERE scope = 'raw_key'")).rows, [{ value: '{"taken":true}' }]);
 
   const count = async (query) => Number((await sql.query(query)).rows[0].n);
   check('the number of findings of the new rule', await count(`SELECT count(*) AS n FROM secret_findings WHERE session_id = '${SESSION}' AND rule = 'tenant:${RULE.name}'`), 1);

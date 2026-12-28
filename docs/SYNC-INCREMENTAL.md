@@ -17,7 +17,7 @@
 
 ## The path from the collector to the segments
 
-This is the path of one session at this version. Issue #83 changes steps 3 and 4.
+This is the path of one session at this version.
 
 ```
 transcript file
@@ -25,8 +25,8 @@ transcript file
    v
 redacted payload
    |-- 2. APPEND: only the new lines --------------> POST /api/sync --> segment rows
-   |-- 3. FULL, archive up to 8 MB gzipped --------> POST /api/sync (raw_b64)
-   |                                                    |--> archive in S3 + raw_sessions row
+   |-- 3. FULL, archive up to 8 MB gzipped --------> S3, then POST /api/sync (raw_key)
+   |                                                    |--> raw_sessions row that names the object
    |                                                    '--> base row, then segments
    '-- 4. FULL, larger archive: head and appends --> POST /api/sync --> base row, then segments
           and the archive in parts ----------------> S3 --> raw_sessions row
@@ -37,8 +37,9 @@ redacted payload
 2. **Append.** The request holds the new messages, `base_offset` and `from_offset`. It
    holds no archive. The server adds them to the newest segment, or starts a new one
    when that segment has 256 KB (`TAIL_SEGMENT_TARGET_BYTES`).
-3. **Full sync.** The request holds the gzipped archive in `raw_b64`. The server unpacks
-   it, stores it, parses it and writes the base row of the session.
+3. **Full sync.** The archive goes to S3 before the request, and the request holds its
+   key in `raw_key` ("An archive goes to S3 first"). The server reads the object as a
+   stream, parses it and writes the base row of the session.
 4. **Large session.** The base row comes from a head of 8 MB, and the rest arrives as
    appends ("Chunked FULL sync for large sessions"). The archive goes from the collector
    straight to S3 in parts of 8 MB (`services/raw-upload.ts`). The server checks the size
@@ -47,8 +48,33 @@ redacted payload
    `session_tail`. A body under 32 KB stays in the row, and a larger one is an object
    ("Tail segments"). The compaction job merges the segments of a quiet session.
 
-With no object storage, the archives and the bodies stay in Postgres, and the collector
-keeps no archive above 8 MB on the server.
+With no object storage, the request holds the gzipped archive in `raw_b64`. The archives
+and the bodies stay in Postgres, and the collector keeps no archive above 8 MB on the
+server.
+
+## An archive goes to S3 first
+
+1. **Keys.** The collector asks `POST /api/sync/raw-upload/keys` one time for each batch,
+   with the session and the gzipped size of each archive (100 archives at most, 8 MB
+   each). The answer holds one `raw_key` and one presigned URL for each archive. A URL is
+   valid for one hour.
+2. **Upload.** The collector sends the bytes to S3, four archives at a time
+   (`packages/cli/src/raw-archive-first.ts`).
+3. **Request.** `POST /api/sync` holds `raw_key` and `raw_size`. The server locks the key
+   in the transaction of the ingest, reads the object, and names that object in the row
+   (`packages/server/src/services/raw-key.ts`). It does not send the bytes to S3 again.
+4. **End.** The last write of the transaction marks the key as read. After the commit, the
+   server deletes each object that no row names: an archive that lost against a larger
+   stored one, or one that the server repaired or merged.
+
+| Case | Result |
+|---|---|
+| The server has no object storage, or its version has no keys | It answers 501 or 404. The archive goes in `raw_b64`, and the collector asks that server again after 30 minutes. |
+| The device cannot write to S3 | The archive goes in `raw_b64`, for 30 minutes also. |
+| S3 does not answer the server | The request fails with 500 and writes nothing. The key stays valid, and the collector sends the request again. |
+| The collector sends a request again after a timeout | The key is marked as read, so the session counts as done and nothing changes. |
+| The key belongs to a different session, or the object has a different size | The server does not store the archive. It uses the text of the request. |
+| No request reads the object | The next request for keys after one day deletes the key and the object. |
 
 ## Which sessions a background job reads
 

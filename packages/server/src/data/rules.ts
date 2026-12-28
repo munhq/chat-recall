@@ -78,6 +78,7 @@ const ROUTES: RequestBudgetOptions['routes'] = {
   '/api/subagents/search': { limit: 20, repeats: 8, reason: READS },
   '/api/sync': { limit: 39, repeats: 7, reason: READS },
   '/api/sync/raw-upload/complete': { repeats: 5, reason: READS },
+  '/api/sync/raw-upload/keys': { limit: 14, repeats: 5, reason: READS },
   '/api/sync/raw-upload/start': { limit: 16, repeats: 6, reason: READS },
   '/api/tasks/:id': { limit: 13, reason: READS },
   '/api/tasks/:id/comments': { limit: 13, reason: READS },

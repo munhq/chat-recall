@@ -28,6 +28,7 @@ import { loadSettings } from '@chat-recall/engine/core/settings.js';
 import { fetchWithTimeout } from './http.js';
 import { loadAllCredentials } from './sync-client.js';
 import { buildConversationSync } from './sync-client.js';
+import { sendArchivesFirst } from './raw-archive-first.js';
 
 interface Endpoint { url: string; token?: string; }
 
@@ -201,7 +202,10 @@ export async function repairSession(id: string, opts: { dryRun?: boolean; force?
     try {
       // Bounded (60s — a repair push carries a whole transcript): repair runs
       // inside the intent drain, and an unbounded upload wedges every later tick.
-      const res = await fetchWithTimeout(`${ep.url}/api/sync`, { method: 'POST', headers, body: JSON.stringify({ conversations: [built.conv] }) }, 60_000);
+      // Each server has its own object storage, so each push starts from the whole conversation.
+      const conv = { ...built.conv };
+      await sendArchivesFirst(ep.url, ep.token, [conv]);
+      const res = await fetchWithTimeout(`${ep.url}/api/sync`, { method: 'POST', headers, body: JSON.stringify({ conversations: [conv] }) }, 60_000); // desk: allow Q-PERF-5 each push goes to a different server
       if (!res.ok) { pushed.push({ server: ep.url, before, after: before, error: `HTTP ${res.status}` }); log(`push to ${ep.url} FAILED: HTTP ${res.status}`); continue; }
       // Confirm the new count.
       const after = await fetchJson(`${ep.url}/api/conversations/${id}?limit=0`, ep.token);

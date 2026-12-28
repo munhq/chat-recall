@@ -2885,8 +2885,8 @@ export class PgStore implements StorageDriver {
    * key this server issued. Same shrink rule as putRawSession. On any result
    * but 'stored' the row does not name the object, so the caller deletes it.
    */
-  async putRawSessionObject(sessionId: string, tool: string, mtime: number, objectKey: string, uncompressedSize: number, projectId = '', projectPath = ''): Promise<'stored' | 'shrink-protected' | 'unchanged'> {
-    return this.storeRaw(sessionId, tool, mtime, { objectKey }, uncompressedSize, projectId, projectPath, undefined);
+  async putRawSessionObject(sessionId: string, tool: string, mtime: number, objectKey: string, uncompressedSize: number, projectId = '', projectPath = '', known?: { size: number; mtime: number; project_id: string } | null): Promise<'stored' | 'shrink-protected' | 'unchanged'> {
+    return this.storeRaw(sessionId, tool, mtime, { objectKey }, uncompressedSize, projectId, projectPath, known);
   }
   private async storeRaw(sessionId: string, tool: string, mtime: number, src: { gz: Buffer } | { objectKey: string }, uncompressedSize: number, projectId: string, projectPath: string, known: { size: number; mtime: number; project_id: string } | null | undefined): Promise<'stored' | 'shrink-protected' | 'unchanged'> {
     // `known` is the prefetched row for this session when the caller already
@@ -3243,6 +3243,28 @@ export class PgStore implements StorageDriver {
   async kvList(scope?: string, limit = 200): Promise<Ret<'kvList'>> {
     if (scope === undefined) return this.q(`SELECT scope, key, value, updated_at FROM kv_store WHERE tenant=$1 ORDER BY updated_at DESC LIMIT $2`, [this.t, limit]) as any;
     return this.q(`SELECT scope, key, value, updated_at FROM kv_store WHERE tenant=$1 AND scope=$2 ORDER BY updated_at DESC LIMIT $3`, [this.t, scope, limit]) as any;
+  }
+  async kvSetMany(scope: string, rows: ReadonlyArray<{ key: string; value: string }>): Promise<void> {
+    if (rows.length === 0) return;
+    await this.q(
+      `INSERT INTO kv_store (tenant,scope,key,value,updated_at)
+       SELECT $1, $2, r.key, r.value, $5 FROM unnest($3::text[], $4::text[]) AS r(key, value)
+       ON CONFLICT (tenant,scope,key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at`,
+      [this.t, scope, rows.map((r) => r.key), rows.map((r) => r.value), Date.now()]);
+  }
+  async kvLockMany(scope: string, keys: readonly string[]): Promise<Map<string, string>> {
+    if (keys.length === 0) return new Map();
+    // The order of the keys is the order of the locks, so two callers do not wait for each other.
+    const rows = await this.q(
+      `SELECT key, value FROM kv_store WHERE tenant=$1 AND scope=$2 AND key = ANY($3) ORDER BY key FOR UPDATE`, [this.t, scope, keys]);
+    return new Map(rows.map((r: any) => [r.key as string, r.value as string]));
+  }
+  async kvDeleteMany(scope: string, keys: readonly string[]): Promise<void> {
+    if (keys.length > 0) await this.q(`DELETE FROM kv_store WHERE tenant=$1 AND scope=$2 AND key = ANY($3)`, [this.t, scope, keys]);
+  }
+  async kvKeysBefore(scope: string, before: number, limit: number): Promise<string[]> {
+    const rows = await this.q(`SELECT key FROM kv_store WHERE tenant=$1 AND scope=$2 AND updated_at < $3 ORDER BY updated_at LIMIT $4`, [this.t, scope, before, limit]);
+    return rows.map((r: any) => r.key as string);
   }
 
   // ── Cross-tool sync intents (Model B queue) ──

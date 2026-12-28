@@ -326,6 +326,7 @@
       "paths": [
         "packages/engine/src/transcript/**",
         "packages/engine/src/core/store/**",
+        "packages/server/src/services/raw-key.ts",
         "packages/server/src/services/raw-upload.ts",
         "packages/server/src/services/secret-rescan.ts",
         "packages/server/src/services/self-heal*.ts",
@@ -680,7 +681,8 @@
           "TOOL recall_toolkit_sync",
           "TOOL recall_user_prompts",
           "TOOL recall_wake_up",
-          "TOOL recall_weekly_digest"
+          "TOOL recall_weekly_digest",
+          "POST /api/sync/raw-upload/keys"
         ]
       },
       {
@@ -1406,7 +1408,8 @@
       "TOOL recall_weekly_digest": {
         "blocks": 4800,
         "reason": "The endpoint reads rows that grow with the history of the tenant (#79)"
-      }
+      },
+      "POST /api/sync/raw-upload/keys": {}
     }
   }
 }

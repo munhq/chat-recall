@@ -575,7 +575,7 @@ export interface StorageDriver {
     ...a: [...Parameters<MemoryStore['putRawSession']>, known?: { size: number; mtime: number; project_id: string } | null]
   ): Promise<ReturnType<MemoryStore['putRawSession']>>;
   /** Present only on a driver backed by object storage (Postgres). */
-  putRawSessionObject?(sessionId: string, tool: string, mtime: number, objectKey: string, uncompressedSize: number, projectId?: string, projectPath?: string): Promise<'stored' | 'shrink-protected' | 'unchanged'>;
+  putRawSessionObject?(sessionId: string, tool: string, mtime: number, objectKey: string, uncompressedSize: number, projectId?: string, projectPath?: string, known?: { size: number; mtime: number; project_id: string } | null): Promise<'stored' | 'shrink-protected' | 'unchanged'>;
   replaceRawSession: AsyncMethod<MemoryStore['replaceRawSession']>;
   getRawSession: AsyncMethod<MemoryStore['getRawSession']>;
   /** The row of an archive without its bytes. */
@@ -598,6 +598,15 @@ export interface StorageDriver {
   kvGet: AsyncMethod<MemoryStore['kvGet']>;
   kvDelete: AsyncMethod<MemoryStore['kvDelete']>;
   kvList: AsyncMethod<MemoryStore['kvList']>;
+  kvSetMany: AsyncMethod<MemoryStore['kvSetMany']>;
+  /**
+   * The values of the keys that exist, by key. On Postgres the rows stay locked until the
+   * transaction ends, so a second caller waits and reads what the first one wrote.
+   */
+  kvLockMany: AsyncMethod<MemoryStore['kvLockMany']>;
+  kvDeleteMany: AsyncMethod<MemoryStore['kvDeleteMany']>;
+  /** The keys of a scope that nothing wrote since `before`, oldest first. */
+  kvKeysBefore: AsyncMethod<MemoryStore['kvKeysBefore']>;
 
   // ── cross-tool sync intents (Model B queue) ──
   enqueueSyncIntent: AsyncMethod<MemoryStore['enqueueSyncIntent']>;

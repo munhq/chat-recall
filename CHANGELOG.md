@@ -4,6 +4,7 @@ All notable changes are tracked here, newest first. Versioning follows [SemVer](
 
 ## [Unreleased]
 ### Changed
+- **Collector and server: the archive of a session goes to object storage before its sync request** (munhq/chat-recall#83). The collector asks `POST /api/sync/raw-upload/keys` for one presigned URL for each archive, sends the bytes, and the request holds `raw_key`. The server reads the object as a stream. An archive in the request added 280 MiB to the memory of the server for 32 MB of JSON. A server with no object storage still gets the archive in the request, and an older collector still works.
 - **Server: each endpoint, page and MCP tool answers in 150 ms with 10,000 records** (munhq/chat-recall#75). The check `request-budget` calls all 296 of them before each landing. A read of 10,000 rows gets each column as one text for 500 rows: `GET /api/secrets/sessions` went from 185 ms to 93 ms on the same machine.
 - **Server: `POST /api/memory/reclassify` starts the sweep and answers 202** with `running: true` and `last`, the result of the last sweep. The sweep read every chunk of the tenant inside the request, and a run of the check got no answer in 5 s. A request during a sweep starts no second one. `recall_reclassify` shows the same answer.
 - **Server: `GET /api/data/export` sends gzip to a client that accepts it, and reads about 8 MB of rows at a time.** It read up to 20,000 rows at a time, of any size. The batches of archives and of computed rows hold 8 MB of stored bytes, from 64 MB.

@@ -47,12 +47,16 @@ export interface ConformantServerOptions {
    */
   delayMs?: number;
   delayWhen?: (body: Record<string, unknown>) => boolean;
+  /** Give keys for archives, as a server with object storage does. `refuse`: the bucket answers each upload with 403. */
+  objectStorage?: 'accept' | 'refuse';
 }
 
 export interface ConformantServer {
   url: string;
   /** Every request, in order — the record a test asserts against. */
   requests: RecordedRequest[];
+  /** The archives in the object storage, by key. */
+  objects: Map<string, Buffer>;
   /** The conversations POSTed to /api/sync across every upload. */
   uploaded: () => Array<Record<string, unknown>>;
   close: () => Promise<void>;
@@ -78,10 +82,20 @@ async function readBody(req: IncomingMessage): Promise<unknown> {
 export async function startConformantServer(opts: ConformantServerOptions = {}): Promise<ConformantServer> {
   const requests: RecordedRequest[] = [];
   const conversations: Array<Record<string, unknown>> = [];
+  const objects = new Map<string, Buffer>();
 
   const server: Server = createServer((req, res) => {
     void (async () => {
       const path = (req.url || '').split('?')[0];
+      if (req.method === 'PUT' && path.startsWith('/bucket/')) {
+        const bytes: Buffer[] = [];
+        for await (const c of req) bytes.push(c as Buffer);
+        res.setHeader('connection', 'close');
+        requests.push({ method: 'PUT', path, at: Date.now() });
+        if (opts.objectStorage === 'refuse') return void res.writeHead(403).end();
+        objects.set(path.slice('/bucket/'.length), Buffer.concat(bytes));
+        return void res.writeHead(200, { etag: '"etag"' }).end();
+      }
       const body = await readBody(req);
       // Every reply closes its connection. A client that sends its next request on a connection the
       // server is closing gets ECONNRESET (seen on the macOS and Windows runners), and the test then
@@ -128,6 +142,12 @@ export async function startConformantServer(opts: ConformantServerOptions = {}):
           // the collector refuses to sync when it cannot get one at all.
           return json(200, { excludeTools: [], excludeProjects: [], excludeSources: [], approveSources: [] });
 
+        case '/api/sync/raw-upload/keys': {
+          if (!opts.objectStorage) return json(501, { error: 'no object storage' });
+          const archives = (body as { archives: unknown[] }).archives;
+          return json(200, { uploads: archives.map((_, i) => ({ raw_key: `key-${requests.length}-${i}`, url: `http://${req.headers.host}/bucket/key-${requests.length}-${i}` })) });
+        }
+
         case '/api/sync': {
           const b = body as { conversations?: Array<Record<string, unknown>>; fields?: unknown[] } | undefined;
           if (Array.isArray(b?.conversations)) conversations.push(...b.conversations);
@@ -154,6 +174,7 @@ export async function startConformantServer(opts: ConformantServerOptions = {}):
   return {
     url: `http://127.0.0.1:${port}`,
     requests,
+    objects,
     uploaded: () => conversations,
     close: () => new Promise<void>((resolve) => {
       server.closeAllConnections?.();
