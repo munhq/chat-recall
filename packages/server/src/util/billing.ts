@@ -256,6 +256,9 @@ export async function isEntitled(tenant: string): Promise<boolean> {
     const cp = await createControlPlane();
     try {
       const e = await ensureTrial(cp, tenant);
+      // The same row holds the plan and the seats, so one request reads it once.
+      planCache.set(tenant, e?.plan ?? null);
+      seatsCache.set(tenant, e?.seats ?? null);
       const statusOk = !!e && (e.status === 'active' || e.status === 'trialing');
       // null period = open-ended (e.g. a trial Stripe hasn't dated yet); any
       // recorded period must not be in the past.

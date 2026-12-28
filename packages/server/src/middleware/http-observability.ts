@@ -21,6 +21,7 @@ import { core } from '@opentelemetry/sdk-node';
 import {
   httpRequestDuration, httpRequestsTotal, httpRequestsInFlight,
 } from '../metrics/registry.js';
+import { trackOpenRequest } from './open-requests.js';
 
 const log = createLogger('http');
 
@@ -63,6 +64,7 @@ function serverSpanNamer(method: string): (route: string) => void {
 export function httpObservability(req: Request, res: Response, next: NextFunction): void {
   if (isSkipped(req.path)) return next();
 
+  trackOpenRequest(req, res);
   const start = process.hrtime.bigint();
   httpRequestsInFlight.inc();
   const nameServerSpan = serverSpanNamer(req.method);
