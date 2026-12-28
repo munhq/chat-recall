@@ -35,6 +35,7 @@ import { enabledSocialProviders as socialProviderNames } from './auth/better-aut
 import { apiLimiter, syncLimiter, rl } from './middleware/rate-limit.js';
 import { ingestBodyGuard } from './middleware/ingest-body-guard.js';
 import { costMiddleware, startCostTelemetry } from './middleware/request-cost.js';
+import { startLoopWatch } from './middleware/loop-watch.js';
 import metricsRouter, { startBacklogRefresher, startDashboardRefresher, logMetricsExposureAtBoot } from './routes/metrics.js';
 import adminRouter from './routes/admin.js';
 import clientEventsRouter from './routes/client-events.js';
@@ -299,6 +300,11 @@ app.use(compression({ threshold: 1024 }));
 // Establish per-request correlation (reqId + tenant, echoed as x-request-id)
 // BEFORE the body parsers so even a parse error is traceable to one log line.
 app.use(requestContext);
+// Structured access logging + Prometheus RED metrics (duration/count/in-flight),
+// one line per response, labelled by route template. Skips /health + /metrics.
+// It stands before the body parsers and their limits, so a refused body (413,
+// 429) has a line, and a request whose body is still read counts as open.
+app.use(httpObservability);
 // The demo session's write guard. Mounted here, before the JSON parsers and
 // before every route, because it must answer its own 403 and it must answer it
 // before a body is read or a limiter is charged. It costs one cookie test per
@@ -334,10 +340,6 @@ app.use('/api/sync', ingestBodyGuard());
 app.use('/api/sync', express.json({ limit: '32mb' }));
 app.use('/api/code/index', express.json({ limit: '16mb' }));
 
-// Structured access logging + Prometheus RED metrics (duration/count/in-flight),
-// one line per response, labelled by route template. Skips /health + /metrics.
-app.use(httpObservability);
-
 // Cost telemetry: establish a per-request cost context (wall + DB time/queries)
 // for every /api request and record a sample on finish. This is the DATA the
 // rate-limit policy is derived from (see middleware/request-cost.ts). Mounted
@@ -345,6 +347,7 @@ app.use(httpObservability);
 // pool sampler is started once here.
 app.use('/api', costMiddleware);
 startCostTelemetry();
+startLoopWatch();
 
 // Rate limiting: generous per-IP ceiling on the API surface (skips /api/sync
 // batches + the /api/capabilities probe — see middleware/rate-limit.ts).

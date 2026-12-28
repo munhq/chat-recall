@@ -3,10 +3,10 @@
 import { execFile, spawn } from 'node:child_process';
 import { chownSync, mkdtempSync, rmSync } from 'node:fs';
 import { createRequire } from 'node:module';
-import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
+import { freePort } from './free-port.mjs';
 
 const { REQUEST_BUDGET_TOOLS: tools, REQUEST_BUDGET_APP: app } = process.env;
 if (!tools || !app) throw new Error('REQUEST_BUDGET_TOOLS or REQUEST_BUDGET_APP is not set: run sh scripts/request-budget.sh');
@@ -34,14 +34,6 @@ const SETTINGS = {
   // With the default of 100 it reads a random part, and the plan and the blocks of a query changed between two runs.
   default_statistics_target: '250',
 };
-
-async function freePort() {
-  const server = createServer();
-  await new Promise((done) => server.listen(0, '127.0.0.1', done));
-  const { port } = server.address();
-  await new Promise((done) => server.close(done));
-  return port;
-}
 
 /** The driver of the app, so the check needs no other one. */
 const pg = createRequire(join(app, 'packages/engine/dist/index.js'))('pg');

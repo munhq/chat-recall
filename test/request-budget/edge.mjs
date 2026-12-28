@@ -14,12 +14,11 @@
 //    answer, and 500 for each other one.
 import { spawn } from 'node:child_process';
 import { createHmac } from 'node:crypto';
-import { once } from 'node:events';
 import { createWriteStream } from 'node:fs';
 import { Agent, createServer, request } from 'node:http';
-import { createServer as createSocketServer } from 'node:net';
 import { join } from 'node:path';
 import { deviceToken, sessionCookie } from './caller.mjs';
+import { freePort } from './free-port.mjs';
 
 const { REQUEST_BUDGET_APP: app, REQUEST_BUDGET_LOG: log, BETTER_AUTH_SECRET: secret, STRIPE_WEBHOOK_SECRET: webhookSecret, BETTER_AUTH_URL: origin } = process.env;
 if (!app || !log) throw new Error('REQUEST_BUDGET_APP or REQUEST_BUDGET_LOG is not set: run sh scripts/request-budget.sh');
@@ -38,11 +37,7 @@ const CORRECT = {
   'GET /404.html': (answer) => answer.statusCode === 404,
 };
 
-const probe = createSocketServer().listen(0, '127.0.0.1');
-await once(probe, 'listening');
-const { port } = probe.address();
-probe.close();
-await once(probe, 'close');
+const port = await freePort();
 
 const child = spawn(process.execPath, ['--import', new URL('webhook.mjs', import.meta.url).href, join(app, 'packages/server/dist/server.js')], {
   cwd: app,

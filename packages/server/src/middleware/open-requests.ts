@@ -10,6 +10,7 @@
 import v8 from 'node:v8';
 import type { Request, Response } from 'express';
 import { createLogger } from '@chat-recall/engine/core/logger.js';
+import { watchRequest } from './loop-watch.js';
 
 const log = createLogger('heap');
 
@@ -56,7 +57,14 @@ export function trackOpenRequest(req: Request, res: Response): void {
     bodyBytes: Number(req.headers['content-length']) || 0, startedAt: Date.now(),
   };
   open.add(entry);
-  const end = () => { open.delete(entry); };
+  const unwatch = watchRequest(entry);
+  let ended = false;
+  const end = () => {
+    if (ended) return;
+    ended = true;
+    open.delete(entry);
+    unwatch();
+  };
   res.once('finish', end);
   res.once('close', end);
   logWhenHeapIsHigh();
