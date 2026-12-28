@@ -20,6 +20,8 @@ The PC of the owner is not a test machine. Do not run a test suite, a lint or a 
 
 A test with the `.pg.test.ts` suffix skips on the runners, because the runner sets no `DATABASE_URL`. The jobs `postgres-tests` and `server-tests` of `.github/workflows/ci.yml` run these tests against a real Postgres.
 
+`packages/server/src/routes/session-id-prefix.pg.test.ts` also runs on the runners: with no `DATABASE_URL`, it starts a PostgreSQL of its own with `test/embedded-postgres.ts`.
+
 ## Read a result
 
 The landing prints the run id of each check. Read the log of a run with `desk runs log <id>`, and read the run of a landing with `desk runs landing <seq>`.

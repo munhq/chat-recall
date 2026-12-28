@@ -76,6 +76,9 @@ const router = express.Router();
 // GET /outcome-summary). Keyed by the days window.
 const outcomeSummaryCache = new TenantTtlCache<{ days: number; rows: OutcomeDaySummary[] }>(60_000);
 
+/** The code point that sorts after every other one in the byte order of UTF-8. */
+const LAST_CODE_POINT = '\u{10FFFF}';
+
 /**
  * Expand a partial session id (a unique prefix) to the full one. The recall
  * tools (recall_context/summary/show/diff/...) all route through
@@ -124,21 +127,20 @@ export async function expandSessionId(
   )).rows as Array<{ id: string }>;
   if (tagged.length === 1) return { resolved: tagged[0].id };
   if (tagged.length > 1) return { ambiguous: tagged.map((r) => r.id) };
-  // Prefix fallback. `id LIKE 'prefix%'` with the prefix's LIKE metacharacters
-  // (`\` `%` `_`) escaped — session ids legitimately contain `_` (tool prefixes
-  // like `opencode_`), so leaving it unescaped would treat it as a wildcard and
-  // over-match. This form is SARGABLE against idx_mm_session_id_prefix
-  // (text_pattern_ops), so it range-scans rather than sequential-scanning every
-  // session row in the tenant — what `left(id, char_length($2)) = $2` forced.
+  // Prefix fallback: the ids from the prefix up to the prefix and the last code
+  // point, in byte order (COLLATE "C"). `_` and `%` have no special meaning in it.
+  // idx_mm_session_id_c gives these rows alone, because text_ge and text_lt are
+  // leakproof and so run before the row policy. The operators of LIKE are not:
+  // for an unknown id, PostgreSQL applied the policy to every session of the
+  // account first and read 602 blocks with 10,240 sessions.
   // Shortest id first is the tightest match.
-  const likePrefix = id.replace(/[\\%_]/g, (c) => `\\${c}`) + '%';
   const rows = (await tenantQuery(
     pool, tenant,
     `SELECT id FROM memory_metadata
-       WHERE tenant=$1 AND source_type='session' AND id LIKE $2 ESCAPE '\\'
+       WHERE tenant=$1 AND source_type='session' AND id COLLATE "C" >= $2 AND id COLLATE "C" < $3
        ORDER BY char_length(id) ASC
        LIMIT 5`,
-    [tenant, likePrefix],
+    [tenant, id, id + LAST_CODE_POINT],
   )).rows as Array<{ id: string }>;
   if (rows.length === 0) return null;
   if (rows.length === 1) return { resolved: rows[0].id };

@@ -266,6 +266,15 @@ const CONCURRENT_INDEXES: ReadonlyArray<{ name: string; create: string; drops: r
     drops: [],
   },
   {
+    // The search for the first part of a session id (expandSessionId) is a range in
+    // byte order. text_ge and text_lt are leakproof, so the range is a condition of
+    // the index under the row policy. The operators of text_pattern_ops are not
+    // leakproof, so idx_mm_session_id_prefix gave every session of the account.
+    name: 'idx_mm_session_id_c',
+    create: `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_mm_session_id_c ON memory_metadata (tenant, id COLLATE "C") WHERE source_type = 'session'`,
+    drops: [],
+  },
+  {
     // The board takes the first open actions of all projects by priority.
     name: 'idx_code_actions_rank',
     create: 'CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_code_actions_rank ON code_actions (tenant, status, pri, updated_at DESC)',
