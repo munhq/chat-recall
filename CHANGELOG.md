@@ -4,6 +4,7 @@ All notable changes are tracked here, newest first. Versioning follows [SemVer](
 
 ## [Unreleased]
 ### Changed
+- **Server: a start with the current schema takes no lock.** The start lock and the lock of the repair pass went through the connection pooler, where the unlock can reach another connection. 25 of 230 starts in two days waited 60 seconds for a lock that no process held. Both locks and the schema step now use the direct address of Postgres.
 - **Server: the reports of the collectors go to NATS and ClickHouse.** PostgreSQL keeps one row for each device, `device_state`, with its last report, its last heartbeat and its last failure. The device page and the fleet metrics read these stores. `client_events` gets each event too, because the operator dashboard reads it there. With `NATS_URL` and `CLICKHOUSE_URL` set, the server copies each absent row to ClickHouse and logs the number of rows of each day in both stores. A server with PostgreSQL only shows the last failure of each device on the device page.
 - **Server: `DELETE /api/tenants/:slug` deletes the tables of a workspace in one transaction** (munhq/chat-recall#77). Each table had a transaction of its own, so a failure in the middle left a part of the rows. The events of the workspace in ClickHouse go too.
 - **Tests: the check `ingest-memory` prints the log of its server when a result is wrong** (munhq/chat-recall#77). Run 77458 gave `healed: 0` for a repair, and the error that the server had caught was not in the output.

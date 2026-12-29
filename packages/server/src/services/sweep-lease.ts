@@ -6,6 +6,7 @@
  * lock of Postgres. The lock ends with the connection of its worker, so the pass
  * of a worker that crashed is free at once.
  */
+import { directDatabaseUrl } from '@chat-recall/engine/core/store/pg-pool.js';
 import { createLogger } from '@chat-recall/engine/core/logger.js';
 import { PgLockLeases } from '../data/pg-lock-leases.js';
 import type { Leases } from '../data/shared-counters.js';
@@ -18,8 +19,7 @@ const SCOPE = 'pass';
 let pgLeases: PgLockLeases | null = null;
 function sweepLeases(): Leases | null {
   // The direct address when the deployment has one: a lock belongs to one session.
-  const url = process.env.CHAT_RECALL_DDL_DATABASE_URL || process.env.MIGRATE_DATABASE_URL
-    || process.env.DATABASE_URL || process.env.CHAT_RECALL_DATABASE_URL;
+  const url = directDatabaseUrl() || process.env.DATABASE_URL || process.env.CHAT_RECALL_DATABASE_URL;
   // A store in a local file has one worker.
   return url ? (pgLeases ??= new PgLockLeases(url, 'sweep')) : null;
 }

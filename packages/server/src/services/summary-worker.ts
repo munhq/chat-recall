@@ -30,6 +30,7 @@
  * outcome still renders).
  */
 
+import { directDatabaseUrl } from '@chat-recall/engine/core/store/pg-pool.js';
 import {
   createStore,
   createMetadataCache,
@@ -60,8 +61,7 @@ function summaryLeases(): Leases {
   const shared = redis();
   if (shared) return new RedisLeases(shared, 'summary');
   // The direct address when the deployment has one: a lock belongs to one session.
-  const url = process.env.CHAT_RECALL_DDL_DATABASE_URL || process.env.MIGRATE_DATABASE_URL
-    || process.env.DATABASE_URL || process.env.CHAT_RECALL_DATABASE_URL || '';
+  const url = directDatabaseUrl() || process.env.DATABASE_URL || process.env.CHAT_RECALL_DATABASE_URL || '';
   return (pgLeases ??= new PgLockLeases(url, 'summary'));
 }
 

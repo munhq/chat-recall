@@ -340,6 +340,13 @@ const CONCURRENT_INDEXES: ReadonlyArray<{ name: string; create: string; drops: r
  * Dropping the invalid leftover first makes the retry real.
  */
 /**
+ * The address that reaches Postgres with no transaction pooler between, or undefined when the deployment has none.
+ * Session locks and DDL need it. The charts of the platform set DATABASE_URL_DIRECT for each container.
+ */
+export const directDatabaseUrl = (): string | undefined =>
+  process.env.CHAT_RECALL_DDL_DATABASE_URL || process.env.MIGRATE_DATABASE_URL || process.env.DATABASE_URL_DIRECT || undefined;
+
+/**
  * Run DDL over a connection that reaches Postgres directly.
  *
  * CREATE INDEX CONCURRENTLY cannot run inside a transaction block, so each
@@ -355,7 +362,7 @@ const CONCURRENT_INDEXES: ReadonlyArray<{ name: string; create: string; drops: r
  * between the setting and the statement.
  */
 async function withDdlConnection<T>(poolUrl: string, fn: (c: any) => Promise<T>): Promise<T> {
-  const direct = process.env.CHAT_RECALL_DDL_DATABASE_URL || process.env.MIGRATE_DATABASE_URL;
+  const direct = directDatabaseUrl();
   // A pool of one connection that this call owns. The end of the pool closes the
   // connection, so its session settings and its locks go with it.
   const pool = await pgPoolBuilder()(direct || poolUrl, { max: 1 });
@@ -463,15 +470,14 @@ export async function ensurePgSchema(databaseUrl?: string): Promise<void> {
     ready = (async () => {
       const pool = await openPgPool(url);
       const { PG_SCHEMA } = await import('./pg-schema.js');
-      // Schema DDL (ADD COLUMN / CREATE TABLE on hot tables) must NOT be killed by
-      // the app's default statement_timeout — that crashed boot mid-bootstrap. Run
-      // it on a DEDICATED connection with the statement timeout lifted and a
-      // bounded lock_timeout (so it fails fast + retries next boot rather than
-      // hanging if a lock is genuinely unavailable). release(true) destroys the
-      // connection so these session settings never leak back into the pool.
-      const client = await pool.connect();
-      try {
-        await client.query('SET statement_timeout = 0');
+      const wanted = schemaHash(PG_SCHEMA);
+      // A server that finds its schema in place takes no lock. This is the usual start: each server that the load
+      // adds, and each rollout with no schema change.
+      if (await appliedSchemaHash(pool) !== wanted) await withDdlConnection(url, async (client) => {
+        // The lock belongs to a session of Postgres, so it needs one connection from the lock to the unlock. The
+        // app reaches Postgres through a pooler in transaction mode, where each statement can run on another
+        // connection: the unlock then missed the lock, the lock stayed on a shared connection, and 25 of 230 starts
+        // in two days waited the full 60 seconds. withDdlConnection goes to Postgres directly, with no statement timeout.
         await client.query("SET lock_timeout = '30s'");
         // Cross-PROCESS mutex. SCHEMA_READY above only dedupes within one
         // process, but a rollout boots every replica at once (server + worker)
@@ -517,7 +523,6 @@ export async function ensurePgSchema(databaseUrl?: string): Promise<void> {
           //
           // To force a re-apply after a change made by hand, delete the row in
           // schema_bootstrap.
-          const wanted = schemaHash(PG_SCHEMA);
           if (await appliedSchemaHash(client) !== wanted) {
             await applySchemaWithRetry((sql) => client.query(sql), PG_SCHEMA);
             await client.query(
@@ -528,24 +533,20 @@ export async function ensurePgSchema(databaseUrl?: string): Promise<void> {
         } finally {
           if (held) await client.query('SELECT pg_advisory_unlock($1)', [SCHEMA_LOCK_KEY]).catch(() => {});
         }
-        // DETACHED, and after the schema mutex is released. A CREATE INDEX
-        // CONCURRENTLY over memory_chunks runs for minutes, and ensurePgSchema is
-        // awaited before the server listens: awaiting the build here meant a pod
-        // answered no probe until it finished. Kubernetes killed them for it --
-        // "Container chat-recall failed liveness probe, will be restarted",
-        // exit 137, three restarts during one rollout.
-        //
-        // Detaching costs nothing, because the index being built is not the one
-        // serving reads. Search runs on the existing index until the replacement
-        // reports indisvalid, which is also the only thing that triggers the
-        // drop. A pod that exits mid-build leaves an invalid index, and the next
-        // boot drops it and starts again.
-        void withDdlConnection(url, (c) => buildConcurrentIndexes(c)).catch(() => {});
-      } finally {
-        // Destroys the connection, so the advisory lock is released even if the
-        // explicit unlock above never ran.
-        client.release(true);
-      }
+      });
+      // DETACHED, and after the schema mutex is released. A CREATE INDEX
+      // CONCURRENTLY over memory_chunks runs for minutes, and ensurePgSchema is
+      // awaited before the server listens: awaiting the build here meant a pod
+      // answered no probe until it finished. Kubernetes killed them for it --
+      // "Container chat-recall failed liveness probe, will be restarted",
+      // exit 137, three restarts during one rollout.
+      //
+      // Detaching costs nothing, because the index being built is not the one
+      // serving reads. Search runs on the existing index until the replacement
+      // reports indisvalid, which is also the only thing that triggers the
+      // drop. A pod that exits mid-build leaves an invalid index, and the next
+      // boot drops it and starts again.
+      void withDdlConnection(url, (c) => buildConcurrentIndexes(c)).catch(() => {});
     })();
     SCHEMA_READY.set(url, ready);
     // A failed bootstrap (db down at boot) must not poison forever — retry next call.

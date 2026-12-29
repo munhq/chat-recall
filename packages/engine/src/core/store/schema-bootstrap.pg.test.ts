@@ -55,4 +55,33 @@ const PG_URL = pgTestUrl();
     const r = await client.query('SELECT schema_hash FROM schema_bootstrap WHERE id = 1');
     expect(r.rows[0].schema_hash).toBe(schemaHash(PG_SCHEMA));
   });
+
+  test('THE FAILURE: a boot with the current schema does not wait for the start lock of another session', async () => {
+    await client.query('SELECT pg_advisory_lock(8246113001)');
+    try {
+      await closePgPools();
+      const started = Date.now();
+      await ensurePgSchema(PG_URL);
+      expect(Date.now() - started).toBeLessThan(5_000);
+    } finally {
+      await client.query('SELECT pg_advisory_unlock(8246113001)');
+    }
+  });
+
+  test('a changed schema goes over the direct address, and a current one does not need it', async () => {
+    const before = process.env.CHAT_RECALL_DDL_DATABASE_URL;
+    process.env.CHAT_RECALL_DDL_DATABASE_URL = 'postgres://nobody@127.0.0.1:1/none';
+    try {
+      await closePgPools();
+      await ensurePgSchema(PG_URL);
+      await client.query("UPDATE schema_bootstrap SET schema_hash = 'stale' WHERE id = 1");
+      await closePgPools();
+      await expect(ensurePgSchema(PG_URL)).rejects.toThrow(/ECONNREFUSED/);
+    } finally {
+      if (before === undefined) delete process.env.CHAT_RECALL_DDL_DATABASE_URL;
+      else process.env.CHAT_RECALL_DDL_DATABASE_URL = before;
+      await closePgPools();
+      await ensurePgSchema(PG_URL);
+    }
+  });
 });
