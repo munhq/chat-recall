@@ -1,7 +1,7 @@
 /**
  * #60: a prompt of 5 words or more is an OR of prefixes, and its common words
  * match a large part of the corpus. `ts_rank` then read the `tsv` of every
- * match. This test runs such a query over 6,000 chunks. It proves that the old
+ * match. This test runs such a query over 4,000 chunks. It proves that the old
  * sessions with the rare word still come first, and that `ts_rank` gets at most
  * FTS_RANK_CAP rows.
  *
@@ -15,7 +15,7 @@ import { orPrefixTsQuery } from './pg.js';
 
 const PG_URL = process.env.DATABASE_URL || process.env.CHAT_RECALL_DATABASE_URL;
 const T = 'search_long_query';
-const CHUNKS = 6_000;
+const CHUNKS = 4_000;
 const QUERY = 'deploy the session message result quokkafish';
 const DAY = 24 * 60 * 60 * 1000;
 

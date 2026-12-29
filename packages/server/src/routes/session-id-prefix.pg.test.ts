@@ -7,17 +7,14 @@
  *
  * The test takes the statements that expandSessionId sends, and reads the blocks
  * of each one from EXPLAIN (ANALYZE, BUFFERS) as the same role.
- *
- * It uses DATABASE_URL. With none, it starts a PostgreSQL of its own on Linux x64.
  */
 import { describe, test, expect, beforeAll, afterAll } from 'vitest';
 import pg from 'pg';
 import { buildConcurrentIndexes, closePgPools, ensurePgSchema, openPgPool, tenantQuery, tenantTx } from '@chat-recall/engine/core/store/pg-pool.js';
 import { pgTestUrl } from '@chat-recall/engine/test-support/pg-urls.js';
-import { canEmbedPostgres, embeddedPostgres } from '../../../../test/embedded-postgres.js';
 import { expandSessionId } from './conversations.js';
 
-const GIVEN = pgTestUrl();
+const PG_URL = pgTestUrl();
 const TENANT = `prefix_${process.pid}`;
 const SESSIONS = 10_000;
 const MAX_BLOCKS = 20;
@@ -28,18 +25,14 @@ const OPENCODE = 'opencode_ses_130643791';
 const SPECIAL = ['zz_a-1', 'zzXa-2', 'zz%a-3', 'zz\\a-4', 'zzé-5', 'zz\u{1F600}-6'];
 const UNKNOWN = ['zzzz-nope', '00000000-ffff', 'ffffffff-ffff-ffff-ffff-ffffffffffff', 'opencode_nope'];
 
-(GIVEN || canEmbedPostgres ? describe : describe.skip)('the search for a short session id (postgres)', () => {
-  const saved = process.env.DATABASE_URL;
-  let own: { url: string; stop: () => Promise<void> } | undefined;
+(PG_URL ? describe : describe.skip)('the search for a short session id (postgres)', () => {
   let client: pg.Client;
   let pool: Awaited<ReturnType<typeof openPgPool>>;
 
   const clean = () => tenantQuery(pool, TENANT, 'DELETE FROM memory_metadata WHERE tenant=$1', [TENANT]);
 
   beforeAll(async () => {
-    if (!GIVEN) own = await embeddedPostgres();
-    const url = GIVEN ?? own!.url;
-    process.env.DATABASE_URL = url;
+    const url = PG_URL!;
     await ensurePgSchema(url);
     pool = await openPgPool(url);
     client = new pg.Client({ connectionString: url });
@@ -71,9 +64,6 @@ const UNKNOWN = ['zzzz-nope', '00000000-ffff', 'ffffffff-ffff-ffff-ffff-ffffffff
     if (pool) await clean();
     await client?.end();
     await closePgPools();
-    await own?.stop();
-    if (saved === undefined) delete process.env.DATABASE_URL;
-    else process.env.DATABASE_URL = saved;
   });
 
   /** The statements that expandSessionId sends for this id. */

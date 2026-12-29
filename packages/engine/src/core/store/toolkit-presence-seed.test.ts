@@ -52,7 +52,9 @@ beforeAll(async () => {
 afterAll(async () => {
   await scratch?.end();
   if (admin) {
-    await admin.query(`DROP DATABASE IF EXISTS ${DB} WITH (FORCE)`).catch(() => {});
+    // PostgreSQL waits up to 5 s for the connections that close now. With FORCE it ended one of them, and that
+    // error (57P01) failed the run.
+    await admin.query(`DROP DATABASE IF EXISTS ${DB}`).catch(() => {});
     await admin.end();
   }
 });

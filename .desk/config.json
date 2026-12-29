@@ -175,7 +175,7 @@
     },
     {
       "name": "root",
-      "command": "sh .desk/workflows/buck-base/scripts/buck-run.sh build //:check",
+      "command": "sh scripts/check-root.sh",
       "secrets": {
         "NODE_AUTH_TOKEN": "npmtoken"
       },

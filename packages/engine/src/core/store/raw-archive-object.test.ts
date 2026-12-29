@@ -10,19 +10,30 @@
  * move must still read back. Both shapes exist in the same table at once
  * during the backfill.
  *
- * Gated on DATABASE_URL. The object-storage cases additionally need
- * RAW_ARCHIVE_S3_ENDPOINT; without it they run the Postgres path, which is the
- * self-hosted default.
+ * Gated on DATABASE_URL. The object-storage cases use the bucket of
+ * RAW_ARCHIVE_S3_ENDPOINT, and an object store in memory when it is not set.
  */
-import { describe, test, expect, beforeAll, afterAll } from 'vitest';
+import { describe, test, expect, beforeAll, afterAll, beforeEach, afterEach } from 'vitest';
 import pg from 'pg';
 import { createStore } from './index.js';
-import { resetObjectStore, objectStoreFromEnv, ObjectStore } from './object-store.js';
+import { resetObjectStore, objectStoreFromEnv, ObjectNotFound, ObjectStore, setObjectStoreForTests, type RawObjectStore } from './object-store.js';
 import { pgAdminUrl } from '../../test-support/pg-urls.js';
 
 const PG_URL = process.env.DATABASE_URL || process.env.CHAT_RECALL_DATABASE_URL;
 const HAS_OBJECTS = !!process.env.RAW_ARCHIVE_S3_ENDPOINT && !!process.env.RAW_ARCHIVE_S3_BUCKET;
 const TENANT = 'raw-archive-test';
+
+class MemoryObjects implements RawObjectStore {
+  readonly bucket = 'memory';
+  private readonly objects = new Map<string, Buffer>();
+  async put(key: string, body: Buffer) { this.objects.set(key, Buffer.from(body)); }
+  async get(key: string) {
+    const body = this.objects.get(key);
+    if (!body) throw new ObjectNotFound(key);
+    return body;
+  }
+  async delete(key: string) { this.objects.delete(key); }
+}
 
 (PG_URL ? describe : describe.skip)('raw session archive', () => {
   let store: any;
@@ -99,33 +110,41 @@ const TENANT = 'raw-archive-test';
     expect(row).toMatchObject({ session_id: 's-listed', mtime: 4242, size: 777 });
   });
 
-  (HAS_OBJECTS ? test : test.skip)('the bytes leave Postgres: gz is null and the key is set', async () => {
-    await store.putRawSession('s-in-object', 'codex', 1000, gz, 321);
-    const { rows } = await sql.query(
-      `SELECT gz IS NULL AS gz_null, object_key FROM raw_sessions WHERE tenant=$1 AND session_id=$2`,
-      [TENANT, 's-in-object']);
-    expect(rows[0].gz_null).toBe(true);
-    // Every write has a version of its own. See putRawSession.
-    expect(rows[0].object_key).toMatch(/^raw\/raw-archive-test\/s-in-object\.[0-9a-f]{16}\.gz$/);
-  });
+  describe('with object storage', () => {
+    let objects: RawObjectStore;
+    beforeEach(() => {
+      objects = HAS_OBJECTS ? new ObjectStore(objectStoreFromEnv()!) : new MemoryObjects();
+      setObjectStoreForTests(objects);
+    });
+    afterEach(() => resetObjectStore());
 
-  (HAS_OBJECTS ? test : test.skip)('a row written before the move still reads from Postgres', async () => {
-    // Exactly the legacy shape: bytes in the column, no key.
-    await sql.query(
-      `INSERT INTO raw_sessions (tenant, session_id, tool, mtime, size, gz, object_key, captured_at)
-       VALUES ($1,$2,'claude',1,64,$3,'',1)
-       ON CONFLICT (tenant, session_id) DO UPDATE SET gz=excluded.gz, object_key=''`,
-      [TENANT, 's-legacy', gz]);
-    expect(Buffer.compare((await store.getRawSession('s-legacy'))!.gz, gz)).toBe(0);
-  });
+    test('the bytes leave Postgres: gz is null and the key is set', async () => {
+      await store.putRawSession('s-in-object', 'codex', 1000, gz, 321);
+      const { rows } = await sql.query(
+        `SELECT gz IS NULL AS gz_null, object_key FROM raw_sessions WHERE tenant=$1 AND session_id=$2`,
+        [TENANT, 's-in-object']);
+      expect(rows[0].gz_null).toBe(true);
+      // Every write has a version of its own. See putRawSession.
+      expect(rows[0].object_key).toMatch(/^raw\/raw-archive-test\/s-in-object\.[0-9a-f]{16}\.gz$/);
+    });
 
-  (HAS_OBJECTS ? test : test.skip)('purge deletes the object, not only the row', async () => {
-    await store.putRawSession('s-obj-purge', 'claude', 1000, gz, 99);
-    const key = (await sql.query(
-      `SELECT object_key FROM raw_sessions WHERE tenant=$1 AND session_id=$2`, [TENANT, 's-obj-purge'])).rows[0].object_key;
-    const objects = new ObjectStore(objectStoreFromEnv()!);
-    expect(Buffer.compare(await objects.get(key), gz)).toBe(0);
-    await store.purgeSession('s-obj-purge');
-    await expect(objects.get(key)).rejects.toThrow();
+    test('a row written before the move still reads from Postgres', async () => {
+      // Exactly the legacy shape: bytes in the column, no key.
+      await sql.query(
+        `INSERT INTO raw_sessions (tenant, session_id, tool, mtime, size, gz, object_key, captured_at)
+         VALUES ($1,$2,'claude',1,64,$3,'',1)
+         ON CONFLICT (tenant, session_id) DO UPDATE SET gz=excluded.gz, object_key=''`,
+        [TENANT, 's-legacy', gz]);
+      expect(Buffer.compare((await store.getRawSession('s-legacy'))!.gz, gz)).toBe(0);
+    });
+
+    test('purge deletes the object, not only the row', async () => {
+      await store.putRawSession('s-obj-purge', 'claude', 1000, gz, 99);
+      const key = (await sql.query(
+        `SELECT object_key FROM raw_sessions WHERE tenant=$1 AND session_id=$2`, [TENANT, 's-obj-purge'])).rows[0].object_key;
+      expect(Buffer.compare(await objects.get(key), gz)).toBe(0);
+      await store.purgeSession('s-obj-purge');
+      await expect(objects.get(key)).rejects.toThrow();
+    });
   });
 });

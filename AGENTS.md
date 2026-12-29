@@ -14,13 +14,16 @@ The PC of the owner is not a test machine. Do not run a test suite, a lint or a 
 
 | Check | Where it runs |
 |---|---|
-| `packages/engine:test-1of2` and `-2of2`, `packages/cli:test-1of2` and `-2of2`, `packages/server:test-1of2` and `-2of2` | the runners, after a landing, when the change matches the `paths` of the check |
-| `packages/*:syntax` and `modules` | the runners, before a landing |
-| the tests with the `.pg.test.ts` suffix | GitHub Actions only: the runners have no Postgres |
+| the vitest shards of the engine, the CLI and the server, with the Postgres tests (`TEST_SHARDS` in `BUCK`), and the syntax check | the check `root` on the runners, before a landing |
+| the store tests and the server tests on PostgreSQL 18, with Redis | GitHub Actions, the jobs `postgres-tests` and `server-tests` of `.github/workflows/ci.yml` |
 
-A test with the `.pg.test.ts` suffix skips on the runners, because the runner sets no `DATABASE_URL`. The jobs `postgres-tests` and `server-tests` of `.github/workflows/ci.yml` run these tests against a real Postgres.
+## The Postgres tests
 
-`packages/server/src/routes/session-id-prefix.pg.test.ts` also runs on the runners: with no `DATABASE_URL`, it starts a PostgreSQL of its own with `test/embedded-postgres.ts`.
+1. With no `DATABASE_URL`, a run on Linux x64 starts a PostgreSQL 17 with pgvector (`test/pg-global-setup.ts`). It starts when the first test file asks for a database. The first run on a machine downloads the programs into the npm cache.
+2. Each test file that uses Postgres gets a database of its own with the schema in it. A file uses Postgres when its name ends in `.pg.test.ts`, or when it reads `pgTestUrl()` or `process.env.DATABASE_URL`.
+3. A Postgres test that skips fails the run (`test/pg-skip-guard.ts`). A test that needs object storage starts `test/s3-server.ts`. A test that reads `TEST_CLICKHOUSE_URL` gets a ClickHouse (`test/embedded-clickhouse.ts`): it needs a target of its own in `BUCK`, as `test-clickhouse` has, because the program has 800 MB.
+4. The check `root` prints the number of Postgres tests that ran, for example `Postgres tests: 432 ran in 49 files, 0 skipped`.
+5. When `DATABASE_URL` is set, all files share that database and run one after the other.
 
 ## Read a result
 

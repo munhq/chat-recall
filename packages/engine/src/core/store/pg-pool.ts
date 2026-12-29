@@ -172,7 +172,7 @@ const RETRYABLE_LOCK_CODES = new Set(['40P01', '55P03']);
  * after the replacement reports indisvalid, so a failed build leaves the table
  * exactly as it was.
  */
-const CONCURRENT_INDEXES: ReadonlyArray<{ name: string; create: string; drops: readonly string[] }> = [
+export const CONCURRENT_INDEXES: ReadonlyArray<{ name: string; create: string; drops: readonly string[] }> = [
   {
     // Tenant belongs IN the index condition. gin(tsv) alone matched every
     // tenant's postings and applied `tenant = ...` afterwards as a heap filter,

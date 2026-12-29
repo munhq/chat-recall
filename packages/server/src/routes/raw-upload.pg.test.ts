@@ -1,12 +1,13 @@
 /**
  * A raw archive uploaded in parts straight to object storage, end to end:
  * the real routes as a named device author on Postgres with RLS enforced,
- * and a real S3 server that checks every signature.
+ * and an S3 server that checks every signature.
  *
  * THE FAILURE: the client sent an archive only when it gzipped to 8 MB or
  * less, so a larger session kept an archive of 6.6 MB against 54 MB on disk.
  *
- * Gated on DATABASE_URL and RAW_ARCHIVE_S3_ENDPOINT.
+ * Gated on DATABASE_URL. The S3 server is the one of RAW_ARCHIVE_S3_ENDPOINT, or
+ * test/s3-server.ts when that is not set.
  */
 import { describe, test, expect, beforeAll, afterAll } from 'vitest';
 import express from 'express';
@@ -15,6 +16,7 @@ import pg from 'pg';
 import { gzipSync, gunzipSync } from 'node:zlib';
 import { randomBytes } from 'node:crypto';
 import { pgAdminUrl, pgTestUrl } from '@chat-recall/engine/test-support/pg-urls.js';
+import { startS3 } from '../../../../test/s3-server.js';
 
 const PG_URL = pgTestUrl();
 const S3 = !!process.env.RAW_ARCHIVE_S3_ENDPOINT && !!process.env.RAW_ARCHIVE_S3_BUCKET;
@@ -22,8 +24,9 @@ const TENANT = `raw_upload_${process.pid}`;
 const OTHER = `raw_upload_other_${process.pid}`;
 const SESSION = '44444444-5555-6666-7777-888888888888';
 
-(PG_URL && S3 ? describe : describe.skip)('raw archive in parts (RLS enforced, real S3)', () => {
+(PG_URL ? describe : describe.skip)('raw archive in parts (RLS enforced, S3)', () => {
   const saved = { storage: process.env.CHAT_RECALL_STORAGE, auth: process.env.AUTH_PROVIDER };
+  let s3: Awaited<ReturnType<typeof startS3>> | undefined;
   let admin: pg.Pool;
   let app: express.Express;
   let token: string;
@@ -38,6 +41,10 @@ const SESSION = '44444444-5555-6666-7777-888888888888';
   beforeAll(async () => {
     process.env.CHAT_RECALL_STORAGE = 'postgres';
     process.env.AUTH_PROVIDER = 'keycloak';
+    if (!S3) {
+      s3 = await startS3();
+      Object.assign(process.env, s3.env);
+    }
     admin = new pg.Pool({ connectionString: pgAdminUrl(), max: 2 });
     const { createControlPlane } = await import('../imports.js');
     const { resetObjectStore } = await import('@chat-recall/engine/core/store/object-store.js');
@@ -64,6 +71,12 @@ const SESSION = '44444444-5555-6666-7777-888888888888';
 
   afterAll(async () => {
     try { await clean(); } finally { await admin?.end(); }
+    if (s3) {
+      const { resetObjectStore } = await import('@chat-recall/engine/core/store/object-store.js');
+      for (const name of Object.keys(s3.env)) delete process.env[name];
+      resetObjectStore();
+      await s3.stop();
+    }
     if (saved.storage === undefined) delete process.env.CHAT_RECALL_STORAGE; else process.env.CHAT_RECALL_STORAGE = saved.storage;
     if (saved.auth === undefined) delete process.env.AUTH_PROVIDER; else process.env.AUTH_PROVIDER = saved.auth;
   });

@@ -7,11 +7,10 @@ import { fileURLToPath } from 'node:url';
 // handles the barrel.
 const engineSrc = fileURLToPath(new URL('./packages/engine/src/', import.meta.url));
 
-// The Postgres-backed tests (store.test.ts, isolation.test.ts) share one
-// `public` schema on DATABASE_URL; run in parallel they race on table
-// creation / role grants. Postgres mode is opt-in (gated on DATABASE_URL),
-// so only there do we serialize files — the default SQLite run keeps full
-// parallelism.
+// The Postgres-backed tests share one `public` schema when DATABASE_URL names a
+// database; run in parallel they race on table creation / role grants, so only
+// there do we serialize files. With no DATABASE_URL, each of these files gets a
+// database of its own (test/pg-global-setup.ts), and the files run in parallel.
 const pgMode = !!(process.env.DATABASE_URL || process.env.CHAT_RECALL_DATABASE_URL);
 
 export default defineConfig({
@@ -25,12 +24,14 @@ export default defineConfig({
     // The second glob picks up the web client's own pure modules (services/*),
     // which the first misses — its sources live at packages/server/client/src.
     // Component files stay untested here; this is for the logic underneath them.
-    include: ['packages/*/src/**/*.test.ts', 'packages/*/client/src/**/*.test.ts'],
+    include: ['packages/*/src/**/*.test.ts', 'packages/*/client/src/**/*.test.ts', 'test/*.test.ts'],
     // The e2e suites against the twins of @munhq/twins run in their own check, `e2e` (vitest.e2e.config.ts).
     exclude: [...configDefaults.exclude, '**/*.e2e.test.ts'],
     // Postgres runs connect as a role that RLS applies to; see the file.
     globalSetup: ['./test/pg-global-setup.ts'],
     setupFiles: ['./vitest.setup.ts'],
+    // The guard fails a run in which a Postgres test skipped.
+    reporters: ['default', ...(process.env.GITHUB_ACTIONS ? ['github-actions'] : []), './test/pg-skip-guard.ts'],
     environment: 'node',
     isolate: true,
     pool: 'forks',

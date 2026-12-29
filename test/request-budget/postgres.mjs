@@ -45,14 +45,14 @@ export async function connect(url) {
   return client;
 }
 
-/** Start an empty PostgreSQL: its URL for a role, and the call that ends it. */
-export async function startPostgres() {
+/** Start an empty PostgreSQL: its URL for a role, and the call that ends it. `settings` replace values of SETTINGS. */
+export async function startPostgres(settings = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'request-budget-pg-'));
   if (user.uid) chownSync(dir, user.uid, user.gid);
   const data = join(dir, 'data');
   await promisify(execFile)(join(BIN, 'initdb'), ['-D', data, '-U', 'postgres', '-A', 'trust', '-E', 'UTF8', '--locale=C', '--no-sync'], { ...user, cwd: dir });
   const port = await freePort();
-  const options = Object.entries(SETTINGS).flatMap(([name, value]) => ['-c', `${name}=${value}`]);
+  const options = Object.entries({ ...SETTINGS, ...settings }).flatMap(([name, value]) => ['-c', `${name}=${value}`]);
   const server = spawn(join(BIN, 'postgres'), ['-D', data, '-p', String(port), ...options], { ...user, cwd: dir, stdio: ['ignore', 'ignore', 'pipe'] });
   let output = '';
   server.stderr.on('data', (d) => (output = (output + d).slice(-4000)));

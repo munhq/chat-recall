@@ -1,7 +1,7 @@
 # The tests of chat-recall as Buck2 targets (munhq/desk#244): each shard of vitest is an action on declared inputs, so
 # NativeLink serves the result of a shard whose inputs did not change, and the shards run in parallel on the workers. The
 # rules are the workflow buck-node, mounted by `checkouts` of .desk/config.json. The check is //:check.
-load("@desk_node//:defs.bzl", "action", "node_action", "node_modules", "vitest_shards")
+load("@desk_node//:defs.bzl", "action", "node_action", "node_modules")
 
 WORKSPACES = ["packages/engine", "packages/cli", "packages/server"]
 
@@ -59,19 +59,75 @@ ENGINE_FILES = glob(["packages/engine/**", "packages/engine/.*", "packages/engin
 CLI_FILES = glob(["packages/cli/**", "packages/cli/.*", "packages/cli/**/.*"], exclude = PACKAGE_EXCLUDE)
 SERVER_FILES = glob(["packages/server/**", "packages/server/.*", "packages/server/**/.*"], exclude = PACKAGE_EXCLUDE)
 
-CHECKS = vitest_shards(
-    folders = ["packages/engine"],
-    srcs = ROOT_FILES + SHARED_DIRS + ENGINE_FILES,
+# The PostgreSQL of the tests with pgvector (issue #90). The shards share this one install, and the cache keeps it.
+action(
+    name = "postgres_tools",
+    srcs = ["test/postgres-tools.mjs", "test/tools-folder.mjs", "test/request-budget/tools/package.json", "test/request-budget/tools/package-lock.json"],
+    out = "postgres_tools",
+    directory = True,
+    priority = 5,
+    env = {"DESK_TOOLCHAIN": read_root_config("desk", "toolchain", "")},
+    cmd = "O=`realpath -m $OUT` && B=`mktemp -d -p ${DESK_ACTION_TMP:-/tmp}` && trap 'rm -rf \"$B\"' EXIT && cp -RL $SRCDIR/. $B/ && node $B/test/postgres-tools.mjs $O",
 )
-CHECKS += vitest_shards(
-    folders = ["packages/cli"],
-    srcs = ROOT_FILES + SHARED_DIRS + CLI_FILES + ENGINE_FILES,
-    before = {"packages/cli": "npm run build:public && "},
+
+# ClickHouse, for the one test file that needs it. The program has 800 MB, so that file has an action of its own, and the
+# workers of the other shards do not fetch it.
+CLICKHOUSE_TEST = "packages/server/src/services/client-events-copy.pg.test.ts"
+action(
+    name = "clickhouse_tools",
+    srcs = ["test/clickhouse-tools.mjs", "test/tools-folder.mjs"],
+    out = "clickhouse_tools",
+    directory = True,
+    priority = 5,
+    env = {"DESK_TOOLCHAIN": read_root_config("desk", "toolchain", "")},
+    cmd = "O=`realpath -m $OUT` && B=`mktemp -d -p ${DESK_ACTION_TMP:-/tmp}` && trap 'rm -rf \"$B\"' EXIT && cp -RL $SRCDIR/. $B/ && node $B/test/clickhouse-tools.mjs $O",
 )
-CHECKS += vitest_shards(
-    folders = ["packages/server"],
+
+# vitest of each package in shards, with that PostgreSQL. The result of a shard is the number of its Postgres tests, and
+# //:postgres_tests adds them up for the log of the check `root` (scripts/check-root.sh).
+# Each entry: the package, its shards, its inputs, a command that runs first, and more arguments of vitest.
+TEST_SHARDS = [
+    ("test-packages-%s-%d" % (package, n), package, "%d/%d" % (n, shards), srcs, before, extra)
+    for package, shards, srcs, before, extra in [
+        ("engine", 3, ROOT_FILES + SHARED_DIRS + ENGINE_FILES, "", " test/pg-skip-guard.test.ts"),
+        ("cli", 2, ROOT_FILES + SHARED_DIRS + CLI_FILES + ENGINE_FILES, "npm run build:public && ", ""),
+        ("server", 3, ROOT_FILES + SHARED_DIRS + SERVER_FILES + ENGINE_FILES + CLI_FILES, "", " --exclude " + CLICKHOUSE_TEST),
+    ]
+    for n in range(1, shards + 1)
+]
+
+[
+    node_action(
+        name = name,
+        srcs = srcs,
+        deps = {"postgres": ":postgres_tools"},
+        priority = 3,
+        cmd = before + "CHAT_RECALL_TEST_POSTGRES_TOOLS=$D_postgres CHAT_RECALL_PG_SUMMARY=$B/postgres-tests.json npx vitest run packages/" + package + extra + " --maxWorkers=2 --testTimeout=60000 --shard=" + shard,
+        result = "cp $B/postgres-tests.json $O",
+    )
+    for name, package, shard, srcs, before, extra in TEST_SHARDS
+]
+
+node_action(
+    name = "test-clickhouse",
     srcs = ROOT_FILES + SHARED_DIRS + SERVER_FILES + ENGINE_FILES + CLI_FILES,
+    deps = {"postgres": ":postgres_tools", "clickhouse": ":clickhouse_tools"},
+    priority = 3,
+    cmd = "CHAT_RECALL_TEST_POSTGRES_TOOLS=$D_postgres CHAT_RECALL_TEST_CLICKHOUSE_TOOLS=$D_clickhouse CHAT_RECALL_PG_SUMMARY=$B/postgres-tests.json npx vitest run " + CLICKHOUSE_TEST + " --testTimeout=60000",
+    result = "cp $B/postgres-tests.json $O",
 )
+
+SHARDS = [entry[0] for entry in TEST_SHARDS] + ["test-clickhouse"]
+action(
+    name = "postgres_tests",
+    srcs = ["test/pg-summary.mjs"],
+    deps = {s.replace("-", "_"): ":" + s for s in SHARDS},
+    out = "postgres_tests.txt",
+    # It reads one small file for each shard. On the workers it waited 5 minutes in the queue (run 77860).
+    local_only = True,
+    cmd = "node $SRCDIR/test/pg-summary.mjs " + " ".join(["$DEP_" + s.replace("-", "_") for s in SHARDS]) + " > $OUT",
+)
+CHECKS = [":" + s for s in SHARDS] + [":postgres_tests"]
 
 # The headless e2e suites against the twins of @munhq/twins (munhq/desk#264): the check `e2e`, which the images need.
 node_action(

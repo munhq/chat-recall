@@ -13,8 +13,7 @@
  * browser: the derivation is the same function the client renders
  * (packages/server/client/src/services/first-run.ts), imported directly.
  *
- * Gated on DATABASE_URL: the desk runners set no Postgres, so they skip it and
- * the GitHub `postgres-tests` job runs it.
+ * Gated on DATABASE_URL.
  */
 import { describe, test, expect, beforeAll, afterAll } from 'vitest';
 import pg from 'pg';
@@ -30,7 +29,11 @@ const TENANT = `first_run_${Date.now()}`;
   let admin: any;
   let cp: ControlPlane;
 
+  const savedStorage = process.env.CHAT_RECALL_STORAGE;
+
   beforeAll(async () => {
+    // recordFirstRecall opens the control plane of the environment, as the server does.
+    process.env.CHAT_RECALL_STORAGE = 'postgres';
     admin = new pg.Pool({ connectionString: pgAdminUrl() });
     cp = await createControlPlane({ backend: 'postgres', databaseUrl: PG_URL as string });
   }, 30_000);
@@ -39,6 +42,7 @@ const TENANT = `first_run_${Date.now()}`;
     try { await admin.query('DELETE FROM tenant_settings WHERE tenant = $1', [TENANT]); } catch { /* best effort */ }
     await cp?.close().catch(() => {});
     await admin?.end();
+    if (savedStorage === undefined) delete process.env.CHAT_RECALL_STORAGE; else process.env.CHAT_RECALL_STORAGE = savedStorage;
   });
 
   test('a new account has no marker, so the checklist shows four open steps', async () => {
@@ -83,8 +87,6 @@ const TENANT = `first_run_${Date.now()}`;
   });
 
   test('the example queries name the account own project', () => {
-    const qs = firstRunSearchExamples(['acme/app']);
-    expect(qs).toHaveLength(3);
-    for (const q of qs) expect(q).toContain('acme/app');
+    expect(firstRunSearchExamples(['acme/app'])).toEqual(['acme/app', 'error', 'config']);
   });
 });

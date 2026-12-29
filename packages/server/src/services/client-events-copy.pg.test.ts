@@ -3,7 +3,8 @@
  * Postgres and a real ClickHouse. The numbers of the pages must be the numbers
  * that the old table gives.
  *
- * Gated on DATABASE_URL and TEST_CLICKHOUSE_URL.
+ * Gated on DATABASE_URL and TEST_CLICKHOUSE_URL. test/pg-global-setup.ts sets both when
+ * the environment does not.
  */
 import { afterAll, beforeAll, describe, expect, test, vi } from 'vitest';
 import pg from 'pg';

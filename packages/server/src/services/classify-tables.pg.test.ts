@@ -9,15 +9,16 @@ import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import pg from 'pg';
 import { describe, expect, test } from 'vitest';
-import { pgTestUrl } from '@chat-recall/engine/test-support/pg-urls.js';
+import { pgAdminUrl, pgTestUrl } from '@chat-recall/engine/test-support/pg-urls.js';
 
 const url = pgTestUrl();
 if (!url) console.warn('classify-tables.pg.test.ts skipped: DATABASE_URL is not set');
 const SQL = readFileSync(new URL('../../cloud/migrations/0020_classify_legacy_tables.sql', import.meta.url), 'utf8');
 
+// The admin role: the test makes a role of its own, which the role of the server may not do.
 describe.skipIf(!url)('migration 0020', () => {
   test('it comments the tables of its role and goes on past a table of another role', async () => {
-    const client = new pg.Client({ connectionString: url });
+    const client = new pg.Client({ connectionString: pgAdminUrl() });
     await client.connect();
     const notices: string[] = [];
     client.on('notice', (n) => { notices.push(n.message ?? ''); });
