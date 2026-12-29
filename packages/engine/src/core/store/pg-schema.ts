@@ -582,10 +582,7 @@ CREATE UNIQUE INDEX IF NOT EXISTS kg_triples_live_key
     ON kg_triples (tenant, subject, predicate, object, COALESCE(valid_from,''))
  WHERE valid_to IS NULL;
 -- The import path matches EXPIRED rows too, so it cannot use the partial index.
--- This one carries its anti-join; non-unique, because two concurrent imports of
--- the same historical fact are not an error worth failing a sync over.
-CREATE INDEX IF NOT EXISTS idx_kgt_import_key
-    ON kg_triples (tenant, subject, predicate, object, valid_from, valid_to);
+-- Its index is idx_kgt_import_c in CONCURRENT_INDEXES (pg-pool.ts).
 
 -- WAL audit + agent diary
 CREATE TABLE IF NOT EXISTS session_tombstones (

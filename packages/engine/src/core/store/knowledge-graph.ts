@@ -82,6 +82,13 @@ function kgTripleId(subject: string, predicate: string, object: string): string 
 }
 
 /**
+ * The facts `t` with a given subject, predicate and object. The byte order is the order of
+ * the index `idx_kgt_import_c`, which holds the three columns.
+ */
+const SAME_FACT = (subject: string, predicate: string, object: string): string =>
+  `t.subject COLLATE "C"=${subject} AND t.predicate COLLATE "C"=${predicate} AND t.object COLLATE "C"=${object}`;
+
+/**
  * Upsert many entities in one statement.
  *
  * kg_entities has no per-member SELECT gate (see pg-schema: shared tenant
@@ -172,7 +179,7 @@ export async function importKgTriples(
     const found = await read(
       `SELECT v.s, v.p, v.o, v.vf, v.vt FROM (VALUES ${seekTuples.join(',')}) AS v(s,p,o,vf,vt)
        WHERE EXISTS (SELECT 1 FROM kg_triples t WHERE t.tenant=$1
-         AND t.subject=v.s AND t.predicate=v.p AND t.object=v.o
+         AND ${SAME_FACT('v.s', 'v.p', 'v.o')}
          AND COALESCE(t.valid_from,'')=v.vf AND COALESCE(t.valid_to,'')=v.vt)`,
       seekVals);
     const already = new Set(found.map((r: any) => [r.s, r.p, r.o, r.vf, r.vt].join('\u0000')));
@@ -260,7 +267,7 @@ export class PgKnowledgeGraph implements KnowledgeGraphDriver {
     await this.q(`INSERT INTO kg_entities (tenant,id,name) VALUES ($1,$2,$3) ON CONFLICT (tenant,id) DO NOTHING`, [this.t, subId, t.subject]);
     await this.q(`INSERT INTO kg_entities (tenant,id,name) VALUES ($1,$2,$3) ON CONFLICT (tenant,id) DO NOTHING`, [this.t, objId, t.object]);
     const existing = (await this.q(
-      `SELECT id FROM kg_triples WHERE tenant=$1 AND subject=$2 AND predicate=$3 AND object=$4 AND COALESCE(valid_from,'')=$5 AND COALESCE(valid_to,'')=$6`,
+      `SELECT id FROM kg_triples t WHERE tenant=$1 AND ${SAME_FACT('$2', '$3', '$4')} AND COALESCE(valid_from,'')=$5 AND COALESCE(valid_to,'')=$6`,
       [this.t, subId, pred, objId, t.valid_from ?? '', t.valid_to ?? '']))[0];
     if (existing) return 'exists' as const;
     const id = kgTripleId(t.subject, pred, t.object);

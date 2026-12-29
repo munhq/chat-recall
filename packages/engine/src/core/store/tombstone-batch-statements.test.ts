@@ -14,12 +14,19 @@
  *
  * Gated on DATABASE_URL.
  */
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { describe, test, expect, beforeAll, afterAll } from 'vitest';
 import pg from 'pg';
 import { pgAdminUrl } from '../../test-support/pg-urls.js';
 
 const PG_URL = process.env.DATABASE_URL || process.env.CHAT_RECALL_DATABASE_URL;
 const T = 'tombstone_stmt_team';
+
+/**
+ * Set while `counted` runs its function. A store builds its indexes in the background after
+ * its start, and those statements ran inside the count: run 82933 gave 24, then 19.
+ */
+const counting = new AsyncLocalStorage<boolean>();
 
 /** Round trips made while `fn` runs. */
 async function counted<T>(fn: () => Promise<T>): Promise<{ result: T; statements: number }> {
@@ -28,12 +35,12 @@ async function counted<T>(fn: () => Promise<T>): Promise<{ result: T; statements
   let statements = 0;
   targets.forEach((t: any, i) => {
     t.query = function (...args: any[]) {
-      statements++;
+      if (counting.getStore()) statements++;
       return originals[i].apply(this, args);
     };
   });
   try {
-    return { result: await fn(), statements };
+    return { result: await counting.run(true, fn), statements };
   } finally {
     targets.forEach((t: any, i) => { t.query = originals[i]; });
   }

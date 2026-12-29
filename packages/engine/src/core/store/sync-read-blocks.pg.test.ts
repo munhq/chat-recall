@@ -14,6 +14,7 @@ import { describe, test, expect, beforeAll, afterAll } from 'vitest';
 import pg from 'pg';
 import { createStore } from './index.js';
 import { buildConcurrentIndexes, ensurePgSchema, openPgPool, tenantQuery, tenantTx } from './pg-pool.js';
+import { importKgTriples } from './knowledge-graph.js';
 import { markerTail, rebuildTailId } from './session-tails.js';
 import { runUnrestricted, runWithAuthor } from './tenant-context.js';
 import { pgTestUrl } from '../../test-support/pg-urls.js';
@@ -28,6 +29,8 @@ const BASE_MESSAGES = 7;
 const ACTIVE = 'ffff0000-active';
 const NESTED = `${ACTIVE}#x`;
 const MAX_BLOCKS = 40;
+const FACTS = 20_000;
+const NEW_FACTS = 37;
 
 (PG_URL ? describe : describe.skip)('the blocks that an append reads (postgres)', () => {
   let client: pg.Client;
@@ -46,8 +49,8 @@ const MAX_BLOCKS = 40;
     for (;;) {
       await buildConcurrentIndexes(client);
       const built = await client.query(
-        `SELECT count(*)::int AS n FROM pg_index WHERE indexrelid IN (to_regclass('idx_content_tail_c'), to_regclass('idx_chunks_sync_cursor')) AND indisvalid`);
-      if (built.rows[0].n === 2) break;
+        `SELECT count(*)::int AS n FROM pg_index WHERE indexrelid IN (to_regclass('idx_content_tail_c'), to_regclass('idx_chunks_sync_cursor'), to_regclass('idx_kgt_import_c')) AND indisvalid`);
+      if (built.rows[0].n === 3) break;
       await new Promise((done) => setTimeout(done, 100));
     }
     await runUnrestricted(() => tenantTx(pool, TENANT, async (c: any) => {
@@ -74,8 +77,15 @@ const MAX_BLOCKS = 40;
         `INSERT INTO memory_chunks (tenant, chunk_id, item_id, source_type, title, text, mtime, author_sub)
          SELECT $1, $2 || ':sync:' || n, $2, 'session', 't', repeat('word' || n || ' ', 60), 1, $4 FROM generate_series(1, $3::int) n`,
         [TENANT, ACTIVE, CHUNKS, AUTHOR.sub]);
+      // One object that many facts share, among objects that have one fact each.
+      await c.query(
+        `INSERT INTO kg_triples (tenant, id, subject, predicate, object, valid_from, author_sub)
+         SELECT $1, 'common' || n, 'session_' || n, 'uses', 'common', '2026-12-01', $3 FROM generate_series(1, $2::int) n
+         UNION ALL
+         SELECT $1, 'single' || n, 'project_' || n % 20, 'uses', 'object_' || n, '2026-12-01', $3 FROM generate_series(1, $2::int * 5) n`,
+        [TENANT, FACTS, AUTHOR.sub]);
     }));
-    await client.query('VACUUM ANALYZE memory_metadata, content_cache, memory_chunks');
+    await client.query('VACUUM ANALYZE memory_metadata, content_cache, memory_chunks, kg_triples');
   }, 60_000);
 
   afterAll(async () => { await store?.close(); await client?.end(); });
@@ -120,6 +130,15 @@ const MAX_BLOCKS = 40;
     const { blocks, result } = await blocksOf('content_cache', () => store.sessionMessageCounts([ACTIVE])) as any;
     expect([...result]).toEqual([[ACTIVE, BASE_MESSAGES + SEGMENTS + 1]]);
     expect(blocks).toBeLessThanOrEqual(MAX_BLOCKS);
+  });
+
+  test('the lookup of new facts about an object that many facts share', async () => {
+    const facts = [1, FACTS].map((n) => ({ subject: `session_${n}`, predicate: 'uses', object: 'common', valid_from: '2026-12-01' }));
+    for (let n = 0; n < NEW_FACTS; n++) facts.push({ subject: `new_${n}`, predicate: 'uses', object: 'common', valid_from: '2026-12-01' });
+    const read = async (sql: string, params: unknown[]) => (await tenantQuery(pool, TENANT, sql, params)).rows;
+    const { blocks, result } = await blocksOf('kg_triples', () => importKgTriples(async () => [], read, TENANT, facts as any));
+    expect(result).toEqual({ inserted: NEW_FACTS, exists: 2 });
+    expect(blocks).toBeLessThanOrEqual(4 * facts.length);
   });
 
   test('a session id that starts another one, with a # after it, keeps its own segments', async () => {

@@ -347,6 +347,15 @@ export const CONCURRENT_INDEXES: ReadonlyArray<{ name: string; create: string; d
     create: 'CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_kgt_object_newest ON kg_triples (tenant, object, valid_from DESC NULLS LAST)',
     drops: ['idx_kgt_object'],
   },
+  {
+    // The lookup of imported facts; see SAME_FACT in knowledge-graph.ts. The byte order
+    // makes this the only index that the lookup can use. The planner gave the same cost to
+    // idx_kgt_object_newest, which reads each fact of the object: 37 new facts of an object
+    // with 20,000 facts read 12,173 blocks, and 111 with this index (issue #97).
+    name: 'idx_kgt_import_c',
+    create: 'CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_kgt_import_c ON kg_triples (tenant, subject COLLATE "C", predicate COLLATE "C", object COLLATE "C")',
+    drops: ['idx_kgt_import_key'],
+  },
 ];
 
 /**
