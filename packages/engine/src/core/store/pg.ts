@@ -37,7 +37,7 @@ import { applyChunkPrivacy } from '../secret-redactor.js';
 import { SERVER_DETECTOR } from '../secret-detectors.js';
 import { currentAuthor, runUnrestricted } from './tenant-context.js';
 import { getObjectStore, rawObjectKey, contentObjectKey, contentDigest, gzipTextAsync, readCachedBody } from './object-store.js';
-import { tailOfSession, tailRange, tailRanges, TAIL_SESSIONS, TAIL_IN_RANGE, messagesOf, VISIT_SEGMENTS, TAIL_SOURCE_TYPE, TAIL_INLINE_MAX_BYTES, TAIL_COMPACT_MAX_SEGMENTS, TAIL_COMPACT_MAX_BYTES, TAIL_COMPACT_IDLE_MS, TAIL_SEGMENT_TARGET_BYTES, tailRowId, parseTailRowId, tailStateOf, mergeEnvelopeWithTails, pageEnvelope, peekEnvelopeTail, markerTail, planPageRead, rebuildTailId, repairTailId, splitInRowRebuild, scanEnvelopeText, INGEST_PARSE_MAX_BYTES, splitIntoPages, TAIL_REPAGE_MIN_BASE_BYTES, type EnvelopePage, type TailBody, type TailState } from './session-tails.js';
+import { isStagedSegment, tailOfSession, tailRange, tailRanges, TAIL_SESSIONS, TAIL_IN_RANGE, messagesOf, VISIT_SEGMENTS, TAIL_SOURCE_TYPE, TAIL_INLINE_MAX_BYTES, TAIL_COMPACT_MAX_SEGMENTS, TAIL_COMPACT_MAX_BYTES, TAIL_COMPACT_IDLE_MS, TAIL_SEGMENT_TARGET_BYTES, tailRowId, parseTailRowId, tailStateOf, mergeEnvelopeWithTails, pageEnvelope, peekEnvelopeTail, markerTail, planPageRead, rebuildTailId, repairTailId, splitInRowRebuild, scanEnvelopeText, INGEST_PARSE_MAX_BYTES, splitIntoPages, TAIL_REPAGE_MIN_BASE_BYTES, type EnvelopePage, type TailBody, type TailState } from './session-tails.js';
 import { cachedSample, FTS_RANK_CAP, sampleWords, searchUsesIndex, selectiveTerms, type WordSample } from './fts-terms.js';
 import { embedPolicy, trivialSessionPredicateSql } from './embed-policy.js';
 import { runAfterCommit, runHooks, type CommitHook } from './after-commit.js';
@@ -1341,6 +1341,16 @@ export class PgStore implements StorageDriver {
       const old = prev.rows[0]?.object_key as string | undefined;
       if (old) dead.push(old);
       if (dead.length > 0) await this.deleteObjectsAfterCommit(dead);
+      // The bodies that waited in their rows for this promotion go to object storage now.
+      const waiting = await client.query(
+        `SELECT id, source_type, content_hash FROM content_cache
+          WHERE tenant=$1 AND object_key='' AND content_bytes > 0
+            AND ((id=$4 AND source_type='session') OR (${tailOfSession(2)}))`, [this.t, ...tailRange(sessionId)]);
+      if (waiting.rows.length > 0) {
+        await this.afterCommit(async () => {
+          await this.moveEach(waiting.rows.map((r: any) => () => this.moveContentBody(r.id, r.source_type, r.content_hash)));
+        });
+      }
     })));
     return { promoted: true, storedCount, rebuiltCount };
   }
@@ -2073,8 +2083,11 @@ export class PgStore implements StorageDriver {
     dead.push(...await this.deleteSessionTails(client, replaced));
     if (dead.length > 0) await this.deleteObjectsAfterCommit(dead);
     // A row that kept its object, or that did not change, has nothing to move.
+    // A staged part of a rebuild stays in its row until the promotion, which reads all the
+    // parts again. From object storage that took 0.3 to 1.5 s of the last request of a
+    // rebuild on 2026-12-29 (issue #97). The worker moves the parts of an abandoned one.
     const inRow = new Set(written.filter((w) => !w.object_key).map((w) => `${w.source_type}\u0000${w.id}`));
-    const moves = prepared.filter((p) => p.bytes > 0 && inRow.has(`${p.r.sourceType}\u0000${p.r.id}`))
+    const moves = prepared.filter((p) => p.bytes > 0 && !(p.r.sourceType === TAIL_SOURCE_TYPE && isStagedSegment(p.r.id)) && inRow.has(`${p.r.sourceType}\u0000${p.r.id}`))
       .map((p) => ({ id: p.r.id, sourceType: p.r.sourceType, hash: p.hash, bytes: p.bytes, body: p.body as string | undefined }));
     if (moves.length > 0) {
       await this.afterCommit(

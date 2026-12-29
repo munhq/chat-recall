@@ -141,8 +141,8 @@ const TENANT = `after_commit_${process.pid}`;
     expect(await inStore((s) => s.moveBodiesToObjects())).toEqual({ moved: 0, failed: 0 });
   }, 60_000);
 
-  test('the last append of a rebuild reads each object one time, and the segments together', async () => {
-    const id = newId();
+  /** Store a session, stage its rebuild in five parts, and give the function that sends the last part. */
+  async function stageRebuild(id: string): Promise<() => Promise<request.Response>> {
     const part = (from: number, n: number) => Array.from({ length: n }, (_, i) => ({ line: from + i, role: 'user', content: `line ${from + i} ${'x'.repeat(20_000)}` }));
     const append = (from: number, n: number, final: boolean) => sync(id, part(from, n).map((m, i) => ({ ...m, line: i + 1 })), 2000 + from,
       { append: true, base_offset: from * 100, from_offset: (from + n) * 100, base_line: from - 1, final });
@@ -151,18 +151,46 @@ const TENANT = `after_commit_${process.pid}`;
     expect((await sync(id, part(1, 2), 2000, { from_offset: 300, chunk_head: true })).body.rebuild_staged).toEqual([id]);
     for (const from of [3, 5, 7, 9]) expect((await append(from, 2, false)).status).toBe(200);
     await afterCommitIdle();
-    expect(objects.size).toBe(6);
+    return async () => append(11, 2, true);
+  }
+  /** The rebuilt conversation is whole, and each body of it is an object that a row names. */
+  async function expectRebuilt(id: string): Promise<void> {
+    const text = (await chunks(id)).map((c) => c.text).join('\n');
+    for (let n = 1; n <= 12; n++) expect(text).toContain(`line ${n} x`);
+    const rows = await sql(`SELECT object_key FROM content_cache WHERE tenant=$1 AND (id=$2 OR id LIKE $2 || '%') AND content_bytes > 0`, [id]);
+    expect(rows).toHaveLength(6);
+    expect(rows.map((r) => r.object_key).sort()).toEqual([...objects.keys()].sort());
+    const page = await inStore((s) => s.getSessionPage(id, { offset: 0, limit: 50 }));
+    expect(page.total).toBe(12);
+  }
 
+  test('the last append of a rebuild reads no object, and the bodies move after its answer', async () => {
+    const id = newId();
+    const last = await stageRebuild(id);
+    // The stored copy alone is an object: the head and the four parts wait in their rows.
+    expect(objects.size).toBe(1);
+    reads.length = 0;
+    const open = holdUploads();
+    expect((await last()).body.full_resync_needed).toEqual([]);
+    expect(reads).toEqual([]);
+    open();
+    await afterCommitIdle();
+    await expectRebuilt(id);
+  }, 60_000);
+
+  test('the last append of a rebuild that the worker moved reads each object one time, and the segments together', async () => {
+    const id = newId();
+    const last = await stageRebuild(id);
+    expect(await inStore((s) => s.moveBodiesToObjects())).toEqual({ moved: 5, failed: 0 });
     reads.length = 0;
     mostReads = 0;
-    expect((await append(11, 2, true)).body.full_resync_needed).toEqual([]);
+    expect((await last()).body.full_resync_needed).toEqual([]);
     const during = [...reads];
     await afterCommitIdle();
     expect(during).toHaveLength(5);
     expect(new Set(during).size).toBe(5);
     expect(mostReads).toBe(4);
-    const text = (await chunks(id)).map((c) => c.text).join('\n');
-    for (let n = 1; n <= 12; n++) expect(text).toContain(`line ${n} x`);
+    await expectRebuilt(id);
   }, 60_000);
 
   test('a body that a newer sync replaced during its upload does not come back', async () => {

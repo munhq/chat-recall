@@ -266,6 +266,9 @@ export function rebuildTailId(sessionId: string): string {
   return `${sessionId}${REBUILD_SUFFIX}`;
 }
 
+/** True for the id of a segment row that belongs to a staged rebuild. */
+export const isStagedSegment = (id: string): boolean => parseTailRowId(id)?.sessionId.endsWith(REBUILD_SUFFIX) ?? false;
+
 /**
  * The rows of a view that the repair pass builds from the archive. They have an id
  * of their own, because a collector can stage a rebuild at the same time. The id
