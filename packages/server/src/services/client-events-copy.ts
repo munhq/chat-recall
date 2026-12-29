@@ -12,7 +12,7 @@
  */
 import { createLogger } from '@chat-recall/engine/core/logger.js';
 import { openPgPool, tenantTx } from '@chat-recall/engine/core/store/pg-pool.js';
-import { clickhouseInsert, clickhouseRows, EVENT_ID_PREFIX, eventProperties, eventStore, seedDeviceStates, type StoredEvent } from '../data/client-events.js';
+import { clickhouseInsert, clickhouseRows, EVENT_ID_PREFIX, eventProperties, eventStore, MAX_TS, seedDeviceStates, storedTime, type StoredEvent } from '../data/client-events.js';
 
 const log = createLogger('client-events-copy');
 
@@ -23,18 +23,12 @@ const BATCH = 5000;
 const ARRIVE_MS = 60 * 60 * 1000;
 const FIRST_ARRIVE_MS = 4 * 60 * 1000;
 const PROGRESS = 'client_events_copy';
-/** A time outside these limits has no place in a month of the table, so it counts as 1970-01-01. */
-const MAX_TS = 4_102_444_800_000;
 
 export interface DayCount { day: string; postgres: number; clickhouse: number }
 
 export type CopyResult =
   | { state: 'waiting' | 'no-table' | 'busy' | 'stopped' | 'seeded' }
   | { state: 'equal' | 'different'; copied: number; days: DayCount[] };
-
-export function storedTime(ts: number): string {
-  return new Date(ts >= 0 && ts < MAX_TS ? ts : 0).toISOString();
-}
 
 export function mergeDays(
   postgres: Array<{ day: string; n: unknown }>, clickhouse: Array<{ day: string; n: unknown }>,

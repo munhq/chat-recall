@@ -41,9 +41,12 @@ export function redis(): typeof kit.redis | null {
 
 const events = createEvents({ service: 'chat-recall' });
 
-/** Send one event to the stream of `NATS_URL`. False when the stream does not have it. */
-export async function sendEvent(name: string, data: Record<string, unknown>, id: string): Promise<boolean> {
-  return events.event(name, data, { id });
+/**
+ * Send one event to the stream of `NATS_URL`. False when the stream does not have it.
+ * The event writer finds a stored event by its id at its time, so each send of one event has the same `at`.
+ */
+export async function sendEvent(name: string, data: Record<string, unknown>, id: string, at: string): Promise<boolean> {
+  return events.event(name, data, { id, at });
 }
 
 /** Send the events that wait and close the connection of NATS. */

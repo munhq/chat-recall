@@ -16,7 +16,7 @@
  *
  *   name        the kind of the report
  *   user_id     the workspace
- *   event_time  the time of the send. For a row copied from Postgres, its `ts`
+ *   event_time  the time of the report, `storedTime(ts)`, for an event of the stream and for a copied row
  *   properties  ts, tool, cli_version, os, device_id, message, and `data` with the measurements
  *
  * ClickHouse has no row-level security here, so each query of a page names its
@@ -105,6 +105,17 @@ export function eventProperties(e: ClientEvent): Record<string, unknown> {
 /** The id in ClickHouse of a row of `client_events`. */
 export const EVENT_ID_PREFIX = 'client_events-';
 
+/** A time outside these limits has no place in a month of the table, so it counts as 1970-01-01. */
+export const MAX_TS = 4_102_444_800_000;
+
+/**
+ * The `event_time` of a report. The stream and the copy give the same time to one
+ * row, so the event writer finds the copied row when the event arrives late.
+ */
+export function storedTime(ts: number): string {
+  return new Date(ts >= 0 && ts < MAX_TS ? ts : 0).toISOString();
+}
+
 type SavedEvent = ClientEvent & { id: number };
 
 /**
@@ -115,7 +126,7 @@ type SavedEvent = ClientEvent & { id: number };
 export async function publishEvents(tenant: string, events: SavedEvent[]): Promise<number> {
   if (!eventStore()) return 0;
   const sent = await Promise.all(events.map(({ id, ...e }) =>
-    sendEvent(e.kind, { user_id: tenant, ...eventProperties(e) }, `${EVENT_ID_PREFIX}${id}`)));
+    sendEvent(e.kind, { user_id: tenant, ...eventProperties(e) }, `${EVENT_ID_PREFIX}${id}`, storedTime(e.ts))));
   return sent.filter(Boolean).length;
 }
 

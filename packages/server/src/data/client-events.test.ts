@@ -4,9 +4,9 @@ import { afterEach, describe, expect, test, vi } from 'vitest';
 const sendEvent = vi.hoisted(() => vi.fn(async () => true));
 vi.mock('./clients.js', () => ({ sendEvent }));
 
-import { deviceStates, publishEvents, type ClientEvent, type DeviceStateRow } from './client-events.js';
+import { deviceStates, publishEvents, storedTime, type ClientEvent, type DeviceStateRow } from './client-events.js';
 import { countCollectors, lastFailureCounts } from '../routes/metrics.js';
-import { mergeDays, storedTime } from '../services/client-events-copy.js';
+import { mergeDays } from '../services/client-events-copy.js';
 
 const NOW = 1_800_000_000_000;
 const MIN = 60_000, HOUR = 60 * MIN, DAY = 24 * HOUR;
@@ -45,7 +45,25 @@ describe('the events', () => {
     expect(await publishEvents('acme', [{ ...event(), id: 7 }, { ...event({ kind: 'mcp_crash' }), id: 8 }])).toBe(1);
     expect(sendEvent).toHaveBeenLastCalledWith('mcp_crash',
       { user_id: 'acme', ts: NOW, tool: '', cli_version: '1.2.3', os: 'linux', device_id: 'laptop', message: '', data: {} },
-      'client_events-8');
+      'client_events-8', storedTime(NOW));
+  });
+
+  test('a second send after one hour has the id and the time of the first one, so the writer keeps one row', async () => {
+    vi.stubEnv('NATS_URL', 'nats://nats.example:4222');
+    vi.stubEnv('CLICKHOUSE_URL', 'http://clickhouse.example:8123');
+    vi.useFakeTimers({ now: NOW });
+    try {
+      // The stream has the event, and its answer is lost.
+      sendEvent.mockResolvedValueOnce(false);
+      await publishEvents('acme', [{ ...event(), id: 7 }]);
+      vi.setSystemTime(NOW + HOUR);
+      await publishEvents('acme', [{ ...event(), id: 7 }]);
+    } finally {
+      vi.useRealTimers();
+    }
+    const [first, second] = sendEvent.mock.calls as unknown[][];
+    expect(second).toEqual(first);
+    expect(second.slice(2)).toEqual(['client_events-7', new Date(NOW).toISOString()]);
   });
 
   test('a server with Postgres only sends nothing', async () => {
