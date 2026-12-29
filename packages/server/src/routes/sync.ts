@@ -222,6 +222,32 @@ async function nextSegments(store: StorageDriver, sessionId: string, state: Tail
   return segments;
 }
 
+/**
+ * The search chunks of a session after its rebuild was promoted. `head` is its new base,
+ * which the caller has read, and the segments come a group at a time. This step read the
+ * head two times and each segment alone. In the 28 promotions of 2026-12-29 from 12:17 to
+ * 13:10 UTC, the calls to object storage took up to 1.6 s of the request (issue #97).
+ */
+async function chunksOfRebuild(store: StorageDriver, cv: SyncConversation, head: TailBody, mtime: number): Promise<MemoryChunk[]> {
+  const turns: Array<{ role: SyncTurn['role']; text: string }> = [];
+  let subagents: EnvSubagent[] = [];
+  const add = (part: { messages?: unknown[]; subagents?: unknown[] }): void => {
+    for (const m of (part.messages ?? []) as EnvelopeMessage[]) if (m.content?.trim()) turns.push({ role: chunkRole(m) as SyncTurn['role'], text: m.content });
+    if (Array.isArray(part.subagents) && part.subagents.length > 0) subagents = part.subagents as EnvSubagent[];
+  };
+  add(head);
+  for await (const body of store.sessionTailBodies(cv.session_id)) {
+    if (!body || body.length > INGEST_PARSE_MAX_BYTES) continue;
+    try { add(JSON.parse(body)); } catch { /* a segment that cannot be read gives no chunks */ }
+  }
+  const projectPath = cv.project_path || '';
+  const firstPrompt = (turns.find((t) => t.role === 'user')?.text || '').slice(0, 200);
+  return [
+    ...chunksFromTurns(cv.session_id, turns, projectPath, mtime, cv.project_id || undefined, firstPrompt),
+    ...subagentChunks(cv.session_id, subagents, projectPath, mtime),
+  ];
+}
+
 async function ingestConversation(cv: SyncConversation, ctx: ConvContext): Promise<void> {
   const {
     store, agent, keyed, deadSet, priorContent, priorChunkIdx, priorArchive, tailStates, rebuildStates, storedCounts, sessionTailBatch,
@@ -281,21 +307,7 @@ async function ingestConversation(cv: SyncConversation, ctx: ConvContext): Promi
           log.warn({ session: cv.session_id, storedCount: promoted?.storedCount, rebuiltCount: promoted?.rebuiltCount }, 'rebuild: kept the fuller stored conversation');
           return;
         }
-        // The search chunks of the new conversation, read one row at a time.
-        const turns: Array<{ role: SyncTurn['role']; text: string }> = [];
-        let subagents: EnvSubagent[] = [];
-        for await (const body of store.sessionBodies(cv.session_id)) {
-          if (body.length > INGEST_PARSE_MAX_BYTES) continue;
-          let part: { messages?: EnvelopeMessage[]; subagents?: unknown[] };
-          try { part = JSON.parse(body); } catch { continue; }
-          for (const m of part.messages ?? []) if (m.content?.trim()) turns.push({ role: chunkRole(m) as SyncTurn['role'], text: m.content });
-          if (Array.isArray(part.subagents) && part.subagents.length > 0) subagents = part.subagents as EnvSubagent[];
-        }
-        const firstPrompt = (turns.find((t) => t.role === 'user')?.text || '').slice(0, 200);
-        chunkBatch.push(
-          ...chunksFromTurns(cv.session_id, turns, projectPath, mtime, cv.project_id || undefined, firstPrompt),
-          ...subagentChunks(cv.session_id, subagents, projectPath, mtime),
-        );
+        chunkBatch.push(...await chunksOfRebuild(store, cv, head, mtime));
         touchBatch.push({ sessionId: cv.session_id, mtime });
         log.info({ session: cv.session_id, storedCount: promoted.storedCount, rebuiltCount: promoted.rebuiltCount }, 'rebuild: replaced the stored conversation');
         return;

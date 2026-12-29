@@ -438,9 +438,12 @@ export interface StorageDriver {
    * segments of the session, by row moves. Otherwise the rebuild is dropped.
    */
   promoteSessionRebuild(sessionId: string, mtime: number, staged?: (sessionId: string) => string): Promise<{ promoted: boolean; storedCount: number; rebuiltCount: number } | null>;
-  /** The bodies of a session's base and segments, one at a time, in order. */
-  sessionBodies(sessionId: string): AsyncIterable<string>;
-  /** The same bodies, each one as pieces of text, so a body of any size is read with a fixed memory. */
+  /**
+   * The bodies of a session's segments in order, null for one that has no body. The
+   * store reads VISIT_SEGMENTS of them at a time, with the calls to object storage of a group in parallel.
+   */
+  sessionTailBodies(sessionId: string): AsyncIterable<string | null>;
+  /** The bodies of a session's base and segments in order, each one as pieces of text, so a body of any size is read with a fixed memory. */
   sessionBodyPieces(sessionId: string): AsyncIterable<AsyncIterable<string>>;
   /** Write tail segments, outside an ingest batch. */
   appendSessionTails(rows: Array<{ sessionId: string; seq: number; mtime: number; tail: import('./session-tails.js').TailBody }>): Promise<void>;

@@ -248,14 +248,14 @@ export class SqliteStore implements StorageDriver {
     this.dropTails(rid);
     return { promoted: true, storedCount, rebuiltCount };
   }
-  async *sessionBodies(sessionId: string): AsyncIterable<string> {
-    const row = this.inner.getCachedContentStale(sessionId, 'session');
-    if (!row?.content) return;
-    yield row.content;
+  async *sessionTailBodies(sessionId: string): AsyncIterable<string | null> {
     for (const t of this.tailRows(sessionId)) yield t.body;
   }
   async *sessionBodyPieces(sessionId: string): AsyncIterable<AsyncIterable<string>> {
-    for await (const body of this.sessionBodies(sessionId)) yield onePiece(body);
+    const row = this.inner.getCachedContentStale(sessionId, 'session');
+    if (!row?.content) return;
+    yield onePiece(row.content);
+    for (const t of this.tailRows(sessionId)) yield onePiece(t.body);
   }
   async appendSessionTails(rows: Array<{ sessionId: string; seq: number; mtime: number; tail: TailBody }>) {
     for (const r of rows) this.inner.setCachedContent(tailRowId(r.sessionId, r.seq), TAIL_SOURCE_TYPE, r.mtime, JSON.stringify(r.tail));

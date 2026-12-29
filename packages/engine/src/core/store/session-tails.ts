@@ -48,6 +48,27 @@ export function tailRowId(sessionId: string, seq: number): string {
   return `${sessionId}#${String(seq).padStart(SEQ_WIDTH, '0')}`;
 }
 
+/**
+ * The segment rows of one session in `content_cache`, as a condition on the parameters
+ * `$p`, `$p+1` and `$p+2` that `tailRange` gives. The two bounds are a range of the index
+ * `idx_content_tail_c`: `text_ge` and `text_lt` are leakproof, so PostgreSQL uses them
+ * under the row policy. `left` is not leakproof. With that condition alone, each read
+ * scanned every stored conversation of the account (issue #97). It stays as a filter,
+ * because a session id can hold a `#`.
+ */
+export const tailOfSession = (p: number): string =>
+  `source_type='session_tail' AND id COLLATE "C" >= $${p} AND id COLLATE "C" < $${p + 1} AND left(id, -11) = $${p + 2}`;
+
+/** The bounds of the segment ids of a session in byte order (`$` follows `#`), and the session id. */
+export const tailRange = (sessionId: string): [string, string, string] => [`${sessionId}#`, `${sessionId}$`, sessionId];
+
+/** The sessions `s` whose segments a statement joins as `c`, on the parameters `$2` to `$4` that `tailRanges` gives. */
+export const TAIL_SESSIONS = 'unnest($2::text[], $3::text[], $4::text[]) AS s(lo, hi, sid)';
+export const TAIL_IN_RANGE = `c.tenant=$1 AND c.source_type='session_tail'
+          AND c.id COLLATE "C" >= s.lo AND c.id COLLATE "C" < s.hi AND left(c.id, -11) = s.sid`;
+export const tailRanges = (sessionIds: string[]): [string[], string[], string[]] =>
+  [sessionIds.map((id) => `${id}#`), sessionIds.map((id) => `${id}$`), sessionIds];
+
 /** The session id and sequence number of a segment id, or null when `id` is not one. */
 export function parseTailRowId(id: string): { sessionId: string; seq: number } | null {
   const at = id.lastIndexOf('#');

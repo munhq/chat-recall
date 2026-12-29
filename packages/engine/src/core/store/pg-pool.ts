@@ -159,6 +159,13 @@ const SCHEMA_MAX_ATTEMPTS = 5;
 const RETRYABLE_LOCK_CODES = new Set(['40P01', '55P03']);
 
 /**
+ * The number at the end of a chunk id `<session>:sync:<n>`, or NULL for another id. The
+ * index `idx_chunks_sync_cursor` holds this expression, so a query must use the same text.
+ * 18 digits fit in a bigint: a longer number would fail the insert of its chunk.
+ */
+export const SYNC_CHUNK_NUMBER = `(substring(chunk_id FROM ':sync:([0-9]{1,18})$'))::bigint`;
+
+/**
  * Indexes that are built OUTSIDE the schema string, with CREATE INDEX
  * CONCURRENTLY.
  *
@@ -292,6 +299,20 @@ export const CONCURRENT_INDEXES: ReadonlyArray<{ name: string; create: string; d
     // commit. This index holds only the rows whose body is still to move.
     name: 'idx_content_to_move',
     create: `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_content_to_move ON content_cache (tenant, id, source_type) WHERE object_key = '' AND content_bytes > 0`,
+    drops: [],
+  },
+  {
+    // The segments of a session are a range of ids in byte order; see tailOfSession.
+    name: 'idx_content_tail_c',
+    create: `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_content_tail_c ON content_cache (tenant, id COLLATE "C") WHERE source_type = 'session_tail'`,
+    drops: [],
+  },
+  {
+    // An append continues the numbers of the search chunks of its session. Without this
+    // index the last number read every chunk of the session: it was the slowest statement
+    // of 24 of the 121 syncs above 400 ms on 2026-12-29, 0.37 s on average (issue #97).
+    name: 'idx_chunks_sync_cursor',
+    create: `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_chunks_sync_cursor ON memory_chunks (tenant, item_id, (${SYNC_CHUNK_NUMBER}) DESC NULLS LAST) WHERE source_type = 'session'`,
     drops: [],
   },
   {

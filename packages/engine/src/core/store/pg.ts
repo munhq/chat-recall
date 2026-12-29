@@ -2,7 +2,7 @@ import { Readable } from 'node:stream';
 import { gunzipPieces } from '../gunzip-pieces.js';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { createHash, randomBytes } from 'crypto';
-import { tenantQuery, tenantTx, bulkInsert, tenantQueryRo, viewerGuc, withViewerOn } from './pg-pool.js';
+import { tenantQuery, tenantTx, bulkInsert, tenantQueryRo, viewerGuc, withViewerOn, SYNC_CHUNK_NUMBER } from './pg-pool.js';
 import { writeSessionMetaRows, readStaleMarkers, writeComputeRows, writeToolTitleRows, writeOutcomeRows } from './caches.js';
 import { upsertKgEntities, importKgTriples } from './knowledge-graph.js';
 import { isEmptyBatch, emptyCounts, type IngestBatch, type IngestCounts } from './ingest-batch.js';
@@ -37,7 +37,7 @@ import { applyChunkPrivacy } from '../secret-redactor.js';
 import { SERVER_DETECTOR } from '../secret-detectors.js';
 import { currentAuthor, runUnrestricted } from './tenant-context.js';
 import { getObjectStore, rawObjectKey, contentObjectKey, contentDigest, gzipTextAsync, readCachedBody } from './object-store.js';
-import { messagesOf, VISIT_SEGMENTS, TAIL_SOURCE_TYPE, TAIL_INLINE_MAX_BYTES, TAIL_COMPACT_MAX_SEGMENTS, TAIL_COMPACT_MAX_BYTES, TAIL_COMPACT_IDLE_MS, TAIL_SEGMENT_TARGET_BYTES, tailRowId, parseTailRowId, tailStateOf, mergeEnvelopeWithTails, pageEnvelope, peekEnvelopeTail, markerTail, planPageRead, rebuildTailId, repairTailId, splitInRowRebuild, scanEnvelopeText, INGEST_PARSE_MAX_BYTES, splitIntoPages, TAIL_REPAGE_MIN_BASE_BYTES, type EnvelopePage, type TailBody, type TailState } from './session-tails.js';
+import { tailOfSession, tailRange, tailRanges, TAIL_SESSIONS, TAIL_IN_RANGE, messagesOf, VISIT_SEGMENTS, TAIL_SOURCE_TYPE, TAIL_INLINE_MAX_BYTES, TAIL_COMPACT_MAX_SEGMENTS, TAIL_COMPACT_MAX_BYTES, TAIL_COMPACT_IDLE_MS, TAIL_SEGMENT_TARGET_BYTES, tailRowId, parseTailRowId, tailStateOf, mergeEnvelopeWithTails, pageEnvelope, peekEnvelopeTail, markerTail, planPageRead, rebuildTailId, repairTailId, splitInRowRebuild, scanEnvelopeText, INGEST_PARSE_MAX_BYTES, splitIntoPages, TAIL_REPAGE_MIN_BASE_BYTES, type EnvelopePage, type TailBody, type TailState } from './session-tails.js';
 import { cachedSample, FTS_RANK_CAP, sampleWords, searchUsesIndex, selectiveTerms, type WordSample } from './fts-terms.js';
 import { embedPolicy, trivialSessionPredicateSql } from './embed-policy.js';
 import { runAfterCommit, runHooks, type CommitHook } from './after-commit.js';
@@ -1092,8 +1092,8 @@ export class PgStore implements StorageDriver {
       [this.t, id, intMs(opts.minMtime ?? 0)]);
     if (!baseRow) return null;
     const tailRows = await runUnrestricted(() => this.q(
-      `SELECT id, msg_count FROM content_cache WHERE tenant=$1 AND source_type=$2 AND left(id, -11) = $3 ORDER BY id`,
-      [this.t, TAIL_SOURCE_TYPE, id]));
+      `SELECT id, msg_count FROM content_cache WHERE tenant=$1 AND ${tailOfSession(2)} ORDER BY id COLLATE "C"`,
+      [this.t, ...tailRange(id)]));
     const counts = [Number(baseRow.msg_count), ...tailRows.map((r: any) => Number(r.msg_count))];
     if (counts.some((c) => c < 0)) return this.getSessionPageWhole(id, opts, Number(baseRow.mtime));
 
@@ -1133,18 +1133,10 @@ export class PgStore implements StorageDriver {
     const base = row ? messagesOf(await readCachedBody(row)) : null;
     if (!base) return false;
     visit(base);
-    for (let after = '', more = true; more;) {
-      const rows = await runUnrestricted(() => this.q(
-        `SELECT id, content_json, object_key FROM content_cache
-          WHERE tenant=$1 AND source_type=$2 AND left(id, -11) = $3 AND id > $4 ORDER BY id LIMIT $5`,
-        [this.t, TAIL_SOURCE_TYPE, id, after, VISIT_SEGMENTS]));
-      for (const body of await Promise.all(rows.map((r: any) => readCachedBody(r)))) {
-        const messages = messagesOf(body);
-        if (!messages) return true;
-        visit(messages);
-      }
-      more = rows.length === VISIT_SEGMENTS;
-      if (more) after = rows[rows.length - 1].id as string;
+    for await (const body of this.sessionTailBodies(id)) {
+      const messages = messagesOf(body);
+      if (!messages) return true;
+      visit(messages);
     }
     return true;
   }
@@ -1171,9 +1163,9 @@ export class PgStore implements StorageDriver {
     const ids = [...new Set(sessionIds.filter(Boolean))];
     if (ids.length === 0) return out;
     const rows = await runUnrestricted(() => this.q(
-      `SELECT id, content_json, object_key FROM content_cache
-        WHERE tenant=$1 AND source_type=$2 AND left(id, -11) = ANY($3) ORDER BY id`,
-      [this.t, TAIL_SOURCE_TYPE, ids]));
+      `SELECT c.id, c.content_json, c.object_key FROM ${TAIL_SESSIONS}
+         JOIN content_cache c ON ${TAIL_IN_RANGE} ORDER BY c.id COLLATE "C"`,
+      [this.t, ...tailRanges(ids)]));
     const bodies = await Promise.all(rows.map((r: any) => readCachedBody(r)));
     rows.forEach((r: any, i: number) => {
       const parsed = parseTailRowId(r.id);
@@ -1195,10 +1187,11 @@ export class PgStore implements StorageDriver {
     const ids = [...new Set(sessionIds.filter(Boolean))];
     if (ids.length === 0) return out;
     const rows = await runUnrestricted(() => this.q(
-      `SELECT DISTINCT ON (left(id, -11)) id, content_json, object_key FROM content_cache
-        WHERE tenant=$1 AND source_type=$2 AND left(id, -11) = ANY($3)
-        ORDER BY left(id, -11), id DESC`,
-      [this.t, TAIL_SOURCE_TYPE, ids]));
+      `SELECT t.id, t.content_json, t.object_key FROM ${TAIL_SESSIONS}
+        CROSS JOIN LATERAL (
+          SELECT c.id, c.content_json, c.object_key FROM content_cache c
+           WHERE ${TAIL_IN_RANGE} ORDER BY c.id COLLATE "C" DESC LIMIT 1) t`,
+      [this.t, ...tailRanges(ids)]));
     const bodies = await Promise.all(rows.map((r: any) => readCachedBody(r)));
     rows.forEach((r: any, i: number) => {
       const parsed = parseTailRowId(r.id);
@@ -1275,15 +1268,17 @@ export class PgStore implements StorageDriver {
     const out = new Map<string, number>();
     const list = [...new Set(ids.filter(Boolean))];
     if (list.length === 0) return out;
+    // A counted row gives no body: a body up to 4 MB waits in its row for its move.
+    const uncounted = `CASE WHEN msg_count < 0 THEN content_json ELSE '' END AS content_json`;
     const bases = await this.q(
-      `SELECT id, msg_count, content_json, object_key,
+      `SELECT id, msg_count, ${uncounted}, object_key,
               CASE WHEN object_key <> '' THEN content_bytes ELSE octet_length(content_json) END AS bytes
          FROM content_cache WHERE tenant=$1 AND source_type='session' AND id = ANY($2)`,
       [this.t, list]);
     const tails = await runUnrestricted(() => this.q(
-      `SELECT left(id, -11) AS sid, id, msg_count, content_json, object_key FROM content_cache
-        WHERE tenant=$1 AND source_type=$2 AND left(id, -11) = ANY($3)`,
-      [this.t, TAIL_SOURCE_TYPE, list]));
+      `SELECT s.sid, c.id, c.msg_count, ${uncounted}, c.object_key FROM ${TAIL_SESSIONS}
+         JOIN content_cache c ON ${TAIL_IN_RANGE}`,
+      [this.t, ...tailRanges(list)]));
     const countOf = async (row: any, bytes: number): Promise<number> => {
       if (Number(row.msg_count) >= 0) return Number(row.msg_count);
       const body = await readCachedBody(row);
@@ -1314,8 +1309,8 @@ export class PgStore implements StorageDriver {
   async promoteSessionRebuild(sessionId: string, mtime: number, staged = rebuildTailId): Promise<{ promoted: boolean; storedCount: number; rebuiltCount: number } | null> {
     const rid = staged(sessionId);
     const rows = await runUnrestricted(() => this.q(
-      `SELECT id, msg_count FROM content_cache WHERE tenant=$1 AND source_type=$2 AND left(id, -11) = $3 ORDER BY id`,
-      [this.t, TAIL_SOURCE_TYPE, rid]));
+      `SELECT id, msg_count FROM content_cache WHERE tenant=$1 AND ${tailOfSession(2)} ORDER BY id COLLATE "C"`,
+      [this.t, ...tailRange(rid)]));
     if (rows.length === 0 || rows[0].id !== tailRowId(rid, 0)) return null;
     const rebuiltCount = rows.reduce((n: number, r: any) => n + Math.max(0, Number(r.msg_count)), 0);
     const storedCount = (await this.sessionMessageCounts([sessionId])).get(sessionId) ?? 0;
@@ -1339,9 +1334,9 @@ export class PgStore implements StorageDriver {
       const dead = await this.deleteSessionTails(client, [sessionId]);
       // The marker (seq 1) and the segments become the session's seq 0, 1, …
       await client.query(
-        `UPDATE content_cache SET id = $3 || '#' || lpad((right(id, 10)::bigint - 1)::text, 10, '0')
-          WHERE tenant=$1 AND source_type=$2 AND left(id, -11) = $4 AND id <> $5`,
-        [this.t, TAIL_SOURCE_TYPE, sessionId, rid, tailRowId(rid, 0)]);
+        `UPDATE content_cache SET id = $5 || '#' || lpad((right(id, 10)::bigint - 1)::text, 10, '0')
+          WHERE tenant=$1 AND ${tailOfSession(2)} AND id <> $6`,
+        [this.t, ...tailRange(rid), sessionId, tailRowId(rid, 0)]);
       await client.query(`DELETE FROM content_cache WHERE tenant=$1 AND id=$2 AND source_type=$3`, [this.t, tailRowId(rid, 0), TAIL_SOURCE_TYPE]);
       const old = prev.rows[0]?.object_key as string | undefined;
       if (old) dead.push(old);
@@ -1350,20 +1345,15 @@ export class PgStore implements StorageDriver {
     return { promoted: true, storedCount, rebuiltCount };
   }
 
-  async *sessionBodies(sessionId: string): AsyncIterable<string> {
-    const base = await this.one(
-      `SELECT content_json, object_key FROM content_cache WHERE tenant=$1 AND id=$2 AND source_type='session'`, [this.t, sessionId]);
-    if (!base) return;
-    const body = await readCachedBody(base);
-    if (body) yield body;
-    const ids = await runUnrestricted(() => this.q(
-      `SELECT id FROM content_cache WHERE tenant=$1 AND source_type=$2 AND left(id, -11) = $3 ORDER BY id`,
-      [this.t, TAIL_SOURCE_TYPE, sessionId]));
-    for (const r of ids) {
-      const row = await runUnrestricted(() => this.one(
-        `SELECT content_json, object_key FROM content_cache WHERE tenant=$1 AND id=$2 AND source_type=$3`, [this.t, r.id, TAIL_SOURCE_TYPE]));
-      const t = row ? await readCachedBody(row) : null;
-      if (t) yield t;
+  async *sessionTailBodies(sessionId: string): AsyncIterable<string | null> {
+    for (let after = '', more = true; more;) {
+      const rows = await runUnrestricted(() => this.q(
+        `SELECT id, content_json, object_key FROM content_cache
+          WHERE tenant=$1 AND ${tailOfSession(2)} AND id COLLATE "C" > $5 ORDER BY id COLLATE "C" LIMIT $6`,
+        [this.t, ...tailRange(sessionId), after, VISIT_SEGMENTS]));
+      yield* await Promise.all(rows.map((r: any) => readCachedBody(r)));
+      more = rows.length === VISIT_SEGMENTS;
+      if (more) after = rows[rows.length - 1].id as string;
     }
   }
 
@@ -1373,8 +1363,8 @@ export class PgStore implements StorageDriver {
       `SELECT id, source_type, object_key, ${size} FROM content_cache WHERE tenant=$1 AND id=$2 AND source_type='session'`, [this.t, sessionId]);
     if (!base) return;
     const tails = await runUnrestricted(() => this.q(
-      `SELECT id, source_type, object_key, ${size} FROM content_cache WHERE tenant=$1 AND source_type=$2 AND left(id, -11) = $3 ORDER BY id`,
-      [this.t, TAIL_SOURCE_TYPE, sessionId]));
+      `SELECT id, source_type, object_key, ${size} FROM content_cache WHERE tenant=$1 AND ${tailOfSession(2)} ORDER BY id COLLATE "C"`,
+      [this.t, ...tailRange(sessionId)]));
     for (const row of [base, ...tails]) yield this.bodyPieces(row);
   }
   private async *bodyPieces(row: any): AsyncGenerator<string> {
@@ -1500,8 +1490,8 @@ export class PgStore implements StorageDriver {
       await this.lockSessionTails(client, [sessionId]);
       const tails = await client.query(
         `SELECT id, content_json, object_key FROM content_cache
-          WHERE tenant=$1 AND source_type=$2 AND left(id, -11) = $3 ORDER BY id`,
-        [this.t, TAIL_SOURCE_TYPE, sessionId]);
+          WHERE tenant=$1 AND ${tailOfSession(2)} ORDER BY id COLLATE "C"`,
+        [this.t, ...tailRange(sessionId)]);
       const baseRow = await client.query(
         `SELECT content_json, object_key, mtime, msg_count, content_bytes FROM content_cache WHERE tenant=$1 AND id=$2 AND source_type='session'`,
         [this.t, sessionId]);
@@ -1554,8 +1544,8 @@ export class PgStore implements StorageDriver {
     if (sessionIds.length === 0) return [];
     // Unrestricted for the reason `writeSessionTails` gives: the viewer cannot see these rows.
     const gone: { rows: Array<{ object_key: string }> } = await runUnrestricted(() => withViewerOn(client, () => client.query(
-      `DELETE FROM content_cache WHERE tenant=$1 AND source_type=$2 AND left(id, -11) = ANY($3) RETURNING object_key`,
-      [this.t, TAIL_SOURCE_TYPE, sessionIds])));
+      `DELETE FROM content_cache c USING ${TAIL_SESSIONS} WHERE ${TAIL_IN_RANGE} RETURNING c.object_key`,
+      [this.t, ...tailRanges([...new Set(sessionIds)])])));
     return gone.rows.map((r) => r.object_key).filter(Boolean);
   }
   /**
@@ -1606,13 +1596,15 @@ export class PgStore implements StorageDriver {
     if (itemIds.length === 0) return out;
     // The SAME pattern maxSyncChunkIndex uses, anchored at the end and digits
     // only: the caller numbers new chunks from this cursor, and a lower one
-    // re-issues ids that already exist. Postgres takes the maximum, so the answer
-    // holds one row for each session.
+    // re-issues ids that already exist. The first entry of a session in
+    // idx_chunks_sync_cursor is its maximum.
     const rows = await this.q(
-      `SELECT item_id, max(substring(chunk_id FROM ':sync:([0-9]+)$')::bigint) AS n FROM memory_chunks
-        WHERE tenant=$1 AND source_type='session' AND item_id = ANY($2) AND chunk_id LIKE '%:sync:%'
-        GROUP BY item_id`,
-      [this.t, itemIds]);
+      `SELECT s.id AS item_id, m.n FROM unnest($2::text[]) AS s(id)
+        CROSS JOIN LATERAL (
+          SELECT ${SYNC_CHUNK_NUMBER} AS n FROM memory_chunks
+           WHERE tenant=$1 AND source_type='session' AND item_id = s.id
+           ORDER BY ${SYNC_CHUNK_NUMBER} DESC NULLS LAST LIMIT 1) m`,
+      [this.t, [...new Set(itemIds)]]);
     for (const r of rows) if (r.n !== null) out.set(r.item_id, Number(r.n));
     return out;
   }

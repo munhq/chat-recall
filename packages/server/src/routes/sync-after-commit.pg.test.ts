@@ -28,6 +28,9 @@ const TENANT = `after_commit_${process.pid}`;
   const objects = new Map<string, Buffer>();
   let refuse = false;
   let puts = 0;
+  const reads: string[] = [];
+  let openReads = 0;
+  let mostReads = 0;
   let gate: Promise<void> = Promise.resolve();
   let own: { url: string; stop: () => Promise<void> } | undefined;
   let pool: Awaited<ReturnType<typeof openPgPool>>;
@@ -67,7 +70,15 @@ const TENANT = `after_commit_${process.pid}`;
     setObjectStoreForTests({
       bucket: 'bodies',
       put: async (key: string, body: Buffer) => { puts++; await gate; if (refuse) throw new Error('the storage is down'); objects.set(key, body); },
-      get: async (key: string) => { const body = objects.get(key); if (!body) throw new ObjectNotFound(key); return body; },
+      get: async (key: string) => {
+        reads.push(key);
+        mostReads = Math.max(mostReads, ++openReads);
+        await new Promise((done) => setTimeout(done, 5));
+        openReads--;
+        const body = objects.get(key);
+        if (!body) throw new ObjectNotFound(key);
+        return body;
+      },
       delete: async (key: string) => { objects.delete(key); },
     });
     app = express();
@@ -128,6 +139,30 @@ const TENANT = `after_commit_${process.pid}`;
     expect(row.content_json).toBe('');
     expect(contents(gunzipText(objects.get(row.object_key)!))).toEqual(['turn 0', 'turn 1', 'turn 2']);
     expect(await inStore((s) => s.moveBodiesToObjects())).toEqual({ moved: 0, failed: 0 });
+  }, 60_000);
+
+  test('the last append of a rebuild reads each object one time, and the segments together', async () => {
+    const id = newId();
+    const part = (from: number, n: number) => Array.from({ length: n }, (_, i) => ({ line: from + i, role: 'user', content: `line ${from + i} ${'x'.repeat(20_000)}` }));
+    const append = (from: number, n: number, final: boolean) => sync(id, part(from, n).map((m, i) => ({ ...m, line: i + 1 })), 2000 + from,
+      { append: true, base_offset: from * 100, from_offset: (from + n) * 100, base_line: from - 1, final });
+    expect((await sync(id, part(1, 10), 1000, { from_offset: 1100 })).status).toBe(200);
+    // The head holds fewer messages than the stored copy, so the server stages a rebuild.
+    expect((await sync(id, part(1, 2), 2000, { from_offset: 300, chunk_head: true })).body.rebuild_staged).toEqual([id]);
+    for (const from of [3, 5, 7, 9]) expect((await append(from, 2, false)).status).toBe(200);
+    await afterCommitIdle();
+    expect(objects.size).toBe(6);
+
+    reads.length = 0;
+    mostReads = 0;
+    expect((await append(11, 2, true)).body.full_resync_needed).toEqual([]);
+    const during = [...reads];
+    await afterCommitIdle();
+    expect(during).toHaveLength(5);
+    expect(new Set(during).size).toBe(5);
+    expect(mostReads).toBe(4);
+    const text = (await chunks(id)).map((c) => c.text).join('\n');
+    for (let n = 1; n <= 12; n++) expect(text).toContain(`line ${n} x`);
   }, 60_000);
 
   test('a body that a newer sync replaced during its upload does not come back', async () => {
