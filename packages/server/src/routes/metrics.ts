@@ -1,7 +1,7 @@
 /**
  * Prometheus metrics endpoint (P1-9).
  *
- * Renders the shared prom-client registry (metrics/registry.ts) in the
+ * Renders the shared @prometheus-io/client registry (metrics/registry.ts) in the
  * Prometheus text exposition format so the cluster's Prometheus →
  * Alertmanager/Grafana stack can scrape it. The registry already carries the
  * live-updated HTTP (RED) histograms/counters, worker counters, and Node/process

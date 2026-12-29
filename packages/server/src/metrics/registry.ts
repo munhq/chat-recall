@@ -18,7 +18,7 @@
  */
 import {
   Registry, Counter, Gauge, Histogram, collectDefaultMetrics,
-} from 'prom-client';
+} from '@prometheus-io/client';
 
 export const registry = new Registry();
 
