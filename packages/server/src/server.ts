@@ -1379,6 +1379,34 @@ const httpServer = app.listen(PORT, HOST, () => {
     log.info('tail compaction enabled (server mode)');
   }
 
+  // The copy of the frozen tables request_cost and pool_stats to ClickHouse (issue #76). It ends when the
+  // counts of each day are equal.
+  if (isServerMode() && runWorkers && process.env.CLICKHOUSE_URL?.trim()) {
+    let samplesInFlight = false;
+    const samplesPass = async (): Promise<void> => {
+      if (samplesInFlight || shutdownAbort.signal.aborted) return;
+      samplesInFlight = true;
+      const run = job('cost-samples-copy', async () => {
+        try {
+          const { copyCostSamples } = await import('./services/cost-samples-copy.js');
+          const r = await copyCostSamples(shutdownAbort.signal);
+          if (r?.every((t) => t.state === 'equal')) clearInterval(samplesInterval);
+        } catch (err) {
+          log.error({ err }, 'the copy of the sample tables failed');
+        } finally {
+          samplesInFlight = false;
+        }
+      });
+      activeWorkers.add(run);
+      try { await run; } finally { activeWorkers.delete(run); }
+    };
+    const samplesBoot = setTimeout(() => { void samplesPass(); }, 90_000);
+    samplesBoot.unref();
+    const samplesInterval = setInterval(() => { void samplesPass(); }, 10 * 60 * 1000);
+    samplesInterval.unref();
+    workerTimers.push(samplesBoot, samplesInterval);
+  }
+
   // Evidence fill (issue #86): store the evidence of a code project from before the column, so the
   // recommendations of all projects include it. A server of the version before it can write one more
   // such project during a deploy, so the pass also runs each hour.

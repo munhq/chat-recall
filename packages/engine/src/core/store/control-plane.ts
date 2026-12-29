@@ -1379,6 +1379,10 @@ class PgControlPlane implements ControlPlane {
       }
     });
     try { await tenantQuery(this.pool, tenant, `DELETE FROM memory_vectors WHERE tenant = $1`, [tenant]); } catch { /* table absent without pgvector */ }
+    // A release before 2026-12 made this table of samples. No code writes it, and a newer database does not have it.
+    if ((await this.q(`SELECT to_regclass('request_cost') IS NOT NULL AS there`))[0]?.there) {
+      await this.q(`DELETE FROM request_cost   WHERE tenant = $1`, [tenant]);
+    }
     // Control-plane rows (not RLS-walled).
     await this.q(`DELETE FROM agent_tokens     WHERE tenant = $1`, [tenant]);
     await this.q(`DELETE FROM memberships      WHERE team_slug = $1`, [tenant]);
