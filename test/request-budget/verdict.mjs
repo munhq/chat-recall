@@ -7,6 +7,23 @@ export const SLOW = /^FAIL (.+?) is over its budget: \d+ ms at the 95th percenti
 /** The note of a route that other work on the machine left with no result, with the name of the route. */
 export const OPEN = /^NO VERDICT (.+?): \d+ rounds?, /;
 
+/** A fault that the pass alone can decide: the time of a route, or a route that gave no answer. */
+const DECIDED_ALONE = /^FAIL (.+? is over its budget: \d+ ms |.+? was not measured: )/;
+
+/**
+ * The faults after the repeat. The first pass counts the queries and the blocks of each route, and other work does not change
+ * a count, so its counts stay. The pass alone decides the time. Its counts are of another state: a route that ran before in
+ * the part had filled a cache of the server. `TOOL recall_claude_suggestions` reads 2006 blocks in its part and 5888 alone,
+ * and the runs 78764 and 78781 failed for that. `notes` holds such a count, so the log still shows it.
+ */
+export function faultsAfterRepeat(faults, again) {
+  const failed = again.filter((line) => /^FAIL /.test(line));
+  return {
+    faults: [...new Set([...faults.filter((line) => !SLOW.test(line)), ...failed.filter((line) => DECIDED_ALONE.test(line))])],
+    notes: failed.filter((line) => !DECIDED_ALONE.test(line)).map((line) => line.replace(/^FAIL /, 'note, alone on a new server: ')),
+  };
+}
+
 /** The exit code that desk records as an error of the runner. desk queues such a run again, and it is never a pass. */
 export const EXIT_INFRA = 75;
 

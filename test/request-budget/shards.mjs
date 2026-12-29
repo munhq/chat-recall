@@ -10,7 +10,7 @@ import { spawn } from 'node:child_process';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { exitCodeOf, FAULT, OPEN, routesToRepeat, SLOW } from './verdict.mjs';
+import { exitCodeOf, FAULT, faultsAfterRepeat, OPEN, routesToRepeat } from './verdict.mjs';
 
 const RUN = '.desk/workflows/request-budget/run.mjs';
 /**
@@ -64,14 +64,15 @@ try {
   let faults = lines.filter((line) => FAULT.test(line));
   let open = lines.filter((line) => OPEN.test(line));
   // The parts take processors from each other. A route that is over its time next to them, or that got no verdict next to
-  // them, runs again with no other part, and this measurement decides. Its limit stays the same.
+  // them, runs again with no other part, and this measurement decides its time. Its limit stays the same.
   const repeat = routesToRepeat(lines);
   if (repeat.size > 0) {
     const alone = await run(['--config', config('alone', repeat)]);
     const again = alone.text.split('\n').filter((line) => line !== '');
-    faults = [...new Set([...faults.filter((line) => !SLOW.test(line)), ...again.filter((line) => /^FAIL /.test(line) || / was not measured: /.test(line))])];
+    const after = faultsAfterRepeat(faults, again);
+    faults = after.faults;
     open = again.filter((line) => OPEN.test(line));
-    lines.push(`${repeat.size} routes were over their time or had no verdict next to the other parts, and they ran again alone:`, ...again.filter((line) => !FAULT.test(line)));
+    lines.push(`${repeat.size} routes were over their time or had no verdict next to the other parts, and they ran again alone:`, ...again.filter((line) => !FAULT.test(line)), ...after.notes);
     results.push(alone);
   }
   // Each part prints its own header and its own notes.
