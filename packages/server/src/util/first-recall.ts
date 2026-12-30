@@ -21,6 +21,7 @@
 
 import type { ControlPlane } from '@chat-recall/engine/core/store/control-plane.js';
 import { createControlPlane } from '../imports.js';
+import type { MembershipRow } from './memberships.js';
 import { createLogger } from '@chat-recall/engine/core/logger.js';
 
 export const FIRST_RECALL_KEY = 'first_recall_at';
@@ -33,18 +34,19 @@ function parse(raw: string | null): number | null {
   return Number.isFinite(n) && n > 0 ? n : null;
 }
 
-/** The first-recall timestamp of a tenant, or null when it has not searched yet. */
-export async function readFirstRecall(tenant: string, cp?: ControlPlane): Promise<number | null> {
-  if (!tenant) return null;
-  const own = cp ? null : await createControlPlane();
+/**
+ * The teams of a user, and the first-recall timestamp of the FIRST team: null
+ * when that team has not searched yet, or when the user has no team.
+ */
+export async function loadMembershipsWithFirstRecall(userSub: string): Promise<{ teams: MembershipRow[]; firstRecallAt: number | null }> {
+  const cp = await createControlPlane();
   try {
-    return parse(await (cp ?? own!).getTenantSetting(tenant, FIRST_RECALL_KEY));
-  } catch (error) {
-    log.warn({ err: error, tenant }, 'could not read the first-recall marker');
-    return null;
-  } finally {
-    if (own) await own.close().catch(() => {});
-  }
+    const rows = await cp.listMembershipsWithSetting(userSub, FIRST_RECALL_KEY);
+    return {
+      teams: rows.map(({ team_slug, name, role }) => ({ team_slug, name, role })),
+      firstRecallAt: parse(rows[0]?.setting ?? null),
+    };
+  } finally { await cp.close(); }
 }
 
 /**

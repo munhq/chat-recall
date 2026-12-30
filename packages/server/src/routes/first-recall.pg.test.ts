@@ -5,7 +5,7 @@
  * device tokens (control plane), synced sessions and the tools that reported
  * them (status and sync-config), and the first search (the first-recall
  * marker). This file checks that the markers are recorded where a search finds
- * something, that `/api/teams/me` answers the marker, and that the checklist
+ * something, that the read behind `/api/me` answers the marker, and that the checklist
  * rule — four open items for a new account, all four done after a device, a
  * sync and a search, plate gone — holds on real data.
  *
@@ -19,15 +19,17 @@ import { describe, test, expect, beforeAll, afterAll } from 'vitest';
 import pg from 'pg';
 import { createControlPlane, type ControlPlane } from '@chat-recall/engine/core/store/control-plane.js';
 import { pgAdminUrl } from '@chat-recall/engine/test-support/pg-urls.js';
-import { FIRST_RECALL_KEY, readFirstRecall, recordFirstRecall } from '../util/first-recall.js';
+import { FIRST_RECALL_KEY, loadMembershipsWithFirstRecall, recordFirstRecall } from '../util/first-recall.js';
 import { deriveFirstRun, firstRunDone, firstRunSearchExamples } from '../../client/src/services/first-run';
 
 const PG_URL = process.env.DATABASE_URL || process.env.CHAT_RECALL_DATABASE_URL;
-const TENANT = `first_run_${Date.now()}`;
+const OWNER = `first_run_owner_${Date.now()}`;
 
 (PG_URL ? describe : describe.skip)('the first-run checklist', () => {
   let admin: any;
   let cp: ControlPlane;
+  let TENANT: string;
+  const marker = async () => (await loadMembershipsWithFirstRecall(OWNER)).firstRecallAt;
 
   const savedStorage = process.env.CHAT_RECALL_STORAGE;
 
@@ -36,17 +38,18 @@ const TENANT = `first_run_${Date.now()}`;
     process.env.CHAT_RECALL_STORAGE = 'postgres';
     admin = new pg.Pool({ connectionString: pgAdminUrl() });
     cp = await createControlPlane({ backend: 'postgres', databaseUrl: PG_URL as string });
+    TENANT = (await cp.createTeam('First Run', OWNER)).slug;
   }, 30_000);
 
   afterAll(async () => {
-    try { await admin.query('DELETE FROM tenant_settings WHERE tenant = $1', [TENANT]); } catch { /* best effort */ }
+    try { await cp.deleteTenant(TENANT); } catch { /* best effort */ }
     await cp?.close().catch(() => {});
     await admin?.end();
     if (savedStorage === undefined) delete process.env.CHAT_RECALL_STORAGE; else process.env.CHAT_RECALL_STORAGE = savedStorage;
   });
 
   test('a new account has no marker, so the checklist shows four open steps', async () => {
-    expect(await readFirstRecall(TENANT, cp)).toBeNull();
+    expect(await marker()).toBeNull();
     const items = deriveFirstRun({ devices: [], sessions: 0, tools: [], firstRecallAt: null, projects: [] });
     expect(items).toHaveLength(4);
     expect(items.every((i) => i.state === 'open')).toBe(true);
@@ -63,13 +66,13 @@ const TENANT = `first_run_${Date.now()}`;
     expect(Number(row.rows[0].value)).toBe(first);
     // A second search reads the row and leaves the timestamp where it was.
     expect(await recordFirstRecall(TENANT)).toBe(first);
-    expect(await readFirstRecall(TENANT, cp)).toBe(first);
+    expect(await marker()).toBe(first);
     const after = await admin.query('SELECT count(*)::int AS n FROM tenant_settings WHERE tenant = $1 AND key = $2', [TENANT, FIRST_RECALL_KEY]);
     expect(after.rows[0].n).toBe(1);
   });
 
   test('after a device, a sync and a search all four are done and the plate is gone', async () => {
-    const firstRecallAt = await readFirstRecall(TENANT, cp);
+    const firstRecallAt = await marker();
     const items = deriveFirstRun({
       devices: ['laptop'],
       sessions: 12,

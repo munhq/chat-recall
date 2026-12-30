@@ -282,10 +282,14 @@ export const ADMIN_ROLE = 'chat-recall-admin';
  * shows you a panel and then refuses you.
  */
 export async function isOperatorRequest(req: Request): Promise<boolean> {
+  return isOperator(req, isUserProvider() ? await verifyUser(req) : null);
+}
+
+/** `isOperatorRequest` for a route that holds the user of `requireUser`. It does not check the session again. */
+export function isOperator(req: Request, user: { roles?: string[] } | null): boolean {
   if (isUserProvider()) {
     if (process.env.AUTH_DEV_USER === '1' && req.get('x-dev-admin') === '1') return true;
-    const user = await verifyUser(req);
-    return !!user?.roles.includes(ADMIN_ROLE);
+    return !!user?.roles?.includes(ADMIN_ROLE);
   }
   const key = process.env.ADMIN_KEY;
   return !!key && (req.get('x-admin-key') || '') === key;
@@ -311,7 +315,7 @@ export async function requireAdmin(req: Request, res: Response): Promise<boolean
 /** Resolve the authenticated user (Keycloak JWT or better-auth session) for
  *  routes that need identity, not a tenant (team create/join). Returns null
  *  after sending a 401. */
-export async function requireUser(req: Request, res: Response): Promise<{ sub: string; email: string | null } | null> {
+export async function requireUser(req: Request, res: Response): Promise<{ sub: string; email: string | null; roles?: string[] } | null> {
   // Local/dev: AUTH_DEV_USER=1 lets `x-dev-user: <id>` stand in for a login.
   if (process.env.AUTH_DEV_USER === '1') {
     const u = req.get('x-dev-user');

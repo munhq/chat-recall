@@ -187,6 +187,8 @@ export interface ControlPlane {
     ownerKeyed?: boolean,
   ): Promise<{ slug: string; name: string }>;
   listMemberships(userSub: string): Promise<Membership[]>;
+  /** The rows of `listMemberships`, each with the value of the setting `key` of its team, in one statement. */
+  listMembershipsWithSetting(userSub: string, key: string): Promise<Array<Membership & { setting: string | null }>>;
   roleOf(userSub: string, teamSlug: string): Promise<'owner' | 'member' | null>;
   /**
    * The `user_sub` of the member with this email in `tenant`, matched
@@ -595,6 +597,14 @@ class SqliteControlPlane implements ControlPlane {
       `SELECT m.team_slug, t.name, m.role FROM cp_memberships m JOIN cp_teams t ON t.slug = m.team_slug
        WHERE m.user_sub = ? ORDER BY t.name`,
     ).all(userSub) as Membership[];
+  }
+
+  async listMembershipsWithSetting(userSub: string, key: string): Promise<Array<Membership & { setting: string | null }>> {
+    return this.db.prepare(
+      `SELECT m.team_slug, t.name, m.role, s.value AS setting FROM cp_memberships m JOIN cp_teams t ON t.slug = m.team_slug
+       LEFT JOIN cp_tenant_settings s ON s.tenant = m.team_slug AND s.key = ?
+       WHERE m.user_sub = ? ORDER BY t.name`,
+    ).all(key, userSub) as Array<Membership & { setting: string | null }>;
   }
 
   async roleOf(userSub: string, teamSlug: string): Promise<'owner' | 'member' | null> {
@@ -1059,6 +1069,15 @@ class PgControlPlane implements ControlPlane {
        WHERE m.user_sub = $1 ORDER BY t.name`,
       [userSub],
     ) as Promise<Membership[]>;
+  }
+
+  async listMembershipsWithSetting(userSub: string, key: string): Promise<Array<Membership & { setting: string | null }>> {
+    return this.q(
+      `SELECT m.team_slug, t.name, m.role, s.value AS setting FROM memberships m JOIN teams t ON t.slug = m.team_slug
+       LEFT JOIN tenant_settings s ON s.tenant = m.team_slug AND s.key = $2
+       WHERE m.user_sub = $1 ORDER BY t.name`,
+      [userSub, key],
+    ) as Promise<Array<Membership & { setting: string | null }>>;
   }
 
   async roleOf(userSub: string, teamSlug: string): Promise<'owner' | 'member' | null> {

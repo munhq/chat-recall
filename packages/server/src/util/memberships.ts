@@ -1,17 +1,18 @@
 /**
- * The one identity+memberships query behind both `/me` endpoints.
+ * The memberships behind the `/me` endpoints.
  *
- * `GET /api/me` (routes/teams.ts) and `GET /api/team/me`
- * (routes/team-artifacts.ts) run the identical `cp.listMemberships(user.sub)`
- * and differ only in how they name the fields on the way out:
+ * `GET /api/team/me` (routes/team-artifacts.ts) reads them with
+ * `loadMemberships`. `GET /api/me` (routes/teams.ts) reads the same rows with
+ * the first-recall marker in one statement (util/first-recall.ts). They name
+ * the fields differently on the way out:
  *
  *   /api/me       → { user, teams: [{ team_slug, name, role }] }        (raw rows)
  *   /api/team/me  → { user: {id,email}, memberships: [{teamId, teamName,
  *                     role, plan }] }                                   (renamed)
  *
  * Both shapes have live callers with committed contracts — the web client's
- * `MeInfo` and `engine/core/team-client.ts`'s `TeamMe` — so the routes stay, and
- * only the query is shared. Renaming happens at the edge, where it belongs.
+ * `MeInfo` and `engine/core/team-client.ts`'s `TeamMe` — so the routes
+ * stay. Renaming happens at the edge, where it belongs.
  */
 
 import { createControlPlane } from '../imports.js';

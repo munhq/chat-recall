@@ -172,8 +172,9 @@ export function authOptions(database: pg.Pool) {
       // TOTP only, no SMS: an authenticator app costs nothing to run, and SIM swap defeats SMS.
       twoFactor(a.fleetTwoFactor('chat-recall')),
       deviceAuthorization(a.fleetDevice(CLI_CLIENT_ID)),
-      // Signs the MCP access tokens; /api/auth/jwks serves the key set.
-      jwt(),
+      // Signs the MCP access tokens; /api/auth/jwks serves the key set. By default the plugin also reads the keys and signs
+      // a `set-auth-jwt` header at each session check, which is each request of a signed-in user. No client reads it.
+      jwt({ disableSettingJwtHeader: true }),
       mcp(mcpOptions),
       cimd(m.fleetCimd()),
       // The demo session: one endpoint, /demo/sign-in, and only while DEMO_EMAIL is set.

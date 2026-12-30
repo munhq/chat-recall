@@ -26,9 +26,9 @@
 
 import express from 'express';
 import { createControlPlane } from '../imports.js';
-import { isOperatorRequest, requireUser } from '../middleware/auth.js';
-import { loadMemberships, createTeamFor } from '../util/memberships.js';
-import { readFirstRecall } from '../util/first-recall.js';
+import { isOperator, isOperatorRequest, requireUser } from '../middleware/auth.js';
+import { createTeamFor } from '../util/memberships.js';
+import { loadMembershipsWithFirstRecall } from '../util/first-recall.js';
 import { firstTouchFromCookieHeader, countryFromHeaders } from '@chat-recall/engine/core/attribution.js';
 import { sensitiveLimiter } from '../middleware/rate-limit.js';
 import { featureRequired } from '../util/entitlements.js';
@@ -87,12 +87,15 @@ function keyMatches(given: string | undefined, key: string): boolean {
 router.get('/me', async (req, res) => {
   const user = await requireUser(req, res);
   if (!user) return;
-  const teams = await loadMemberships(user.sub);
   // The first-run checklist on Overview reads `firstRecallAt` from here: the
   // moment the account ran a search that found something, the checklist leaves
   // the page. The marker is the FIRST team's row, the same team the client
   // treats as the current one (me.teams[0]), so the two never disagree.
-  const firstRecallAt = teams.length > 0 ? await readFirstRecall(teams[0].team_slug) : null;
+  //
+  // Each page load waits for this route, and its statements run one after the
+  // other, so a stall of the database in any of them delays the page (issue
+  // #112). It checks the session once and reads the rest in one statement.
+  const { teams, firstRecallAt } = await loadMembershipsWithFirstRecall(user.sub);
   // `isOperator` so the client can HIDE the admin console rather than render it
   // and let the server refuse. Computed here, never trusted from the client:
   // every admin route still calls requireAdmin(), so flipping this in devtools
@@ -100,7 +103,7 @@ router.get('/me', async (req, res) => {
   // `demo` is derived from the session's address, never from the client: it
   // only decides whether the demo bar renders, and the write guard does not
   // read it at all.
-  res.json({ user, isOperator: await isOperatorRequest(req), teams, firstRecallAt, demo: isDemoEmail(user.email) });
+  res.json({ user, isOperator: isOperator(req, user), teams, firstRecallAt, demo: isDemoEmail(user.email) });
 });
 
 router.post('/teams', async (req, res) => {
