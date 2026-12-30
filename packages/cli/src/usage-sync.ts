@@ -2,6 +2,7 @@
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { getDataDir } from '@chat-recall/engine/core/paths.js';
+import { fetchWhenAdmitted, type Wait } from './admitted-fetch.js';
 import { collectUsage, USAGE_READERS, USAGE_VERSION, type UsageState } from '@chat-recall/engine/core/usage/index.js';
 
 /** Time between two reports of the watch loop. */
@@ -29,7 +30,7 @@ function save(server: string, saved: Saved): void {
   renameSync(`${path}.tmp`, path);
 }
 
-export interface UsageSyncOpts { full?: boolean; excludeTools?: ReadonlySet<string>; now?: number; fetch?: typeof fetch; collect?: typeof collectUsage }
+export interface UsageSyncOpts { full?: boolean; excludeTools?: ReadonlySet<string>; now?: number; fetch?: typeof fetch; collect?: typeof collectUsage; wait?: Wait }
 
 /** Returns the number of buckets sent, or null when no report was due or the server has no usage route. */
 export async function syncUsage(cred: { serverUrl: string; token?: string | null }, opts: UsageSyncOpts = {}): Promise<number | null> {
@@ -38,12 +39,12 @@ export async function syncUsage(cred: { serverUrl: string; token?: string | null
   const saved = loadAll()[base];
   if (!opts.full && saved && now - saved.at < EVERY_MS && now >= saved.at) return null;
 
-  const send = async (body: object): Promise<Response> => (opts.fetch ?? fetch)(`${base}/api/sync/usage`, {
+  const send = (body: object): Promise<Response> => fetchWhenAdmitted(() => (opts.fetch ?? fetch)(`${base}/api/sync/usage`, {
     method: 'POST',
     headers: { 'content-type': 'application/json', ...(cred.token ? { authorization: `Bearer ${cred.token}` } : {}) },
     body: JSON.stringify(body),
     signal: AbortSignal.timeout(TIMEOUT_MS),
-  });
+  }), opts.wait);
 
   // The first read covers all transcripts, so ask first whether the server has the route.
   const probe = await send({ version: USAGE_VERSION, buckets: [] });

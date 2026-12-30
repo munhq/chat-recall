@@ -39,6 +39,7 @@ import { readFileSync, writeFileSync, mkdirSync, mkdtempSync, rmSync, chmodSync,
 import { tmpdir, hostname } from 'node:os';
 import { createHash } from 'node:crypto';
 import { redactSecrets, scanTextForFindings, installServerRulePack, serverRulePackVersion } from '@chat-recall/engine/core/secret-redactor.js';
+import { fetchWhenAdmitted } from './admitted-fetch.js';
 import { syncUsage } from './usage-sync.js';
 import { discoverSessionSources, installSourceExclusions, sourceId } from '@chat-recall/engine/core/source-discovery.js';
 import { discoverHomes } from '@chat-recall/engine/core/home-discovery.js';
@@ -1245,6 +1246,14 @@ async function syncToTargetInScope(cred: Credentials, opts: SyncToTargetOpts = {
     sessionMeta: sync?.upload?.sessionMeta !== false,
     findings: sync?.upload?.findings !== false,
   };
+  // Token usage by hour, account, tool and model (usage-sync.ts). It goes out
+  // before the walk: a walk that the server stops part way ended the report too,
+  // and the page Tokens stayed empty.
+  if (upload.sessionMeta) try {
+    await syncUsage(cred, { full: opts.useLedger === false && opts.sinceMs === undefined, excludeTools });
+  } catch (err) {
+    console.error(`[sync] token usage not sent (it is retried next sync): ${err instanceof Error ? err.message : err}`);
+  }
   // Cleartext paths: explicit flag wins, else the persistent setting
   // (sync.pathsCleartext — what the watch daemon uses).
   const cleartext = opts.cleartextPaths ?? sync?.pathsCleartext === true;
@@ -1686,12 +1695,16 @@ const refs = listAvailableBackends().flatMap((b) => {
     const headers: Record<string, string> = { 'content-type': 'application/json' };
     if (cred.token) headers.authorization = `Bearer ${cred.token}`;
     const ac = new AbortController();
-    const timer = setTimeout(() => ac.abort(new Error(`upload timed out after ${UPLOAD_TIMEOUT_MS}ms`)), UPLOAD_TIMEOUT_MS);
+    let timer: ReturnType<typeof setTimeout> | undefined;
     try {
-      const res = await fetch(`${base}/api/sync`, {
-        method: 'POST', headers,
-        body: JSON.stringify({ conversations: convs }),
-        signal: ac.signal,
+      const res = await fetchWhenAdmitted(() => {
+        clearTimeout(timer);   // each attempt has the full time limit
+        timer = setTimeout(() => ac.abort(new Error(`upload timed out after ${UPLOAD_TIMEOUT_MS}ms`)), UPLOAD_TIMEOUT_MS);
+        return fetch(`${base}/api/sync`, {
+          method: 'POST', headers,
+          body: JSON.stringify({ conversations: convs }),
+          signal: ac.signal,
+        });
       });
       if (!res.ok) throw new Error(`append sync failed: HTTP ${res.status} ${await res.text().catch(() => '')}`);
       const body = await res.json().catch(() => ({})) as { full_resync_needed?: string[], cli?: { version: string; sha256: string } | null };
@@ -2478,13 +2491,6 @@ const refs = listAvailableBackends().flatMap((b) => {
         console.error(`[sync] toolkit inventory not sent (it is retried next sync): ${err instanceof Error ? err.message : err}`);
       }
     }
-  }
-
-  // ── Token usage by hour, account, tool and model (usage-sync.ts).
-  if (upload.sessionMeta) try {
-    await syncUsage(cred, { full: opts.useLedger === false && opts.sinceMs === undefined, excludeTools });
-  } catch (err) {
-    console.error(`[sync] token usage not sent (it is retried next sync): ${err instanceof Error ? err.message : err}`);
   }
 
   // Items shipped successfully → record each seen tool's current item-extractor

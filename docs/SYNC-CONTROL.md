@@ -38,7 +38,7 @@ server until you delete them.
 
 ## Token totals
 
-The page **Tokens** needs the token counts of each computer. A sync sends one total for each hour, session, account, tool and model.
+The page **Tokens** needs the token counts of each computer. A sync sends one total for each hour, session, account, tool and model. It sends the totals before the sessions, at most each 5 minutes. The first count reads all transcripts and can take some minutes.
 
 - A total holds the id of the session. It holds no text and no project name.
 - The totals include excluded projects. The page shows such a session as "Session not synced". An excluded tool or folder sends none.

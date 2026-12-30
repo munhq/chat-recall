@@ -158,8 +158,8 @@ export default function TokenUsage({ onOpenSession }: { onOpenSession: (sessionI
       )}
       {!report && !failed && <p role="status" style={{ color: 'var(--cr-fg-2)' }}>Loading token usage…</p>}
       {empty && !failed && (
-        <Note title="No tokens in this range" cmd="npm install -g chat-recall@latest && chat-recall index">
-          <div className="cr-note-p">Each computer sends its token counts when it syncs. If a computer is missing here, update chat-recall on it.</div>
+        <Note title="No tokens in this range" cmd={`curl -fsSL ${window.location.origin}/install.sh | sh`}>
+          <div className="cr-note-p">Each computer counts its own tokens and sends them when it syncs. The first count reads every transcript and can take a few minutes. If a computer is missing here, run this command on it to update chat-recall.</div>
         </Note>
       )}
 

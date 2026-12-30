@@ -5,6 +5,7 @@ All notable changes are tracked here, newest first. Versioning follows [SemVer](
 ## [Unreleased]
 ### Added
 - **Web app: the page Tokens** (munhq/chat-recall#110). It shows the tokens of each account, model, tool and device by hour, day or week, with an estimate of the cost at API prices. It also shows what used them: a person, subagents or scripts, and the largest sessions with the context of each reply. A select of a row filters the page. Each computer sends its hourly totals with its sync, so it needs this version of the CLI. The totals hold the id of each session, and no text and no project name.
+- **CLI: the sync waits when the server asks it to** (munhq/chat-recall#110). An append upload and the token report stopped at the first HTTP 429, and that ended the sync. They now wait for the time that the server gives and send the request again.
 
 ### Changed
 - **Server: a worker merges the new entries of the search indexes each minute** (munhq/chat-recall#62). New text waits in a list of each index, and the insert that filled the 4 MB of a list merged all of it. In 31 syncs of the eight hours to 02:15 UTC on 2026-12-30, that insert took 2.3 to 11.7 s. The limit of a list is now 16 MB.

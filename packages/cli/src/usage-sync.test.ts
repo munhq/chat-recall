@@ -52,3 +52,18 @@ test('a refused part keeps the old state, so the next sync sends it again', asyn
   await syncUsage(cred, { now: T0 + 1000, fetch: server(200).fetch, collect: c.collect as never });
   expect(c.states).toEqual([null, null]);
 });
+
+test('a part that the server limits goes out again after the time the server asks for', async () => {
+  const c = collector(); const waits: number[] = []; const sent: number[] = [];
+  let limited = 2;
+  const f = (async (_url: string, init: RequestInit) => {
+    const { buckets } = JSON.parse(String(init.body)) as { buckets: unknown[] };
+    sent.push(buckets.length);
+    if (buckets.length === 1000 && limited-- > 0) return new Response('{}', { status: 429, headers: { 'retry-after': '3' } });
+    return new Response('{}', { status: 200 });
+  }) as unknown as typeof fetch;
+  expect(await syncUsage(cred, { now: T0, fetch: f, collect: c.collect as never, wait: async (ms) => { waits.push(ms); } })).toBe(1500);
+  expect(sent).toEqual([0, 1000, 1000, 1000, 500]);
+  expect(waits).toEqual([3000, 3000]);
+  expect(c.states).toEqual([null]);
+});

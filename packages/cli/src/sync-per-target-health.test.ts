@@ -136,5 +136,11 @@ describe('a walk reports each target separately', () => {
     // And the walk itself still succeeded, because one target did — which is
     // exactly the shape that used to hide the other one's failure.
     expect(r.uploaded).toBeGreaterThan(0);
+
+    // The token report goes out before the sessions, so a walk that the server
+    // stops part way cannot end it.
+    const paths = server.requests.map((q) => q.path);
+    expect(paths).toContain('/api/sync/usage');
+    expect(paths.indexOf('/api/sync/usage')).toBeLessThan(paths.indexOf('/api/sync'));
   }, 60_000);
 });
