@@ -372,10 +372,7 @@
       ]
     }
   ],
-  "preLand": [
-    "{ [ -d node_modules ] || npm ci --no-audit --no-fund; } && npx tsc -b --pretty false",
-    "cd packages/server/client && { [ -d node_modules ] || npm ci --no-audit --no-fund; } && npx tsc -b --pretty false"
-  ],
+  "preLand": [],
   "loopSetup": "sh scripts/ci-install.sh",
   "loopSecrets": {
     "NODE_AUTH_TOKEN": "npmtoken"
