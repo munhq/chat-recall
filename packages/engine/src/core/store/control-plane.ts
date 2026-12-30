@@ -1373,7 +1373,7 @@ class PgControlPlane implements ControlPlane {
         'secret_findings', 'secret_rules', 'secret_dismissals', 'session_metadata',
         'summary_errors', 'compute_cache', 'session_outcome_cache', 'kg_entities',
         'kg_triples', 'wal_log', 'diary_entries', 'team_tasks', 'team_task_comments',
-        'live_sessions', 'session_messages', 'device_state',
+        'live_sessions', 'session_messages', 'device_state', 'token_usage',
       ]) {
         await client.query(`DELETE FROM ${t} WHERE tenant = $1`, [tenant]); // desk: allow Q-PERF-5 the list of tables is fixed, and the database stops a statement after 30 s, so each table has its own
       }

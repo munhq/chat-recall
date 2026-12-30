@@ -4,13 +4,15 @@
  * The check `data-policy` reads these comments and compares each class with the
  * stores that the class can use. The form of a comment is:
  *
- *   data-class: <class>; retention: <time>; reason: <why>; <what the rows are>
+ *   data-class: <class>; page: <path>; retention: <time>; reason: <why>; <what the rows are>
  *
- * `retention` is for a table that only grows. `reason` is for a record whose
+ * `page` is for ready totals that a page of the app reads. `retention` is for a table that only grows. `reason` is for a record whose
  * name or shape looks like events, costs or a cache.
  */
 export interface TableClass {
   class: 'record' | 'event';
+  /** The page that reads the rows, for a table of ready totals. */
+  page?: string;
   /** `90 days`, or `forever, <why>`. */
   retention?: string;
   /** Why the rows are records. */
@@ -22,6 +24,7 @@ export interface TableClass {
 /** The comment of one table. A `;` separates the parts, so no part can hold one. */
 export function tableComment(c: TableClass): string {
   const parts = [`data-class: ${c.class}`];
+  if (c.page) parts.push(`page: ${c.page}`);
   if (c.retention) parts.push(`retention: ${c.retention}`);
   if (c.reason) parts.push(`reason: ${c.reason}`);
   parts.push(c.text);
@@ -128,6 +131,7 @@ export const STORE_TABLE_CLASSES: Record<string, TableClass> = {
     text: 'The failures and the measurements that a CLI or an MCP server reports. ClickHouse has each row too',
   },
   device_state: { class: 'record', retention: 'forever, the table has one row for each device', text: 'The last report, the last heartbeat and the last failure of each device' },
+  token_usage: { class: 'record', page: '/app?view=tokens', retention: 'forever, a device has one row for each day', reason: 'a report of a device replaces hours inside its row, and the row is the only copy after the tool deletes the transcript', text: 'The tokens that each session, account and model used in each hour of a day' },
   toolkit_presence: { class: 'record', retention: 'forever, a row goes when the device no longer has the item', text: 'The devices that have a skill, a command or a server' },
   team_project_shares: { class: 'record', retention: 'forever, a row goes when the person stops the share', text: 'The projects that a member shares with a team' },
   team_tasks: { class: 'record', text: 'The cards of the task board' },

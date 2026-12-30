@@ -298,6 +298,8 @@ export async function parseSessionFile(
   maxMessages = 50
 ): Promise<SessionContent> {
   const sessionId = basename(sessionPath, '.jsonl');
+  /** The highest output count of each reply that the totals hold. */
+  const countedReplies = new Map<string, number>();
   const content: SessionContent = {
     sessionId,
     sessionPath,
@@ -503,16 +505,24 @@ export async function parseSessionFile(
         // Extract token usage
         const usage = msg.usage as Record<string, unknown>;
         if (usage && typeof usage === 'object') {
+          // Claude Code writes one line for each content block of a reply, and
+          // each line repeats the usage of the whole reply. The id counts it once.
+          const replyId = typeof msg.id === 'string' ? msg.id : '';
+          const counted = replyId ? countedReplies.get(replyId) : undefined;
           const inputTok = (usage.input_tokens as number) || 0;
           const cacheRead = (usage.cache_read_input_tokens as number) || 0;
           const cacheCreate = (usage.cache_creation_input_tokens as number) || 0;
           const outputTok = (usage.output_tokens as number) || 0;
           // input_tokens is only non-cached; full context = input + cache_read + cache_creation
           const totalContext = inputTok + cacheRead + cacheCreate;
-          content.metadata.inputTokens += totalContext;
-          content.metadata.outputTokens += outputTok;
-          content.metadata.cacheReadTokens += cacheRead;
-          content.metadata.cacheCreationTokens += cacheCreate;
+          if (counted === undefined) {
+            content.metadata.inputTokens += totalContext;
+            content.metadata.cacheReadTokens += cacheRead;
+            content.metadata.cacheCreationTokens += cacheCreate;
+          }
+          // A later line of the same reply can hold a higher output count.
+          content.metadata.outputTokens += Math.max(0, outputTok - (counted ?? 0));
+          if (replyId) countedReplies.set(replyId, Math.max(outputTok, counted ?? 0));
           if (totalContext > content.metadata.peakContextTokens) {
             content.metadata.peakContextTokens = totalContext;
           }

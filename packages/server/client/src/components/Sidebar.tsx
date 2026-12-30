@@ -28,7 +28,7 @@ interface SidebarProps {
   setToolFilter: (t: string) => void;
   extraSections?: SidebarSection[];
   view?: string;
-  setView?: (v: 'home' | 'decisions' | 'projects' | 'search' | 'sessions' | 'memory' | 'tasks' | 'toolkit' | 'security' | 'health' | 'settings' | 'account' | 'admin' | 'team') => void;
+  setView?: (v: 'home' | 'decisions' | 'projects' | 'search' | 'sessions' | 'memory' | 'tasks' | 'toolkit' | 'security' | 'tokens' | 'health' | 'settings' | 'account' | 'admin' | 'team') => void;
   /** Views this deployment supports (/api/capabilities). Absent = all. */
   enabledViews?: Set<string>;
   /** Collector facts for the footer status chip. Absent = render nothing. */
@@ -40,7 +40,7 @@ interface SidebarProps {
 // Every destination is visible; nothing hides behind a "More" overflow.
 // Order = the daily loop: the spine (Overview → Conversations → Projects)
 // first, then the intelligence surfaces, then Security & Deployment last.
-type NavId = 'home' | 'decisions' | 'search' | 'sessions' | 'projects' | 'tasks' | 'toolkit' | 'security' | 'team';
+type NavId = 'home' | 'decisions' | 'search' | 'sessions' | 'projects' | 'tasks' | 'toolkit' | 'security' | 'tokens' | 'team';
 const NAV_GROUPS: Array<{ heading: string; items: Array<{ id: NavId; label: string; icon: string; tip: string }> }> = [
   {
     heading: 'Work',
@@ -54,6 +54,7 @@ const NAV_GROUPS: Array<{ heading: string; items: Array<{ id: NavId; label: stri
   {
     heading: 'Insights & safety',
     items: [
+      { id: 'tokens', label: 'Tokens', icon: 'chart', tip: 'Tokens by account, model, tool and device' },
       { id: 'decisions', label: 'Decisions', icon: 'book', tip: 'Decisions recorded across your projects' },
       { id: 'security', label: 'Security', icon: 'shield', tip: 'Leaked credentials and live-vs-dead status' },
       { id: 'toolkit', label: 'Skills & tools', icon: 'terminal', tip: 'Add-ons and MCP setup across your machines' },

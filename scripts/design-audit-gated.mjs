@@ -88,7 +88,7 @@ const PLANS = {
 
 const BILLING = {
   billingEnabled: true, entitled: false, onTrial: false, trialDaysLeft: 0,
-  hasSubscription: false, plan: null, gate: 'subscribe', tenantFeatures: ['team'],
+  hasSubscription: false, plan: null, gate: 'subscribe', tenantFeatures: ['team', 'insights'],
 };
 
 const LICENCE = {
@@ -113,6 +113,7 @@ const APP_SCREENS = [
   { slug: 'connect', title: 'Connect a machine', url: '/?view=connect&device=my-laptop', expect: 'Paste this token in your terminal' },
   { slug: 'account', title: 'Account', url: '/?view=account', expect: 'Display name' },
   { slug: 'team', title: 'Team', url: '/?view=team', expect: 'Team' },
+  { slug: 'tokens', title: 'Tokens', url: '/?view=tokens', expect: 'claude-work' },
   // PlanPicker renders inside AccountPage's dormant branch when entitled=false.
   { slug: 'planpicker', title: 'Plan picker', url: '/?view=account', expect: 'Seats' },
   // LicenceDelivery mounts purely on the URL shape; the session id is validated

@@ -36,6 +36,14 @@ cannot remove one.
 A rule stops new uploads. Sessions that were sent before the rule stay on the
 server until you delete them.
 
+## Token totals
+
+The page **Tokens** needs the token counts of each computer. A sync sends one total for each hour, session, account, tool and model.
+
+- A total holds the id of the session. It holds no text and no project name.
+- The totals include excluded projects. The page shows such a session as "Session not synced". An excluded tool or folder sends none.
+- If `sync.upload.sessionMeta` is `false`, the computer sends no totals.
+
 ## Sync only chosen projects
 
 ```bash

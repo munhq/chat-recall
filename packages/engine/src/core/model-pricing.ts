@@ -43,30 +43,88 @@ export interface PriceEntry extends PricePerMillion {
  * them to compute historical cost.
  */
 const TABLE: Record<string, PriceEntry> = {
-  // Anthropic — Claude 4.x family
+  // Anthropic — Claude 4.x and 5.x, from platform.claude.com/docs/en/about-claude/pricing.
+  // `cacheCreate` is the price of a 5-minute cache write. Haiku 5.5 is the price for
+  // prompts up to 100,000 tokens.
+  'claude-fable-5-2': {
+    input: 8, output: 40, cacheRead: 0.2, cacheCreate: 10,
+    lastReviewed: '2026-12-30', source: 'Anthropic public pricing',
+  },
+  'claude-mythos-5-2': {
+    input: 8, output: 40, cacheRead: 0.2, cacheCreate: 10,
+    lastReviewed: '2026-12-30', source: 'Anthropic public pricing',
+  },
+  'claude-fable-5-1': {
+    input: 10, output: 50, cacheRead: 0.25, cacheCreate: 12.5,
+    lastReviewed: '2026-12-30', source: 'Anthropic public pricing',
+  },
+  'claude-mythos-5-1': {
+    input: 10, output: 50, cacheRead: 0.25, cacheCreate: 12.5,
+    lastReviewed: '2026-12-30', source: 'Anthropic public pricing',
+  },
+  'claude-fable-5': {
+    input: 10, output: 50, cacheRead: 1, cacheCreate: 12.5,
+    lastReviewed: '2026-12-30', source: 'Anthropic public pricing',
+  },
+  'claude-mythos-5': {
+    input: 10, output: 50, cacheRead: 1, cacheCreate: 12.5,
+    lastReviewed: '2026-12-30', source: 'Anthropic public pricing',
+  },
+  'claude-opus-5-6': {
+    input: 4, output: 20, cacheRead: 0.2, cacheCreate: 5,
+    lastReviewed: '2026-12-30', source: 'Anthropic public pricing',
+  },
+  'claude-opus-5-5': {
+    input: 4, output: 20, cacheRead: 0.2, cacheCreate: 5,
+    lastReviewed: '2026-12-30', source: 'Anthropic public pricing',
+  },
+  'claude-opus-5': {
+    input: 5, output: 25, cacheRead: 0.5, cacheCreate: 6.25,
+    lastReviewed: '2026-12-30', source: 'Anthropic public pricing',
+  },
+  'claude-opus-4-8': {
+    input: 5, output: 25, cacheRead: 0.5, cacheCreate: 6.25,
+    lastReviewed: '2026-12-30', source: 'Anthropic public pricing',
+  },
   'claude-opus-4-7': {
-    input: 15.0, output: 75.0, cacheRead: 1.5, cacheCreate: 18.75,
-    lastReviewed: '2026-01-15', source: 'Anthropic public pricing (Opus 4.x)',
+    input: 5, output: 25, cacheRead: 0.5, cacheCreate: 6.25,
+    lastReviewed: '2026-12-30', source: 'Anthropic public pricing',
   },
   'claude-opus-4-6': {
-    input: 15.0, output: 75.0, cacheRead: 1.5, cacheCreate: 18.75,
-    lastReviewed: '2026-01-15', source: 'Anthropic public pricing (Opus 4.x)',
+    input: 5, output: 25, cacheRead: 0.5, cacheCreate: 6.25,
+    lastReviewed: '2026-12-30', source: 'Anthropic public pricing',
+  },
+  'claude-opus-4-5': {
+    input: 5, output: 25, cacheRead: 0.5, cacheCreate: 6.25,
+    lastReviewed: '2026-12-30', source: 'Anthropic public pricing',
   },
   'claude-opus-4': {
-    input: 15.0, output: 75.0, cacheRead: 1.5, cacheCreate: 18.75,
-    lastReviewed: '2026-01-15', source: 'Anthropic public pricing (Opus 4.x)',
+    input: 15, output: 75, cacheRead: 1.5, cacheCreate: 18.75,
+    lastReviewed: '2026-12-30', source: 'Anthropic public pricing',
   },
-  'claude-sonnet-4-6': {
-    input: 3.0, output: 15.0, cacheRead: 0.3, cacheCreate: 3.75,
-    lastReviewed: '2026-01-15', source: 'Anthropic public pricing (Sonnet 4.x)',
+  'claude-sonnet-5-6': {
+    input: 2, output: 10, cacheRead: 0.1, cacheCreate: 2.5,
+    lastReviewed: '2026-12-30', source: 'Anthropic public pricing',
+  },
+  'claude-sonnet-5-5': {
+    input: 2, output: 10, cacheRead: 0.1, cacheCreate: 2.5,
+    lastReviewed: '2026-12-30', source: 'Anthropic public pricing',
+  },
+  'claude-sonnet-5': {
+    input: 2, output: 10, cacheRead: 0.2, cacheCreate: 2.5,
+    lastReviewed: '2026-12-30', source: 'Anthropic public pricing',
   },
   'claude-sonnet-4': {
-    input: 3.0, output: 15.0, cacheRead: 0.3, cacheCreate: 3.75,
-    lastReviewed: '2026-01-15', source: 'Anthropic public pricing (Sonnet 4.x)',
+    input: 3, output: 15, cacheRead: 0.3, cacheCreate: 3.75,
+    lastReviewed: '2026-12-30', source: 'Anthropic public pricing',
+  },
+  'claude-haiku-5-5': {
+    input: 0.1, output: 0.5, cacheRead: 0.01, cacheCreate: 0.125,
+    lastReviewed: '2026-12-30', source: 'Anthropic public pricing',
   },
   'claude-haiku-4-5': {
-    input: 1.0, output: 5.0, cacheRead: 0.1, cacheCreate: 1.25,
-    lastReviewed: '2026-01-15', source: 'Anthropic public pricing (Haiku 4.5)',
+    input: 1, output: 5, cacheRead: 0.1, cacheCreate: 1.25,
+    lastReviewed: '2026-12-30', source: 'Anthropic public pricing',
   },
   // Anthropic — older Claude 3.x (kept for back-compat with historical transcripts)
   'claude-3-7-sonnet': {

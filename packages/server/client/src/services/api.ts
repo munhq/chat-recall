@@ -1,6 +1,7 @@
 /**
  * API client for backend.
  */
+import type { UsagePeriod } from '../utils/usage-periods';
 import { isCloud, handleUnauthorized } from './auth';
 
 export interface SearchResult {
@@ -1133,6 +1134,41 @@ export async function getAnalytics(tool?: 'all' | 'claude' | 'opencode' | 'codex
   if (!res.ok) {
     throw new Error(`Failed to get analytics: ${res.statusText}`);
   }
+  return await res.json();
+}
+
+// --- Token usage ---
+
+export type UsageDimension = 'account' | 'origin' | 'model' | 'tool' | 'device';
+export interface UsageTotals {
+  replies: number; input: number; output: number; cacheRead: number; cacheWrite: number; reasoning: number;
+  costUsd: number;
+  /** Tokens of models with no known price. `costUsd` does not hold them. */
+  unpricedTokens: number;
+}
+export interface UsageGroup extends UsageTotals { id: string; name: string; tool?: string }
+export interface UsageSession extends UsageTotals {
+  session: string; title: string; project: string;
+  /** The server has the session, so the page can open it. */
+  synced: boolean;
+  tool: string; account: string; origin: string;
+}
+export interface UsageReport {
+  from: number; to: number;
+  totals: UsageTotals;
+  periods: Array<UsageTotals & { at: number }>;
+  breakdown: Record<UsageDimension, UsageGroup[]>;
+  sessions: UsageSession[];
+}
+
+export async function getUsage(q: { by: UsagePeriod; from: number; to: number; filters: Partial<Record<UsageDimension, string>> }): Promise<UsageReport> {
+  const params = new URLSearchParams({
+    by: q.by, from: String(q.from), to: String(q.to),
+    tz: Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC',
+    ...q.filters,
+  });
+  const res = await fetchWithTimeout(`${API_BASE}/usage?${params}`);
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
   return await res.json();
 }
 

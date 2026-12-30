@@ -36,6 +36,7 @@
  * index and the fallback view.
  */
 
+import { parseUsageUpload, writeUsage } from '../data/token-usage.js';
 import express from 'express';
 import { tombstoneBatchTooLarge, TombstoneBatchRefused, splitTombstoned } from './tombstone-guard.js';
 import { summariseIngestBatch } from './ingest-log.js';
@@ -1486,6 +1487,23 @@ async function rawUploadRoute(req: express.Request, res: express.Response, step:
     res.status(500).json({ error: e instanceof Error ? e.message : String(e) });
   }
 }
+
+/** The hourly tokens of one device. The answer gives the number of buckets that the server took. */
+router.post('/usage', async (req, res) => {
+  const who = await resolveSyncAgent(req);
+  if ('error' in who) return res.status(401).json({ error: who.error });
+  const { tenant, deviceId, userSub } = who.agent;
+  const parsed = parseUsageUpload(req.body);
+  if (!parsed) return res.status(400).json({ error: 'the usage report is not valid', code: 'bad_usage' });
+  try {
+    await runWithTenant(tenant, () => runWithAuthor({ sub: userSub, device: deviceId }, () =>
+      writeUsage(tenant, { deviceId, authorSub: userSub ?? '' }, parsed)));
+    return res.json({ stored: parsed.buckets.length });
+  } catch (err) {
+    log.error({ err }, 'usage report failed');
+    return res.status(500).json({ error: 'the usage report was not stored' });
+  }
+});
 
 // ── The archives of the next sync request, straight to object storage ──
 // See services/raw-key.ts. The collector asks for the keys, PUTs each archive to its

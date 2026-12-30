@@ -23,6 +23,7 @@ import conversationsRouter from './routes/conversations.js';
 import statusRouter from './routes/status.js';
 import memoryRouter from './routes/memory.js';
 import analyticsRouter from './routes/analytics.js';
+import usageRouter from './routes/usage.js';
 import settingsRouter from './routes/settings.js';
 import editsRouter from './routes/edits.js';
 import activityRouter from './routes/activity.js';
@@ -605,6 +606,7 @@ app.use('/api/status', rl('read-light'), statusRouter);
 app.use('/api/health', rl('read-light'), fleetHealthRouter);
 app.use('/api/memory', paid, rl('read-heavy'), memoryRouter);
 app.use('/api/analytics', paid, insights, rl('read-heavy'), analyticsRouter);
+app.use('/api/usage', paid, insights, rl('read-heavy'), usageRouter);
 // Team activity view (per-member × per-project). RLS-scoped to the requesting
 // member's visibility, so it only ever shows own + team-shared work.
 app.use('/api/activity', paid, team, rl('read-heavy'), activityRouter);

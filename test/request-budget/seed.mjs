@@ -130,6 +130,20 @@ export async function seed(sql, items, { now = Date.now(), home = '/home/user' }
     await put('memory_links', { ...tenant, source_type: `'session'`, source_id: key, target_type: `'plan'`, target_id: id('plan', `1 + (g - 1) % ${some(1000)}`), link_type: `'created'`, created_at: time }, count);
   };
   await sessions('session', n, at());
+  // The tokens of 200 sessions a day, on the devices, accounts and models that one person uses. A row is one device and
+  // one day, in the form of packages/server/src/data/token-usage.ts.
+  const usage = new Map();
+  for (let g = 1; g <= n; g++) {
+    const hour = Math.floor((now - (g * DAY) / 200) / 3_600_000);
+    const day = Math.floor(hour / 24);
+    const key = `${1 + (g % 3)} ${day}`;
+    if (!usage.has(key)) usage.set(key, { names: [], rows: [] });
+    const { names, rows } = usage.get(key);
+    const ref = (name) => { const i = names.indexOf(name); return i < 0 ? names.push(name) - 1 : i; };
+    rows.push([hour - day * 24, ref(`account-${g % 5}`), ref(`work ${g % 5}`), ref(['claude', 'claude', 'codex', 'opencode'][g % 4]), ref(`session-${pad(g)}`), ref(['person', 'subagent', 'script', ''][g % 4]), ref('anthropic'), ref(`model-${g % 8}`), 20, 1000, 5000, 900_000 + g, 40_000, 0, 1]);
+  }
+  const days = [...usage].map(([key, packed]) => ({ device: `device-${pad(key.split(' ')[0])}`, day: Number(key.split(' ')[1]) * DAY, buckets: JSON.stringify(packed) }));
+  await sql.query('INSERT INTO token_usage (tenant, author_sub, device_id, day, buckets) SELECT $1, $2, x.device, x.day, x.buckets FROM jsonb_to_recordset($3::jsonb) AS x(device text, day bigint, buckets text)', [TENANT, OWNER, JSON.stringify(days)]);
   // The sessions that a request deletes, and the ones of the past that a request brings back.
   await sessions('spare-session', SPARES, `${now - 400 * DAY} - g * 1000::bigint`);
   await put('session_tombstones', { ...tenant, session_id: id('deleted-session'), deleted_at: at() }, n);

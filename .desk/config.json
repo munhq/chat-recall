@@ -691,7 +691,9 @@
           "TOOL recall_user_prompts",
           "TOOL recall_wake_up",
           "TOOL recall_weekly_digest",
-          "POST /api/sync/raw-upload/keys"
+          "POST /api/sync/raw-upload/keys",
+          "POST /api/sync/usage",
+          "GET /api/usage"
         ]
       },
       {
@@ -1419,7 +1421,9 @@
         "blocks": 4800,
         "reason": "The endpoint reads rows that grow with the history of the tenant (#79)"
       },
-      "POST /api/sync/raw-upload/keys": {}
+      "POST /api/sync/raw-upload/keys": {},
+      "POST /api/sync/usage": {},
+      "GET /api/usage": {}
     }
   }
 }

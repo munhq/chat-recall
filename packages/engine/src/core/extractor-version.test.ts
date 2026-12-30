@@ -23,7 +23,7 @@ describe('per-tool extractor version', () => {
   test('a tool-specific bump does NOT raise other tools (no blanket resync)', () => {
     const claude = extractorVersionForTool('claude');
     const agy = extractorVersionForTool('agy');
-    expect(claude).toBe(EXTRACTOR_VERSION + 1);        // queued-prompt fix
+    expect(claude).toBe(EXTRACTOR_VERSION + 2);        // each reply counts one time
     expect(extractorVersionForTool('gemini')).toBe(EXTRACTOR_VERSION);
     expect(extractorVersionForTool('opencode')).toBe(EXTRACTOR_VERSION);
     expect(extractorVersionForTool('cursor')).toBe(EXTRACTOR_VERSION);
@@ -33,7 +33,7 @@ describe('per-tool extractor version', () => {
   test('derives the tool from the prefixed session id', () => {
     expect(extractorVersionForId('agy_abc')).toBe(EXTRACTOR_VERSION + 3);
     expect(extractorVersionForId('gemini_abc')).toBe(EXTRACTOR_VERSION);
-    expect(extractorVersionForId('f8268be2-uuid')).toBe(EXTRACTOR_VERSION + 1); // claude, no prefix
+    expect(extractorVersionForId('f8268be2-uuid')).toBe(EXTRACTOR_VERSION + 2); // claude, no prefix
   });
 
   test('a v=BASE ledger row re-ships ONLY for the bumped tool', () => {

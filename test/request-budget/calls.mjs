@@ -84,6 +84,7 @@ const PATHS = {
   'POST /api/sync/raw-upload/keys': () => '/api/sync/raw-upload/keys?as=device',
   'POST /api/sync/raw-upload/start': () => '/api/sync/raw-upload/start?as=device',
   'POST /api/sync/raw-upload/complete': () => '/api/sync/raw-upload/complete?as=device',
+  'POST /api/sync/usage': () => '/api/sync/usage?as=device',
   'GET /api/sync-config': () => '/api/sync-config?as=device',
   'POST /api/sync-config/sources': () => '/api/sync-config/sources?as=device',
   'GET /api/sync-intents/pending': () => '/api/sync-intents/pending?as=device',
@@ -210,6 +211,13 @@ const BODIES = {
   'POST /api/sync/raw-upload/keys': (n) => ({ archives: Array.from({ length: 25 }, (_, i) => ({ session_id: `new-archive-${n}-${i}`, gz_size: 10_000 })) }),
   'POST /api/sync/raw-upload/start': (n) => ({ session_id: `new-upload-${n}`, tool: 'claude', mtime: Date.now(), size: 20_000, gz_size: 10_000 }),
   'POST /api/sync/raw-upload/complete': (n) => ({ session_id: `upload-session-${pad(n + 1)}`, upload_id: `upload-${pad(n + 1)}`, parts: [{ part_number: 1, etag: 'tag' }] }),
+  'POST /api/sync/usage': (n, items) => ({
+    version: 1,
+    buckets: batch(items, (i) => ({
+      hour: Math.floor(Date.now() / 3_600_000 - i % 24) * 3_600_000, accountId: 'account-1', account: 'work', tool: 'claude', session: `new-session-${n}-${i}`, origin: 'person', provider: 'anthropic', model: 'model-1',
+      replies: 20, input: 1000, output: 5000, cacheRead: 900_000, cacheWrite: 40_000, reasoning: 0,
+    })),
+  }),
   'POST /api/tasks': (n) => ({ title: `New task ${n}`, projectId: PROJECT }),
   'PATCH /api/tasks/:id': (n) => (n % 2 ? { status: 'done', linkedSessionId: SESSION, doneEvidence: { commits: [SHA] } } : { status: 'in_progress', linkedSessionId: SESSION }),
   'POST /api/tasks/:id/comments': (n) => ({ body: `A comment ${n}` }),

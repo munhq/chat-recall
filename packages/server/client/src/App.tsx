@@ -20,6 +20,7 @@ import Decisions from './components/Decisions';
 import { SessionsView } from './components/SessionsView';
 import KnowledgeGraph from './components/KnowledgeGraph';
 import { SegmentedControl } from './components/primitives';
+import TokenUsage from './components/TokenUsage';
 import SettingsPage from './components/SettingsPage';
 import AccountPage, { SubscribeScreen, ConfirmEmailScreen } from './components/AccountPage';
 import TeamView from './components/TeamView';
@@ -56,7 +57,7 @@ import {
   type SyncStatus,
 } from './services/api';
 
-type ViewMode = 'home' | 'decisions' | 'projects' | 'search' | 'sessions' | 'memory' | 'tasks' | 'toolkit' | 'security' | 'health' | 'settings' | 'account' | 'connect' | 'admin' | 'team';
+type ViewMode = 'home' | 'decisions' | 'projects' | 'search' | 'sessions' | 'memory' | 'tasks' | 'toolkit' | 'security' | 'tokens' | 'health' | 'settings' | 'account' | 'connect' | 'admin' | 'team';
 
 /**
  * Recursive tree node used by the project sidebar. One node renders as
@@ -142,7 +143,7 @@ function findProjectPath(tree: ProjectTreeNode[], projectId: string | null): str
 
 
 /** Views that may be addressed via the ?view= deep link. */
-const URL_VIEWS = new Set<ViewMode>(['home', 'decisions', 'projects', 'search', 'sessions', 'memory', 'tasks', 'toolkit', 'security', 'account', 'settings', 'connect', 'team']);
+const URL_VIEWS = new Set<ViewMode>(['home', 'decisions', 'projects', 'search', 'sessions', 'memory', 'tasks', 'toolkit', 'security', 'tokens', 'account', 'settings', 'connect', 'team']);
 
 /**
  * Initial view from the URL. Reading it during state init (not in an effect)
@@ -239,7 +240,7 @@ function AppInner() {
     // that cannot: a deep link or bookmark to ?view=admin mounted the panel
     // before isOperator resolved, so a non-operator got a request they could not
     // satisfy. It is added below, once capabilities say who they are.
-    if (!f) return new Set<ViewMode>(['home', 'decisions', 'projects', 'search', 'sessions', 'tasks', 'toolkit', 'security', 'health', 'settings', 'account', 'connect', 'team']);
+    if (!f) return new Set<ViewMode>(['home', 'decisions', 'projects', 'search', 'sessions', 'tasks', 'toolkit', 'security', 'tokens', 'health', 'settings', 'account', 'connect', 'team']);
     const out = new Set<ViewMode>();
     out.add('home');    // command center is always available
     out.add('connect'); // installer's token page — must never be capability-gated
@@ -276,6 +277,7 @@ function AppInner() {
     // Optimistic while the entitlement is in flight — the server refuses either
     // way, so a flicker costs more than a moment of hope.
     if (tenantFeatures === null || tenantFeatures.has('tasks')) out.add('tasks');
+    if (tenantFeatures === null || tenantFeatures.has('insights')) out.add('tokens');
     if (f.security) out.add('security');
     if (f.settings) out.add('settings');
     if (f.account) out.add('account');
@@ -421,7 +423,7 @@ function AppInner() {
   const VIEW_TITLE: Record<string, string> = {
     home: 'Home', decisions: 'Decisions', projects: 'Projects',
     search: 'History', sessions: 'Live sessions', tasks: 'Tasks', toolkit: 'Skills & tools',
-    security: 'Security', account: 'Account', settings: 'Settings',
+    security: 'Security', tokens: 'Tokens', account: 'Account', settings: 'Settings',
     connect: 'Connect a machine', team: 'Team', health: 'System health',
     admin: 'Admin', memory: 'History',
   };
@@ -1371,6 +1373,11 @@ function AppInner() {
           {view === 'toolkit' && (
             <div style={{ flex: 1, minHeight: 0, overflow: 'auto' }}>
               <ToolkitExplorer toolFilter={toolFilter} serverMode={capabilities?.mode === 'server'} />
+            </div>
+          )}
+          {view === 'tokens' && (
+            <div style={{ flex: 1, minHeight: 0, overflow: 'auto' }}>
+              <TokenUsage onOpenSession={handleMemorySessionClick} />
             </div>
           )}
           {view === 'team' && (

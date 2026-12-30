@@ -324,6 +324,10 @@ const MANIFEST: Record<string, { gates: string[]; reason: string }> = {
     gates: ['paid', 'insights', "rl('read-heavy')", 'analyticsRouter'],
     reason: 'Analysis tier: `insights` is not in the free plan.',
   },
+  'use /api/usage': {
+    gates: ['paid', 'insights', "rl('read-heavy')", 'usageRouter'],
+    reason: 'Analysis tier, as /api/analytics.',
+  },
   'use /api/activity': {
     gates: ['paid', 'team', "rl('read-heavy')", 'activityRouter'],
     reason: 'Team activity view needs a second person: collaboration tier.',

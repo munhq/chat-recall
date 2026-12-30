@@ -3,6 +3,9 @@
 All notable changes are tracked here, newest first. Versioning follows [SemVer](https://semver.org).
 
 ## [Unreleased]
+### Added
+- **Web app: the page Tokens** (munhq/chat-recall#110). It shows the tokens of each account, model, tool and device by hour, day or week, with an estimate of the cost at API prices. It also shows what used them: a person, subagents or scripts, and the largest sessions with the context of each reply. A select of a row filters the page. Each computer sends its hourly totals with its sync, so it needs this version of the CLI. The totals hold the id of each session, and no text and no project name.
+
 ### Changed
 - **Server: a worker merges the new entries of the search indexes each minute** (munhq/chat-recall#62). New text waits in a list of each index, and the insert that filled the 4 MB of a list merged all of it. In 31 syncs of the eight hours to 02:15 UTC on 2026-12-30, that insert took 2.3 to 11.7 s. The limit of a list is now 16 MB.
 - **Server: a start with the current schema takes no lock.** The start lock and the lock of the repair pass went through the connection pooler, where the unlock can reach another connection. 25 of 230 starts in two days waited 60 seconds for a lock that no process held. Both locks and the schema step now use the direct address of Postgres.
@@ -24,6 +27,8 @@ All notable changes are tracked here, newest first. Versioning follows [SemVer](
 - **Server: lookups of the plan that run at the same time share one read.** `GET /api/billing` asked four questions in parallel with an empty cache, and each one read the same entitlement row.
 
 ### Fixed
+- **Engine: the token count of a Claude session counts each reply one time** (munhq/chat-recall#110). Claude Code writes a reply on more than one line, and each line repeats its tokens. 40 sessions gave 16.5M output tokens, and hold 4.8M. The next sync corrects the stored sessions.
+- **Engine: the prices of the Claude 5 models, and the current prices of Opus 4.5 to 4.8.**
 - **Server: the parts of a rebuild stay in their rows until the last one arrives** (munhq/chat-recall#62). The pass that moves bodies to object storage each 10 minutes also took the parts of a rebuild in progress, and the last request read them again. That was 81 of 185 rebuilds in the eight hours to 02:15 UTC on 2026-12-30, with up to 3.2 s of calls. The pass now takes a part when its session has not changed for an hour.
 - **Server: the last append of a rebuild reads no object from storage** (munhq/chat-recall#97). A long conversation arrives in parts, and each part went to object storage directly after its request. The last request read all of them again, 0.3 to 1.5 s in five of the 14 slow syncs between 16:38 and 17:35 UTC on 2026-12-29. A part now stays in its row until the rebuild is complete, and its body moves after the answer.
 - **Server: a sync finds its known facts by their full key** (munhq/chat-recall#97). The lookup used the index on the object and read each fact of that object: 37 new facts about an object with 20,000 facts read 12,173 blocks in 185 ms, and 111 now. In production, three syncs with 37 facts spent 383 to 844 ms in it. The index `idx_kgt_import_c` replaces `idx_kgt_import_key`.

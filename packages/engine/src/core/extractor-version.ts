@@ -52,6 +52,9 @@
  *            which discarded a whole prompt when a reminder was appended to it.
  *            Claude-only: backends/claude.ts and the Claude-gated
  *            parsers/session.ts. Gemini/OpenCode/Codex/agy data is untouched.
+ *   claude +2 — count the tokens of each reply one time. A reply has one line for
+ *            each content block, and each line repeats its usage: 40 sessions
+ *            held 16.5M output tokens where the replies had 4.8M.
  *   codex +1 — read prompts from response_item/message with role='user'. They
  *            were read only from event_msg/user_message, which current rollouts
  *            do not write, so EVERY Codex session extracted zero user turns:
@@ -126,7 +129,7 @@ export function extractorVersionForItem(id: string, sourceType: string): number 
 /** Per-tool bumps ON TOP of the base. Key by AiTool id (the id prefix's tool). */
 const TOOL_EXTRACTOR_BUMP: Record<string, number> = {
   agy: 3,
-  claude: 1,
+  claude: 2,
   codex: 1,
 };
 

@@ -484,6 +484,36 @@ export const SESSION_SECRETS = {
   },
 };
 
+/** `/api/usage`: 30 days that end today, because the page asks for the days up to now. */
+function usage() {
+  const part = (share) => {
+    const t = { replies: 41_200, input: 38_400_000, output: 21_700_000, cacheRead: 5_910_000_000, cacheWrite: 214_000_000, reasoning: 0, costUsd: 4_830, unpricedTokens: 0 };
+    return Object.fromEntries(Object.entries(t).map(([k, v]) => [k, k === 'costUsd' ? v * share : Math.round(v * share)]));
+  };
+  const group = (id, name, share, tool) => ({ id, name, ...(tool ? { tool } : {}), ...part(share) });
+  const today = new Date().setHours(0, 0, 0, 0);
+  const days = [5, 7, 6, 2, 1, 8, 9, 7, 6, 8, 2, 0, 9, 11, 12, 8, 7, 3, 2, 10, 12, 14, 9, 8, 4, 3, 11, 13, 10, 6];
+  const sum = days.reduce((a, b) => a + b, 0);
+  return {
+    by: 'day', from: today - 29 * DAY, to: Date.now(), timeZone: 'UTC',
+    totals: { ...part(1), unpricedTokens: 61_000_000 },
+    periods: days.map((n, i) => ({ at: today - (29 - i) * DAY, ...part(n / sum) })).filter((p) => p.replies > 0),
+    breakdown: {
+      account: [group('claude:a1', 'claude', 0.52, 'claude'), group('claude:a2', 'claude-work', 0.27, 'claude'), group('codex:b1', 'codex', 0.12, 'codex'), group('opencode:', 'opencode', 0.06, 'opencode'), group('claude:', '', 0.03, 'claude')],
+      model: [group('claude-opus-4-8', 'claude-opus-4-8', 0.61), group('claude-sonnet-4-6', 'claude-sonnet-4-6', 0.2), group('gpt-5.3-codex', 'gpt-5.3-codex', 0.12), { ...group('example-model', 'example-model', 0.01), costUsd: 0, unpricedTokens: 61_000_000 }],
+      tool: [group('claude', 'claude', 0.82), group('codex', 'codex', 0.12), group('opencode', 'opencode', 0.06)],
+      device: [group('desktop', 'desktop', 0.7), group('laptop', 'laptop', 0.3)],
+      origin: [group('subagent', 'subagent', 0.45), group('script', 'script', 0.36), group('person', 'person', 0.19)],
+    },
+    sessions: [
+      { session: 's1', title: 'Move the billing worker to the new queue', project: 'git:github.com/acme/example-app', synced: true, tool: 'claude', account: 'claude', origin: 'subagent', ...part(0.41) },
+      { session: 's2', title: 'Check the open pull requests', project: 'git:github.com/acme/example-docs', synced: true, tool: 'claude', account: 'claude', origin: 'script', ...part(0.08) },
+      { session: 's1', title: 'Move the billing worker to the new queue', project: 'git:github.com/acme/example-app', synced: true, tool: 'claude', account: 'claude', origin: 'person', ...part(0.05) },
+      { session: 's3', title: '', project: '', synced: false, tool: 'codex', account: 'codex', origin: '', ...part(0.01) },
+    ],
+  };
+}
+
 const EXACT = {
   '/capabilities': CAPS,
   '/me': ME,
@@ -528,6 +558,7 @@ const EXACT = {
 export function bodyFor(pathname) {
   const p = pathname.replace(/^\/api/, '').replace(/\/+$/, '') || '/';
   if (p in EXACT) return EXACT[p];
+  if (p === '/usage') return usage();
   if (p === '/auth/get-session' || p === '/auth/session') return { user: { id: 'u-demo', email: 'demo@example.com', twoFactorEnabled: false } };
   if (p.startsWith('/auth/device')) return { ok: true, user_code: 'WDJB-MJHT' };
   if (p.startsWith('/licence/')) return LICENCE;

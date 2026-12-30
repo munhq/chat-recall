@@ -790,6 +790,23 @@ CREATE TABLE IF NOT EXISTS device_state (
   PRIMARY KEY (tenant, device_id)
 );
 
+-- The tokens of a device: in each hour, for each session, account, tool, provider and
+-- model, with who started the work.
+-- The device adds them up and sends the full value of an hour (core/usage). The
+-- table holds no message id and no text. author_sub is '' for a device with no user.
+CREATE TABLE IF NOT EXISTS token_usage (
+  tenant      TEXT NOT NULL DEFAULT 'default',
+  author_sub  TEXT NOT NULL DEFAULT '',
+  device_id   TEXT NOT NULL,
+  day         BIGINT NOT NULL,
+  buckets     TEXT NOT NULL,
+  PRIMARY KEY (tenant, author_sub, device_id, day)
+);
+-- A row holds the buckets of one device and one UTC day (data/token-usage.ts). It stays
+-- compressed inside the table up to 8 kB, so a month is a few pages.
+ALTER TABLE token_usage ALTER COLUMN buckets SET STORAGE MAIN;
+CREATE INDEX IF NOT EXISTS idx_token_usage_day ON token_usage (tenant, day);
+
 -- ── Author attribution (team collaboration) ─────────────────────────────
 -- Who produced each row within a team (= tenant): author_sub = the Keycloak
 -- user that owns the syncing device (from agent_tokens.user_sub), author_device
@@ -1054,7 +1071,7 @@ BEGIN
     'wal_log','diary_entries','sync_intents','raw_sessions',
     'code_projects','code_findings','code_hotspots','code_actions',
     'client_events','device_state','team_tasks','team_task_comments','live_sessions','session_messages',
-    'team_installs','vault_uploads','toolkit_presence'
+    'team_installs','vault_uploads','toolkit_presence','token_usage'
   ] LOOP
     -- IDEMPOTENT: only configure a table that isn't already locked down. The
     -- ALTER/DROP/CREATE POLICY statements each take an ACCESS EXCLUSIVE lock on
@@ -1208,6 +1225,15 @@ BEGIN
                  WHERE s.team_slug = memory_metadata.tenant
                    AND s.owner_sub = memory_metadata.author_sub
                    AND s.project_id = memory_metadata.project_id)
+    );
+  END IF;
+
+  -- token_usage — a member sees the token use of their own devices.
+  IF NOT EXISTS (SELECT 1 FROM pg_policies WHERE tablename='token_usage' AND policyname='author_visibility') THEN
+    CREATE POLICY author_visibility ON token_usage AS RESTRICTIVE FOR SELECT USING (
+      current_setting('app.viewer', true) = '*'
+      OR token_usage.author_sub = ''
+      OR token_usage.author_sub = current_setting('app.viewer', true)
     );
   END IF;
 

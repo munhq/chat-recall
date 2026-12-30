@@ -39,6 +39,7 @@ import { readFileSync, writeFileSync, mkdirSync, mkdtempSync, rmSync, chmodSync,
 import { tmpdir, hostname } from 'node:os';
 import { createHash } from 'node:crypto';
 import { redactSecrets, scanTextForFindings, installServerRulePack, serverRulePackVersion } from '@chat-recall/engine/core/secret-redactor.js';
+import { syncUsage } from './usage-sync.js';
 import { discoverSessionSources, installSourceExclusions, sourceId } from '@chat-recall/engine/core/source-discovery.js';
 import { discoverHomes } from '@chat-recall/engine/core/home-discovery.js';
 import { homeDecision, approveHome, declineHome, grandfatherLegacyHomes } from '@chat-recall/engine/core/home-approval.js';
@@ -2477,6 +2478,13 @@ const refs = listAvailableBackends().flatMap((b) => {
         console.error(`[sync] toolkit inventory not sent (it is retried next sync): ${err instanceof Error ? err.message : err}`);
       }
     }
+  }
+
+  // ── Token usage by hour, account, tool and model (usage-sync.ts).
+  if (upload.sessionMeta) try {
+    await syncUsage(cred, { full: opts.useLedger === false && opts.sinceMs === undefined, excludeTools });
+  } catch (err) {
+    console.error(`[sync] token usage not sent (it is retried next sync): ${err instanceof Error ? err.message : err}`);
   }
 
   // Items shipped successfully → record each seen tool's current item-extractor
