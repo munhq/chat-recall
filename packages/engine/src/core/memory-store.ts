@@ -465,9 +465,11 @@ export class MemoryStore {
     ).all() as Array<{ project_id: string; project_path: string }>;
   }
 
-  /** All distinct project_ids with item counts and last-activity mtime. */
-  listProjectsSummary(): Array<{ project_id: string; items: number; last_mtime: number }> {
-    return this.db.prepare(
+  /** All distinct project_ids with item counts, last-activity mtime and the path of the
+   *  newest row that has one ('' when no row has a path). */
+  listProjectsSummary(): Array<{ project_id: string; items: number; last_mtime: number; project_path: string }> {
+    const paths = new Map(this.listAllProjectIdPaths().map((r) => [r.project_id, r.project_path]));
+    const rows = this.db.prepare(
       `SELECT project_id,
               COUNT(*) AS items,
               MAX(mtime) AS last_mtime
@@ -476,6 +478,7 @@ export class MemoryStore {
        GROUP BY project_id
        ORDER BY last_mtime DESC`,
     ).all() as Array<{ project_id: string; items: number; last_mtime: number }>;
+    return rows.map((r) => ({ ...r, project_path: paths.get(r.project_id) ?? '' }));
   }
 
   /**

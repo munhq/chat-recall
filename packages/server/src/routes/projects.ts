@@ -31,6 +31,8 @@ interface ProjectSummaryRow {
   project_id: string;
   items: number;
   last_mtime: number;
+  /** The path of the newest item that has one, or ''. */
+  project_path: string;
 }
 
 interface AggregatedProject {
@@ -52,17 +54,17 @@ interface AggregatedProject {
 router.get('/', async (_req, res) => {
   try {
     const cfg = loadProjectsConfig();
-    const [summaries, pathMap] = await Promise.all([listProjectsSummary(), listProjectIdPaths()]);
+    const summaries = await listProjectsSummary();
 
-    // A representative path per project, for the same reason the tree endpoint
-    // loads one: a `git-local:` id is a hash and carries no name. Both
-    // endpoints must resolve the name the SAME way or the list and the tree
-    // disagree about what a project is called.
+    // Each summary holds a representative path, as in the tree endpoint: a
+    // `git-local:` id is a hash and carries no name. Both endpoints must
+    // resolve the name the SAME way or the list and the tree disagree about
+    // what a project is called.
 
     // Annotate each project_id with its source (parse the prefix) and
     // workspace membership (from the config).
     const projects: AggregatedProject[] = summaries.map(
-      s => annotate(s, cfg, pathMap.get(s.project_id) || ''),
+      s => annotate(s, cfg, s.project_path),
     );
 
     // Group: workspaces at top, then plain projects, sorted by activity.
@@ -189,18 +191,9 @@ function isAutomationPath(p: string): boolean {
 router.get('/tree', async (_req, res) => {
   try {
     const cfg = loadProjectsConfig();
-    const store = await createStore();
-    let summaries: Array<{ project_id: string; items: number; last_mtime: number }>;
-    let pathMap: Map<string, string>;
-    try {
-      // project_id → representative project_path (used for orphan + membership checks).
-      const [counts, paths] = await Promise.all([store.listProjectsSummary(), store.listAllProjectIdPaths()]);
-      summaries = counts;
-      pathMap = new Map(paths.map(r => [r.project_id, r.project_path]));
-    } finally {
-      await store.close();
-    }
-
+    const summaries = await listProjectsSummary();
+    // project_id → representative project_path (used for orphan + membership checks).
+    const pathMap = new Map(summaries.map(r => [r.project_id, r.project_path]));
     const tree = buildTreeFromSummaries(summaries, pathMap, cfg);
     res.json({ nodes: tree, totalCount: tree.reduce((s, n) => s + n.totalCount, 0) });
   } catch (err) {
@@ -388,20 +381,6 @@ async function listProjectsSummary(): Promise<ProjectSummaryRow[]> {
   }
 }
 
-/** project_id → a representative project_path, opened and closed like the
- *  summary loader beside it. Empty on failure: a missing name is a cosmetic
- *  loss, and it must never take the projects list down with it. */
-async function listProjectIdPaths(): Promise<Map<string, string>> {
-  const store = await createStore();
-  try {
-    return new Map((await store.listAllProjectIdPaths()).map(r => [r.project_id, r.project_path]));
-  } catch {
-    return new Map();
-  } finally {
-    await store.close();
-  }
-}
-
 function annotate(s: ProjectSummaryRow, cfg: ProjectsConfig, samplePath = ''): AggregatedProject {
   const { source, displayName } = parseProjectId(s.project_id, samplePath);
 
@@ -452,7 +431,7 @@ function cfgDisplayNameOverride(projectId: string, cfg: ProjectsConfig): string 
  * `displayName: basename(toplevel)` when it mints the id, and only the id is
  * stored. Rather than widen the sync payload and migrate, this recovers the
  * same answer from the path the store already keeps per project
- * (`listAllProjectIdPaths`), which is that same toplevel.
+ * (`listProjectsSummary`), which is that same toplevel.
  *
  * Falls back to the hash when there is no path — an id with no items yet has
  * no representative path, and a bad name is worse than an honest hash.

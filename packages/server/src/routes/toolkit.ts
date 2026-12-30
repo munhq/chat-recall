@@ -244,7 +244,7 @@ router.get('/matrix', async (_req, res) => {
       // For instructions, the cross-device matrix tracks user-global files
       // (project_id = '' — ~/.claude/CLAUDE.md, ~/.gemini/GEMINI.md, ~/.codex/AGENTS.md, ...),
       // not hundreds of repo-local worktree CLAUDE.md files. Using listItemsByProjectId
-      // hits idx_mm_project_newest directly and keeps the matrix query bounded.
+      // hits idx_mm_project_overview directly and keeps the matrix query bounded.
       const rows = type === 'instructions'
         ? await store.listItemsByProjectId('claude_md', '', 500)
         : await listItemsPaged(store, storeTypeFor(type), { cap: 20_000, context: 'toolkit-matrix' });

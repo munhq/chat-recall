@@ -264,10 +264,13 @@ export const CONCURRENT_INDEXES: ReadonlyArray<{ name: string; create: string; d
     drops: ['idx_mm_tenant_source'],
   },
   {
-    // The list of projects takes the newest row of each project.
-    name: 'idx_mm_project_newest',
-    create: 'CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_mm_project_newest ON memory_metadata (tenant, project_id, mtime DESC)',
-    drops: ['idx_mm_tenant_projid'],
+    // The list of projects (listProjectsSummary) counts the rows of each project and takes the path of the
+    // newest one. The author is in the index for the row policy, and the path for the answer, so the read
+    // needs no block of the table. With the first three columns alone, two statements read the table for
+    // each row, and GET /api/projects/tree took 1.0 to 3.2 s while the disk was busy (issue #111).
+    name: 'idx_mm_project_overview',
+    create: 'CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_mm_project_overview ON memory_metadata (tenant, project_id, mtime DESC) INCLUDE (author_sub, project_path)',
+    drops: ['idx_mm_tenant_projid', 'idx_mm_project_newest'],
   },
   {
     // The newest sessions of each project (codeProjectSignals) from the index alone: the author is in it for

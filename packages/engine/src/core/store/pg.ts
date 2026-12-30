@@ -517,7 +517,7 @@ export class PgStore implements StorageDriver {
   }
 
   async listAllProjectIdPaths(): Promise<Ret<'listAllProjectIdPaths'>> {
-    // The index idx_mm_project_newest gives the next project id and the newest row
+    // The index idx_mm_project_overview gives the next project id and the newest row
     // of each project, so the cost follows the number of projects. A pass over
     // every row of a tenant with 10,000 sessions took 76 ms.
     return this.qr(
@@ -535,7 +535,12 @@ export class PgStore implements StorageDriver {
   }
 
   async listProjectsSummary(): Promise<Ret<'listProjectsSummary'>> {
-    return this.qr(`SELECT project_id, COUNT(*)::int AS items, MAX(mtime) AS last_mtime FROM memory_metadata WHERE tenant=$1 AND project_id<>'' GROUP BY project_id ORDER BY last_mtime DESC`, [this.t]) as any;
+    // The order of the aggregate is the order of idx_mm_project_overview, so one pass over
+    // that index gives the counts and the paths with no sort and no block of the table.
+    return this.qr(
+      `SELECT project_id, COUNT(*)::int AS items, MAX(mtime) AS last_mtime,
+              COALESCE((array_agg(project_path ORDER BY mtime DESC) FILTER (WHERE project_path<>''))[1], '') AS project_path
+         FROM memory_metadata WHERE tenant=$1 AND project_id<>'' GROUP BY project_id ORDER BY last_mtime DESC`, [this.t]) as any;
   }
 
   async listAllSessionsForPrecompute(): Promise<Ret<'listAllSessionsForPrecompute'>> {
