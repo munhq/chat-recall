@@ -12,6 +12,7 @@
  * one place that knows mail can be missing.
  */
 import { createLogger } from '@chat-recall/engine/core/logger.js';
+import { freePlanInForce } from '../util/entitlements.js';
 
 const log = createLogger('mail-kit');
 
@@ -41,6 +42,15 @@ export async function mailkit(): Promise<Kit | null> {
     log.info('mailkit is not installed — this deployment sends no mail');
   }
   return loaded;
+}
+
+/**
+ * The variable `{freePlan}` of every message: the pack's word `freePlan`, with
+ * the limits in force.
+ */
+export function freePlanVar(kit: Kit): { freePlan: string } {
+  const { machines, searchDays } = freePlanInForce();
+  return { freePlan: kit.word('freePlan', { machines, days: searchDays }) };
 }
 
 /** Can this deployment send mail at all? */

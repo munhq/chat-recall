@@ -15,6 +15,7 @@ import {
   type Entitlement, type PlanInfo,
 } from '../services/api';
 import { Button } from './primitives';
+import { FREE_PLAN_KEEPS, freePlanSummary } from '@chat-recall/engine/core/free-plan.js';
 import { isCloud, logout, resendVerificationEmail, verifyEmailWithOtp } from '../services/auth';
 import { useCaptcha } from './Turnstile';
 import { completedCheckoutSessionId } from '../utils/checkout';
@@ -279,9 +280,8 @@ function SubscriptionCard(
             </div>
           )}
           <p className="muted">
-            No card needed for the trial. When it ends, recall switches off: searches and session
-            reads stop, and new sessions stop syncing. Nothing is deleted: your history stays on
-            the server, export keeps working, and subscribing turns it all back on.
+            No card needed for the trial. When it ends, you move to the Free plan:{' '}
+            {freePlanSummary(ent.freePlan)}. {FREE_PLAN_KEEPS}
           </p>
           {/* The picker is not open by default while the trial is healthy.
               Three priced cards with seat spinners under "14 days left" asks
@@ -302,17 +302,13 @@ function SubscriptionCard(
         <p className="muted">Billing isn't enabled on this deployment, so all features are available.</p>
       ) : ent.entitled === false ? (
         <>
-          {/* DORMANT — the floor a lapsed tenant lands on, never bought. Stated
-              as the one thing that changed, not as an expired-status badge,
-              which read as "broken" to the person deciding whether to pay. */}
+          {/* FREE: the plan of a tenant with no live trial or subscription. */}
           <div className="acct-row">
             <span>Plan</span>
-            <span className="badge badge-free" data-testid="free-plan-badge">Dormant</span>
+            <span className="badge badge-free" data-testid="free-plan-badge">Free</span>
           </div>
           <p className="muted">
-            Recall is switched off: searches and session reads are refused, and new sessions are
-            not syncing. Nothing was deleted. Your history is intact and export keeps working.
-            Subscribe and one <code>chat-recall sync --full</code> brings the server current.
+            It includes {freePlanSummary(ent.freePlan)}. No card, and no end date. {FREE_PLAN_KEEPS}
           </p>
           {/* The meters, from the same payload the server enforces with — the
               page must never show a fuller or emptier meter than the gate acts
@@ -429,18 +425,14 @@ function AlertsCard({ onError }: { onError: (s: string) => void }) {
  * "ent" is null while the lookup is in flight or if it failed; the wording then
  * stays neutral rather than inventing a reason.
  */
-function gateReason(ent: { status?: string; hasSubscription?: boolean } | null): {
+function gateReason(ent: Partial<Entitlement> | null): {
   title: string; detail: string;
 } {
-  // This sentence has been wrong twice, each time because the tier moved and the
-  // copy did not: it promised a metered free sync after sync left the free tier,
-  // and a recent-history window months after the window was removed. Say only
-  // what a lapsed account actually keeps — the history on the server, and export.
-  const kept = `Recall is switched off until you subscribe: searches and session reads are refused, and new sessions are not syncing. Nothing is deleted. Your full history is intact on the server, export keeps working, and subscribing turns it all back on.`;
+  const kept = `You are on the Free plan: ${freePlanSummary(ent?.freePlan)}. ${FREE_PLAN_KEEPS}`;
   if (ent?.status === 'trialing') return { title: 'Your trial has ended', detail: kept };
   if (ent?.status === 'past_due') return {
     title: 'Your last payment did not go through',
-    detail: 'Your history is kept and nothing is deleted. Update your payment method to turn recall back on.',
+    detail: `${kept} Update your payment method to get your plan back.`,
   };
   if (ent?.status === 'canceled' || ent?.hasSubscription) return {
     title: 'Your subscription has ended', detail: kept,
@@ -496,7 +488,8 @@ export function ConfirmEmailScreen() {
         <h1>Check your inbox</h1>
         <p className="muted">
           We sent a six-digit code to <strong>{email ?? 'your address'}</strong>. Enter it below and your
-          free trial starts. Nothing is counting down until you do, and there is nothing to pay.
+          free trial starts. Nothing is counting down until you do. It needs no card, and after it you
+          stay on the Free plan.
         </p>
         <div style={{ marginTop: 20, display: 'flex', gap: 8, alignItems: 'center' }}>
           <input
@@ -549,7 +542,7 @@ export function SubscribeScreen() {
   // null = still deciding which of the two visitors this is.
   const [hasWorkspace, setHasWorkspace] = useState<boolean | null>(null);
   // Drives the heading, so the screen states the real reason instead of one.
-  const [ent, setEnt] = useState<{ status?: string; hasSubscription?: boolean } | null>(null);
+  const [ent, setEnt] = useState<Partial<Entitlement> | null>(null);
   useEffect(() => { getEntitlement().then(setEnt).catch(() => setEnt(null)); }, []);
   useEffect(() => { getPlan().then(setPlan).catch(() => {}); }, []);
   useEffect(() => {
@@ -609,8 +602,8 @@ export function SubscribeScreen() {
           <>
             <h1>Start your {plan.freeTrialDays}-day trial</h1>
             <p className="muted">No card needed. Create your workspace, connect your machine, and your
-              AI-session history becomes searchable. When the trial ends, recall switches off until
-              you subscribe. Nothing is deleted, and export always works.</p>
+              AI-session history becomes searchable. When the trial ends, you move to
+              the Free plan: {freePlanSummary(ent?.freePlan)}. {FREE_PLAN_KEEPS}</p>
             {err && <div className="acct-err">{err}</div>}
             <Button variant="primary" disabled={busy} onClick={createWorkspace}>
               {busy ? 'Setting up…' : 'Create your workspace'}

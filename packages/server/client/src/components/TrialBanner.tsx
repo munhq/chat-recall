@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { getEntitlement } from '../services/api';
 import { Button } from './primitives';
+import { FREE_PLAN_KEEPS, freePlanSummary } from '@chat-recall/engine/core/free-plan.js';
 
 /**
  * The trial countdown — and, once the trial is spent, the FREE-PLAN state —
@@ -11,20 +12,16 @@ import { Button } from './primitives';
  * this costs nothing to deliver and cannot land in spam. Email covers the user
  * who has drifted away; this covers the one still working.
  *
- * A LAPSED tenant is switched OFF, not degraded: since 2026-08-25 the server
- * refuses searches and session reads as well as ingest. The banner therefore
- * states what stopped and what survives — the history is intact and export
- * always works — and does not promise a searchable corpus it no longer has.
- * Two earlier versions of this text promised exactly that, each written when
- * the tier below it still existed.
+ * A tenant with no live trial or subscription is on the FREE plan: sync
+ * and search continue inside the limits of packages/engine/src/core/free-plan.ts.
+ * The banner states what the plan includes and what Solo adds.
  *
  * Dismissal:
  *  - Trial countdown: per remaining-days value — dismissing at 7 days hides it
  *    until the number changes. The final two days are NOT dismissible; that is
  *    the whole point of a deadline.
- *  - Lapsed: per calendar day. It is a standing offer, not a deadline, so it
- *    must be quietable — but it returns tomorrow, because every session written
- *    while the account is off is one more that never reached the server.
+ *  - Free: per calendar day. It is a standing offer with no deadline, so it
+ *    can be dismissed until tomorrow.
  */
 const DISMISS_KEY = 'cr-trialbanner-dismissed-at-days';
 const FREE_DISMISS_KEY = 'cr-freebanner-dismissed-day';
@@ -40,7 +37,7 @@ export default function TrialBanner({
   windowDays?: number | null;
 }) {
   const [ent, setEnt] = useState<
-    { onTrial: boolean; daysLeft: number | null; status: string; entitled: boolean } | null
+    { onTrial: boolean; daysLeft: number | null; status: string; entitled: boolean; free: string } | null
   >(null);
   const [freeDismissed, setFreeDismissed] = useState(false);
 
@@ -54,6 +51,7 @@ export default function TrialBanner({
           status: e.status,
           // Read the server's answer; never recompute it here.
           entitled: e.entitled !== false,
+          free: freePlanSummary(e.freePlan),
         });
       })
       .catch(() => {});
@@ -103,11 +101,8 @@ export default function TrialBanner({
         <style>{CSS}</style>
         <span className="cr-trialbanner-dot" />
         <span className="cr-trialbanner-text">
-          <strong>Account paused</strong> — your trial ended, so syncing and search are paused.{' '}
-          <span className="muted">
-            Nothing was deleted and export still works. Subscribe and run{' '}
-            <code>chat-recall sync --full</code> to catch up.
-          </span>
+          <strong>You are on the Free plan:</strong> {ent.free}.{' '}
+          <span className="muted">{FREE_PLAN_KEEPS}</span>
         </span>
         <Button variant="primary" size="sm" onClick={onSubscribe}>Upgrade</Button>
         <button className="cr-trialbanner-x" onClick={dismiss} aria-label="Dismiss">×</button>
@@ -134,15 +129,14 @@ export default function TrialBanner({
       <span className="cr-trialbanner-text">
         {days <= 0 ? (
           <>
-            <strong>Your trial ends today.</strong> When it ends, syncing and search pause.
-            Nothing is deleted, and export stays available.
+            <strong>Your trial ends today.</strong> You then move to the Free plan: {ent.free}.{' '}
+            {FREE_PLAN_KEEPS}
           </>
         ) : (
           <>
             <strong>{days} day{days === 1 ? '' : 's'} left</strong> on your trial.{' '}
             <span className="muted">
-              When it ends, syncing and search pause. Nothing is deleted, and export stays
-              available.
+              You then move to the Free plan: {ent.free}. {FREE_PLAN_KEEPS}
             </span>
           </>
         )}

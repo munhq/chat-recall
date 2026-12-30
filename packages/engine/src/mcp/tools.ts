@@ -21,6 +21,7 @@ import {
   canonArea, isKnownArea, decisionSubject, DECISION_AREAS, parseDecisionSubject,
 } from '../core/decision-areas.js';
 import { config } from 'dotenv';
+import { freePlanFacts } from '../core/free-plan.js';
 import {
   buildHttpError, stalenessBanner, trialEndingBanner, type SyncState,
 } from './diagnostics.js';
@@ -2289,6 +2290,7 @@ async function syncState(): Promise<SyncState | null> {
             // here would drift the moment either rule changes.
             onTrial: b.onTrial === true,
             trialDaysLeft: typeof b.trialDaysLeft === 'number' ? b.trialDaysLeft : null,
+            freePlan: freePlanFacts(b.freePlan),
           };
         }
       }

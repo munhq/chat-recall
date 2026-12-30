@@ -15,7 +15,7 @@
  *
  *   3 days left → the halfway nudge
  *   1 day left  → the deadline is real
- *   0 days left → the trial has ended; syncing has stopped
+ *   0 days left → the trial has ended; the account is on the Free plan
  *
  * ── Why each moment has TWO messages ───────────────────────────────────────
  *
@@ -75,7 +75,7 @@ import { applyTableClasses } from '@chat-recall/engine/core/store/table-classes.
 import { job, jobSteps } from '../data/rules.js';
 import { MAIL_TABLE_CLASSES } from '../data/table-classes.js';
 import { renderMail, mailFrom, type Mail } from '../auth/mailer.js';
-import { mailkit } from '../auth/mail-kit.js';
+import { freePlanVar, mailkit } from '../auth/mail-kit.js';
 import { loadProductKit, lifecycleKit } from '../util/product-kit.js';
 import { isNoCardTrial, trialDaysLeft, trialLengthDays } from '../util/trial.js';
 
@@ -83,15 +83,14 @@ const log = createLogger('trial-reminders');
 
 /** The moments we write to a trialing user.
  *
- *  Keyed for a SEVEN-day trial: 3 days left, 1 day left, ended. The thresholds
- *  were 7 / 2 / 0, written for a 14-day trial — on the 7-day trial prod actually
- *  runs, the halfway nudge fired on day zero, alongside the welcome.
+ *  3 days left, 1 day left, ended. The trial falls back to the Free plan, which
+ *  keeps syncing and searches the last 30 days, and the copy says so.
  *
  *  `nudge` is keyed the other way round — days SINCE SIGNUP — and goes only to
  *  an account that has synced nothing. Every other stage waits for the deadline
- *  to approach, so the earliest mail an empty account could receive was day 4 of
- *  7. Four days is long enough to forget you signed up, and the whole failure
- *  this addresses is somebody who never ran the install command. */
+ *  to approach, which is day 11 of 14. That is long enough to forget you signed
+ *  up, and the failure this addresses is somebody who never ran the install
+ *  command. */
 export type ReminderStage = 'nudge' | 'half' | 'final' | 'ended';
 
 /**
@@ -261,6 +260,7 @@ async function setupTrackMail(to: string, stage: ReminderStage, daysLeft: number
       : stage === 'final' ? 'trial.setup.final'
         : 'trial.setup.half';
   return renderMail(copy(id, to, {
+    ...freePlanVar(kit),
     days: n(daysLeft),
     dayWord: plural(daysLeft, 'day'),
     elapsed: n(elapsed),
@@ -295,6 +295,7 @@ async function valueTrackMail(to: string, stage: ReminderStage, daysLeft: number
   const id = `trial.value.${bucket}.${h ? 'holdings' : 'plain'}`;
   const fallback = word('yourSyncedHistory');
   const message = copy(id, to, {
+    ...freePlanVar(kit),
     days: n(daysLeft),
     dayWord: plural(daysLeft, 'day'),
     endsWhen: daysLeft === 1 ? word('tomorrow') : word('inDays', { days: n(daysLeft) }),

@@ -2745,6 +2745,8 @@ export interface Entitlement {
     syncBytesPerMonth: number | null;
     syncStorageBytes: number | null;
   } | null;
+  /** What the Free plan includes on this server. Render it with freePlanSummary(). */
+  freePlan?: { machines: number; searchDays: number };
   /** Metered tenants only. monthBytes = this month's sync traffic (the quota);
    *  storedBytes = what is actually stored (the cap) — measured, not summed
    *  traffic, so re-synced sessions do not inflate it. */

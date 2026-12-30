@@ -228,10 +228,10 @@ export default function AuthPage({ onSuccess, initialMode = 'signin' }: {
     ? (useBackup
       ? 'Enter one of the recovery codes you saved. Each works once.'
       : 'Enter the 6-digit code from your authenticator app.')
-    : verifying ? `We sent a 6-digit code to ${email}. It starts your free 7-day trial.`
+    : verifying ? `We sent a 6-digit code to ${email}. It starts your free trial of Solo. No card, and you stay on the Free plan after it.`
     : resetting ? 'Pick something you have not used elsewhere.'
       : forgot ? 'We will email you a link. It works once and expires in an hour.'
-        : signup ? 'One memory across Claude Code, Codex, Cursor and four other AI coding tools.'
+        : signup ? 'One memory across Claude Code, Codex, Cursor and four other AI coding tools. The Free plan needs no card.'
           : 'Sign in to your chat-recall account.';
   const cta = twofactor ? 'Verify'
     : verifying ? 'Confirm and start my trial'

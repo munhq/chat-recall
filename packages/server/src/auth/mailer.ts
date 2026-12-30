@@ -45,7 +45,7 @@
 async function fromPack(id: string, to: string, vars: Record<string, string | number | undefined> = {}): Promise<Mail | null> {
   const kit = await mailkit();
   if (!kit) return null;
-  return renderMail(kit.copy(id, to, vars), kit, id);
+  return renderMail(kit.copy(id, to, { ...freePlanVar(kit), ...vars }), kit, id);
 }
 
 /**
@@ -70,7 +70,7 @@ export function renderMail(
   };
 }
 
-import { mailkit } from './mail-kit.js';
+import { freePlanVar, mailkit } from './mail-kit.js';
 import { productKit } from '../util/product-kit.js';
 
 export interface Mail {

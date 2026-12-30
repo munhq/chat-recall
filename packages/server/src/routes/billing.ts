@@ -48,7 +48,7 @@ import {
 } from '../util/billing.js';
 import { ensureTrial, isNoCardTrial, trialDaysLeft, trialLengthDays } from '../util/trial.js';
 import { planCatalogue, resolveLine, isPlanError, trialDays, resolvePlanKey } from '../util/billing-plans.js';
-import type { PlanLimits } from '../util/entitlements.js';
+import { freePlanInForce, type PlanLimits } from '../util/entitlements.js';
 import { growth } from '../util/growth.js';
 import { publicOrigin, UnsafeOriginError } from './install.js';
 import { stripeOptions } from '../util/stripe-client.js';
@@ -801,6 +801,8 @@ router.get('/', async (req, res) => {
       // draw, so there is nothing to fetch.
       effectivePlan: effPlan,
       limits,
+      // What Free includes, for a trial that is about to move to it.
+      freePlan: freePlanInForce(),
       usage: await meteredUsage(cp, tenant, limits),
     });
   } catch (err) {

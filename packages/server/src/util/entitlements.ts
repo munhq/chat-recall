@@ -29,6 +29,7 @@ import { hasFeature, licenseState, licensedSeats, seatCheck, type LicenseFeature
 import { activatedEntitlement } from './licence-activation.js';
 import { billingEnabled } from './billing.js';
 import { resolvePlanKey } from './billing-plans.js';
+import { FREE_PLAN_DEFAULTS, freePlanFacts, type FreePlanFacts } from '@chat-recall/engine/core/free-plan.js';
 
 /**
  * The always-free capabilities. Never licensable, never gated, in any edition —
@@ -342,14 +343,20 @@ export const FULL_LIMITS: PlanLimits = Object.freeze({
  */
 export function dormantLimits(): PlanLimits {
   return {
-    searchWindowDays: envNum('FREE_SEARCH_DAYS', 30),
-    syncBytesPerMonth: envNum('FREE_SYNC_MB_MONTH', 1024) * MB,
-    syncStorageBytes: envNum('FREE_STORAGE_MB', 1024) * MB,
+    searchWindowDays: envNum('FREE_SEARCH_DAYS', FREE_PLAN_DEFAULTS.searchDays),
+    syncBytesPerMonth: envNum('FREE_SYNC_MB_MONTH', FREE_PLAN_DEFAULTS.syncMbPerMonth) * MB,
+    syncStorageBytes: envNum('FREE_STORAGE_MB', FREE_PLAN_DEFAULTS.storageMb) * MB,
     summaries: false,
     embeddings: false,
     rateMultiplier: 0.2,
-    maxMachines: envNum('FREE_MACHINES', 2),
+    maxMachines: envNum('FREE_MACHINES', FREE_PLAN_DEFAULTS.machines),
   };
+}
+
+/** The Free limits in force, for every text that states them. */
+export function freePlanInForce(): FreePlanFacts {
+  const l = dormantLimits();
+  return freePlanFacts({ machines: l.maxMachines, searchDays: l.searchWindowDays });
 }
 
 /**

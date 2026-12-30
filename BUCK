@@ -178,7 +178,7 @@ node_action(
 
 # The two engine modules that the web client imports (the secret classifier and the resume command), compiled alone. They
 # import nothing, so a change elsewhere in the engine leaves this output, both clients and the design audit in the cache.
-CLIENT_ENGINE = ["packages/engine/src/core/secret-classify.ts", "packages/engine/src/core/resume-command.ts"]
+CLIENT_ENGINE = ["packages/engine/src/core/secret-classify.ts", "packages/engine/src/core/resume-command.ts", "packages/engine/src/core/free-plan.ts"]
 node_action(
     name = "client_engine",
     srcs = CLIENT_ENGINE + ["tsconfig.base.json", "package.json"],

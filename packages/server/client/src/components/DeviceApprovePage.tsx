@@ -57,7 +57,7 @@ export default function DeviceApprovePage() {
           <>
             <h1>You're connected</h1>
             <p className="dv-sub">
-              Your 7-day trial is live — no card needed. {caller === 'your editor' ? 'Your editor' : 'The terminal'} finishes
+              This machine is linked to your account. {caller === 'your editor' ? 'Your editor' : 'The terminal'} finishes
               the setup by itself: the chat-recall skills go into your AI tools and your past
               sessions start syncing.
             </p>

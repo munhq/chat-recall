@@ -17,7 +17,7 @@
  * ── The rules ──────────────────────────────────────────────────────────────
  *
  *   - A tenant with no entitlement history gets one trial, dated from first
- *     contact. FREE_TRIAL_DAYS (default 7) sets the length.
+ *     contact. FREE_TRIAL_DAYS (default 14) sets the length.
  *   - The trial's plan is 'trial', which maps to the SOLO feature set. It was null
  *     at first, and that was a mistake: a null plan resolves to the free set, so the
  *     trial demonstrated none of the product it exists to sell. 'trial' does not

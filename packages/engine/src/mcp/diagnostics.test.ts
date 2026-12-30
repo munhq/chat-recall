@@ -1,17 +1,16 @@
 /**
- * What an agent is told when the account has no live plan.
+ * What an agent is told when the account is on the Free plan.
  *
- * A lapsed tenant used to keep read access, so `recall_search` kept answering
- * from a history that stopped growing the day the subscription ended, and this
- * banner carried the caveat. Since 2026-08-25 the server refuses those reads
- * outright, because a caveat only works on an agent that reads caveats. The
- * banner's job changed with it: state the account is off, and stop the agent
- * substituting its own recollection for the recall it just lost.
+ * Since 2026-12-03 the server serves the Free plan to an account with no live
+ * trial or subscription: sync on two machines, search over the last 30 days. The
+ * banner states that window, so an agent does not read an empty result as proof
+ * that older work never happened.
  *
  * Tested through the exported helpers rather than by booting an MCP server: the
  * decision being pinned is what the text says and when it appears at all.
  */
 import { describe, test, expect } from 'vitest';
+import { FREE_PLAN_KEEPS, freePlanSummary } from '../core/free-plan.js';
 import { stalenessBanner, trialEndingBanner, buildHttpError, TRIAL_WARN_DAYS } from './diagnostics.js';
 
 const DAY = 86_400_000;
@@ -53,6 +52,9 @@ describe('trialEndingBanner', () => {
     expect(b).toMatch(/tell the user/i);
     // And it must not imply data loss, which is the one wrong takeaway.
     expect(b).toMatch(/nothing is deleted/i);
+    // The trial ends in the Free plan, where recall keeps working.
+    expect(b).toContain('Free plan');
+    expect(b).not.toMatch(/switches off|stop syncing/i);
   });
 
   test('says nothing for a CARD trial — that one is Stripe\'s to remind about', () => {
@@ -89,21 +91,16 @@ describe('stalenessBanner', () => {
   test('warns, dates it, and tells the agent what NOT to conclude', () => {
     const lapsed = Date.now() - 14 * DAY;
     const b = stalenessBanner({ entitled: false, status: 'canceled', periodEnd: lapsed })!;
-    expect(b).toContain('NO ACTIVE PLAN');
+    expect(b).toContain('ON THE FREE PLAN');
     expect(b).toContain('subscription has lapsed');
     expect(b).toContain(new Date(lapsed).toISOString().slice(0, 10));
     expect(b).toContain('14 days ago');
-    // Say the reads are refused. 'WHOLE synced history' was asserted here until
-    // 2026-08-25 and is now false — the exact drift this file exists to catch.
-    expect(b).toMatch(/refused/i);
-    expect(b).not.toMatch(/whole synced history|recent window|last 7 days/i);
-    // A 402 on your own history reads as deletion unless the text says otherwise.
-    expect(b).toMatch(/nothing was deleted/i);
-    expect(b).toMatch(/history is intact/i);
-    expect(b).toContain('sync --full');
-    // The instruction that stops the actual harm now: an agent with no recall
-    // must not answer from its own recollection as if recall still worked.
-    expect(b).toMatch(/do not answer from memory/i);
+    // The server serves the Free plan, so the text must not say that recall is off.
+    expect(b).toMatch(/recall works/i);
+    expect(b).toContain(freePlanSummary());
+    expect(b).not.toMatch(/refused|switched off|not uploading/i);
+    expect(b).toContain(FREE_PLAN_KEEPS);
+    expect(b).toMatch(/do not conclude that older work does not exist/i);
   });
 
   test("a NEVER-STARTED account is told to confirm, not that it lapsed", () => {
@@ -125,9 +122,16 @@ describe('stalenessBanner', () => {
     expect(stalenessBanner({ entitled: false, status: 'unpaid', periodEnd: at })).toContain('subscription has lapsed');
   });
 
+  test('states the limits that the server sends', () => {
+    const freePlan = { machines: 3, searchDays: 45 };
+    const b = stalenessBanner({ entitled: false, status: 'canceled', periodEnd: null, freePlan })!;
+    expect(b).toContain(freePlanSummary(freePlan));
+    expect(b).toContain('last 45 days only');
+  });
+
   test('copes with no recorded period end', () => {
     const b = stalenessBanner({ entitled: false, status: 'canceled', periodEnd: null })!;
-    expect(b).toContain('NO ACTIVE PLAN');
+    expect(b).toContain('ON THE FREE PLAN');
     expect(b).not.toContain('undefined');
     expect(b).not.toContain('NaN');
   });

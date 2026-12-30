@@ -30,6 +30,8 @@
  * writing credentials and opening browsers are its job and the engine must not
  * depend on it.
  */
+import { freePlanSummary } from '../core/free-plan.js';
+
 
 /** What the injected starter reports back for display. */
 export interface LoginPrompt {
@@ -78,7 +80,7 @@ export function loginInstruction(server = defaultLoginServer()): string {
   if (!starter) {
     return 'chat-recall is not logged in, and this host cannot start a login. '
       + `Install the CLI and log in: \`npm i -g chat-recall && chat-recall login ${server}\`. `
-      + 'A free 7-day trial starts as soon as you sign up.';
+      + 'The Free plan needs no card, and a new account starts with a free trial of Solo.';
   }
 
   const known = pending.get(server);
@@ -117,8 +119,9 @@ function signInText(p: LoginPrompt, server: string): string {
     '',
     `(If the link does not carry the code, enter it at ${p.verificationUri}.)`,
     '',
-    'Sign in with Google or GitHub and your free 7-day trial starts on the spot — no card.',
-    'With an email address instead, confirm the 6-digit code we send and the trial starts then.',
+    'Sign in with Google or GitHub. No card: a new account starts with a free trial of Solo,',
+    `then stays on the Free plan: ${freePlanSummary()}.`,
+    'With an email address instead, confirm the 6-digit code we send first.',
     '',
     'Approving also finishes the setup for you: the chat-recall skills go into your AI',
     'tools, the MCP is registered with them, and a background service starts shipping new',

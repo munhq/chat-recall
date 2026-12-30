@@ -10,6 +10,8 @@
  * search over a current one.
  */
 
+import { FREE_PLAN_KEEPS, freePlanFacts, freePlanSummary, type FreePlanFacts } from '../core/free-plan.js';
+
 /** The tenant's entitlement, as the server reports it. */
 export interface SyncState {
   /** The server's OWN answer. Never re-derived here from status and dates: that
@@ -21,6 +23,8 @@ export interface SyncState {
   onTrial?: boolean;
   /** Whole days remaining, server-computed. Null when there is no end date. */
   trialDaysLeft?: number | null;
+  /** What Free includes on that server. */
+  freePlan?: FreePlanFacts;
 }
 
 /**
@@ -60,11 +64,7 @@ export async function buildHttpError(path: string, res: Response): Promise<Error
     if (str('upgradeUrl')) parts.push(`Upgrade: ${str('upgradeUrl')}`);
     if (str('checkoutHint')) parts.push(str('checkoutHint'));
     if (str('resendHint')) parts.push(str('resendHint'));
-    // Say only what survives a lapse, and say it exactly. This sentence has been
-    // wrong twice: "reads still work" (the blanket read-only contract), then
-    // "the free plan keeps sync and recent-history search working" (which
-    // outlived both the sync grant and the search window). Since 2026-08-25 a
-    // lapsed account keeps two things and no others.
+    // True for every 402: a limit, a missing feature or an unconfirmed address.
     parts.push('Nothing has been deleted: your history is intact and export still works.');
     return new Error(`server ${path}: ${parts.join(' ')}`);
   }
@@ -79,19 +79,12 @@ export async function buildHttpError(path: string, res: Response): Promise<Error
 }
 
 /**
- * The line prepended to a tool result when the account has no live plan.
+ * The line prepended to a tool result when the account is on the Free plan.
  *
- * Since 2026-08-25 a lapsed account is REFUSED, not degraded: the server answers
- * every value surface with 402 `no_plan`, so most tools reaching this point are
- * already returning an error rather than data. The banner exists for the few
- * that answer from local state, and to give the agent one sentence it can repeat
- * to the user instead of guessing why recall stopped working.
- *
- * Earlier versions of this text tried to caveat a degraded answer — "sync is
- * paused, search is read-only", then "reads cover the whole history, only new
- * work is missing". Both asked an agent to carry a caveat through to its own
- * conclusion, and an agent that skims banners will not. Refusing is the honest
- * version of the same message.
+ * Since 2026-12-03 (chat-recall#38) an account with no live trial or
+ * subscription syncs and searches inside the limits of core/free-plan.ts. An
+ * agent that finds nothing must know about that window, or it reports that older
+ * work never happened.
  *
  * Returns null when entitled, and when the state is unknown — an unreachable
  * billing endpoint must not decorate every answer with a warning it cannot
@@ -123,12 +116,11 @@ export function stalenessBanner(state: SyncState | null): string | null {
       ? 'a payment has not gone through'
       : 'the subscription has lapsed';
   return [
-    `⚠ THIS ACCOUNT HAS NO ACTIVE PLAN — ${reason}.`,
-    since ? `It lapsed ${since}${days !== null ? ` (${days} days ago)` : ''}.` : '',
-    'Recall is switched off: searches and session reads are refused, and new sessions are not uploading.',
-    'Nothing was deleted. Tell the user their history is intact, that export still works, and that '
-      + 'subscribing plus one `chat-recall sync --full` brings the server current.',
-    'Do not answer from memory or from earlier results in this conversation as if recall still worked.',
+    `ℹ THIS ACCOUNT IS ON THE FREE PLAN: ${reason}.`,
+    since ? `The paid access ended ${since}${days !== null ? ` (${days} days ago)` : ''}.` : '',
+    `Recall works: ${freePlanSummary(state.freePlan)}.`,
+    FREE_PLAN_KEEPS,
+    `If a search finds nothing, say that it covered the last ${freePlanFacts(state.freePlan).searchDays} days only, and do not conclude that older work does not exist.`,
   ].filter(Boolean).join(' ');
 }
 
@@ -169,8 +161,8 @@ export function trialEndingBanner(state: SyncState | null, serverBase: string): 
     // tuned — and this file already carries two sentences that went stale that
     // exact way. Days REMAINING comes from the server and is always right.
     `⏳ TRIAL ENDS ${when.toUpperCase()} — this chat-recall account is on the free trial.`,
-    'When it ends, recall switches off: searches and session reads stop, and new sessions stop syncing.',
-    'Nothing is deleted — the history is kept and export keeps working.',
+    `When it ends, the account moves to the Free plan: ${freePlanSummary(state.freePlan)}.`,
+    FREE_PLAN_KEEPS,
     `Tell the user now, and give them this link to subscribe or see the account: ${account}`,
   ].join(' ');
 }
