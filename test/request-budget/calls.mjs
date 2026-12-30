@@ -31,6 +31,7 @@ const PATHS = {
   'GET /^\\/(%3F!api|health).*/': () => '/app',
   'GET /^\\/install\\/chat-recall-(\\d+\\.\\d+\\.\\d+(%3F:-[0-9A-Za-z.]+)%3F)\\.tgz$/': () => '/install/chat-recall-1.2.3.tgz',
 
+  'GET /api/account/alerts/test/:id': () => '/api/account/alerts/test/alert-test-1',
   'GET /api/activity': () => '/api/activity',
   'GET /api/code/projects/:id': () => `/api/code/projects/${project}`,
   'DELETE /api/code/projects/:id': (n) => `/api/code/projects/${spareProject(n)}`,

@@ -1,0 +1,79 @@
+{
+  "source": "IANA special-purpose address registries (RFC 6890) and the multicast ranges",
+  "ipv4": [
+    {
+      "range": "0.0.0.0/8",
+      "use": "this network"
+    },
+    {
+      "range": "10.0.0.0/8",
+      "use": "private use"
+    },
+    {
+      "range": "100.64.0.0/10",
+      "use": "carrier NAT"
+    },
+    {
+      "range": "127.0.0.0/8",
+      "use": "loopback"
+    },
+    {
+      "range": "169.254.0.0/16",
+      "use": "link-local"
+    },
+    {
+      "range": "172.16.0.0/12",
+      "use": "private use"
+    },
+    {
+      "range": "192.0.0.0/24",
+      "use": "IETF protocols"
+    },
+    {
+      "range": "192.0.2.0/24",
+      "use": "documentation"
+    },
+    {
+      "range": "192.168.0.0/16",
+      "use": "private use"
+    },
+    {
+      "range": "198.18.0.0/15",
+      "use": "benchmarks"
+    },
+    {
+      "range": "198.51.100.0/24",
+      "use": "documentation"
+    },
+    {
+      "range": "203.0.113.0/24",
+      "use": "documentation"
+    },
+    {
+      "range": "224.0.0.0/4",
+      "use": "multicast"
+    },
+    {
+      "range": "240.0.0.0/4",
+      "use": "reserved and broadcast"
+    }
+  ],
+  "ipv6": [
+    {
+      "range": "2001::/23",
+      "use": "IETF protocols, with Teredo"
+    },
+    {
+      "range": "2001:db8::/32",
+      "use": "documentation"
+    },
+    {
+      "range": "2002::/16",
+      "use": "6to4, which holds an IPv4 address"
+    },
+    {
+      "range": "3fff::/20",
+      "use": "documentation"
+    }
+  ]
+}

@@ -12,6 +12,7 @@
   ],
   "include": [
     "src/**/*",
+    "src/**/*.json",
     "types/**/*.d.ts"
   ],
   "exclude": [

@@ -95,6 +95,7 @@ export async function seed(sql, items, { now = Date.now(), home = '/home/user' }
   await put('agent_tokens', device('spare-device', `'spare-' || g`), SPARES);
   await put('tenant_settings', { ...tenant, key: `'auto_tasks'`, value: json({ enabled: true, maxPri: 1 }), updated_at: now }, 1);
   await put('tenant_settings', { ...tenant, key: `'alert_webhook_url'`, value: `'https://hooks.example.com/alert'`, updated_at: now }, 1);
+  await put('tenant_settings', { ...tenant, key: `'alert_webhook_test'`, value: `'{"id":"alert-test-1","state":"done","ok":true,"status":204}'`, updated_at: now }, 1);
   await put('sync_usage', { ...tenant, month: `to_char(now() - g * interval '1 month', 'YYYY-MM')`, bytes: '1000000' }, some(24));
 
   // The sessions. Each one has a prompt, an answer that edits a file, and a decision.

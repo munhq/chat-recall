@@ -9,6 +9,7 @@ import request from 'supertest';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { createServer, type AddressInfo, type Socket } from 'node:net';
 import accountRouter from './account.js';
 
 let dataDir: string;
@@ -53,5 +54,42 @@ describe('account alerts webhook config', () => {
   test('test-ping with no webhook configured → 400', async () => {
     const res = await request(app).post('/api/account/alerts/test').send({});
     expect(res.status).toBe(400);
+  });
+
+  test('the answer of a test alert does not wait for the webhook, and the result follows', async () => {
+    // A receiver that takes the connection and stays silent: the TLS handshake never ends.
+    const sockets: Socket[] = [];
+    let connected: () => void;
+    const connection = new Promise<void>((r) => { connected = r; });
+    const receiver = createServer((s) => { s.on('error', () => {}); sockets.push(s); connected(); });
+    await new Promise<void>((r) => receiver.listen(0, '127.0.0.1', r));
+    try {
+      const webhookUrl = `https://127.0.0.1:${(receiver.address() as AddressInfo).port}/hook`;
+      const res = await request(app).post('/api/account/alerts/test').send({ webhookUrl }).timeout(3_000);
+      expect(res.status).toBe(202);
+      const result = () => request(app).get(`/api/account/alerts/test/${res.body.id}`);
+      await connection;
+      expect((await result()).body).toEqual({ id: res.body.id, state: 'pending' });
+
+      for (const s of sockets) s.destroy();
+      await expect.poll(async () => (await result()).body, { timeout: 3_000 })
+        .toEqual({ id: res.body.id, state: 'done', ok: false, error: 'webhook could not be reached' });
+
+      // Two probes at once: the end of the first leaves the second pending.
+      const start = async () => (await request(app).post('/api/account/alerts/test').send({ webhookUrl })).body.id as string;
+      const read = async (id: string) => (await request(app).get(`/api/account/alerts/test/${id}`)).body;
+      sockets.length = 0;
+      const first = await start();
+      await expect.poll(() => sockets.length).toBe(1);
+      const second = await start();
+      await expect.poll(() => sockets.length).toBe(2);
+      sockets[0].destroy();
+      await new Promise((r) => setTimeout(r, 100));
+      expect(await read(second)).toEqual({ id: second, state: 'pending' });
+      expect(await read(first)).toMatchObject({ state: 'done', ok: false, error: expect.stringContaining('newer') });
+    } finally {
+      for (const s of sockets) s.destroy();
+      await new Promise((r) => receiver.close(r));
+    }
   });
 });

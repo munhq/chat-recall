@@ -17,6 +17,7 @@
 import { openPgPool, tenantQuery } from '@chat-recall/engine/core/store/pg-pool.js';
 import { createControlPlane } from '../imports.js';
 import { isEntitled } from '../util/billing.js';
+import { sendWebhook } from '../util/webhook.js';
 import { createLogger } from '@chat-recall/engine/core/logger.js';
 
 const log = createLogger('notify');
@@ -87,21 +88,7 @@ async function postWebhook(url: string, h: VerifiedHit): Promise<boolean> {
       `update the CLI on that machine.`
     : `⚠️ chat-recall: a LIVE \`${h.detector}/${h.rule}\` secret was detected in session ` +
       `\`${h.sessionId}\`${where} — preview \`****${tail}\`. Rotate it now.`;
-  const ctrl = new AbortController();
-  const timer = setTimeout(() => ctrl.abort(), 10_000);
-  try {
-    const res = await fetch(url, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ content: msg, text: msg }),
-      signal: ctrl.signal,
-    });
-    if (!res.ok) log.error({ status: res.status }, 'webhook failed for tenant alert');
-    return res.ok;
-  } catch (e) {
-    log.error({ err: e }, 'webhook post failed');
-    return false;
-  } finally {
-    clearTimeout(timer);
-  }
+  const result = await sendWebhook(url, { content: msg, text: msg });
+  if (!result.ok) log.error({ status: result.status, reason: result.error }, 'webhook failed for tenant alert');
+  return result.ok;
 }

@@ -10,10 +10,11 @@
  *
  *   - a read passes, except the two reads that hand out a credential or the
  *     whole history (`GET /api/teams/:slug/tokens`, `GET /api/data/export`);
- *   - a `ct_` bearer passes: that is a device token, and a demo session never
- *     holds one;
- *   - a request with no session cookie passes, so the guard costs nothing for
- *     an anonymous visitor and a crawler;
+ *   - a request with only a `ct_` bearer passes: that is a device token, and a
+ *     demo session never holds one;
+ *   - a request with no credential of a session passes, so the guard costs
+ *     nothing for an anonymous visitor and a crawler. A session has two
+ *     credentials: the cookie, and the same token as `Authorization: Bearer`;
  *   - a normal user passes;
  *   - a write by the demo session passes only on the allow list below;
  *   - every other write of the demo session is 403 with `demo: true`.
@@ -23,7 +24,7 @@
  * so it cannot be the thing that refuses this.
  */
 import type { Request, Response, NextFunction } from 'express';
-import { isDemoEmail } from '../auth/demo.js';
+import { demoEnabled, isDemoEmail } from '../auth/demo.js';
 
 /** The message the client shows, and the one the API returns. */
 export const DEMO_WRITE_MESSAGE = 'This is the demo. Install chat-recall to use your own history.';
@@ -46,13 +47,24 @@ export const DEMO_ALLOWED_WRITES: ReadonlySet<string> = new Set([
  * and the export is the whole history in one file.
  */
 export const DEMO_DENIED_READS: readonly RegExp[] = [
-  /^\/api\/teams\/[^/]+\/tokens\/?$/,
-  /^\/api\/data\/export\/?$/,
+  /^\/api\/teams\/[^/]+\/tokens\/?$/i,
+  /^\/api\/data\/export\/?$/i,
 ];
 
 /** The session cookie of the auth provider, plain or `__Secure-` prefixed. */
 export function hasSessionCookie(cookie: string | undefined): boolean {
   return /(?:^|;\s*)(?:__Secure-)?better-auth\.session_token=/.test(cookie || '');
+}
+
+/**
+ * Does the request carry something that can resolve to a user session? The auth
+ * provider reads the session token from the cookie and from the bearer header.
+ * With a `ct_` bearer and a cookie, the user routes fall back to the cookie.
+ */
+export function hasSessionCredential(headers: Request['headers']): boolean {
+  if (hasSessionCookie(headers.cookie)) return true;
+  const token = /^Bearer\s+(\S+)/i.exec(headers.authorization || '')?.[1];
+  return !!token && !token.startsWith('ct_');
 }
 
 /** Normalize a request path: no trailing slash, always a leading one. */
@@ -68,8 +80,8 @@ async function sessionIdentity(req: Request): Promise<{ sub: string; email: stri
   // Imported lazily: middleware/auth.ts and the guard are loaded by server.ts
   // before the auth instance exists, and the better-auth module builds a pool
   // on first use.
-  const { getSessionUser } = await import('../auth/better-auth.js');
-  const u = await getSessionUser(req.headers);
+  const { getSessionUser, mcpDemoIdentity } = await import('../auth/better-auth.js');
+  const u = await getSessionUser(req.headers) ?? await mcpDemoIdentity(req.headers);
   return u ? { sub: u.sub, email: u.email } : null;
 }
 
@@ -79,6 +91,9 @@ async function sessionIdentity(req: Request): Promise<{ sub: string; email: stri
  */
 export function createDemoGuard(identity: DemoIdentity = sessionIdentity) {
   return function demoGuard(req: Request, res: Response, next: NextFunction): void {
+    // No demo account, no demo session. A server without the demo can have no
+    // session provider to ask.
+    if (!demoEnabled()) { next(); return; }
     const method = (req.method || 'GET').toUpperCase();
     const path = guardPath(req.path);
     const isRead = method === 'GET' || method === 'HEAD' || method === 'OPTIONS';
@@ -90,13 +105,9 @@ export function createDemoGuard(identity: DemoIdentity = sessionIdentity) {
       return;
     }
 
-    // A device token is never the demo session: the guard leaves it alone, and
-    // `tenantAuth` resolves it as it always did.
-    const auth = req.headers.authorization;
-    const bearer = Array.isArray(auth) ? auth[0] : auth;
-    if (/^Bearer\s+ct_/i.test(bearer || '')) { next(); return; }
-    // No cookie, no session: nothing to guard, and no query is paid for it.
-    if (!hasSessionCookie(req.headers.cookie)) { next(); return; }
+    // No session credential, nothing to guard, and no query is paid for it. A
+    // device token alone is not one: `tenantAuth` resolves it.
+    if (!hasSessionCredential(req.headers)) { next(); return; }
 
     void (async () => {
       try {

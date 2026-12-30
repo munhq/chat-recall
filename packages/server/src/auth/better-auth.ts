@@ -46,7 +46,7 @@ import { mailerConfigured, sendMail, resetPasswordMail, verifyOtpMail } from './
 import { funnelKit } from '../util/product-kit.js';
 import { authKit, mcpKit } from '../util/auth-kit.js';
 import { turnstileKeys } from '../util/turnstile.js';
-import { demoPlugin } from './demo.js';
+import { demoEmail, demoPlugin, resolveDemoUserId } from './demo.js';
 
 /** How long a reset link stays valid. One hour: long enough to survive a slow
  *  mail relay and a user who reads mail on a different device, short enough
@@ -356,6 +356,18 @@ export async function mcpTokenUser(headers: HeaderSource): Promise<{ sub: string
     // The grant is valid; a failed lookup only costs the operator role.
   }
   return { sub: grant.userId, email, roles: rolesFor(email) };
+}
+
+/**
+ * Who an MCP access token belongs to, for the demo guard. The guard runs on each
+ * write and on each MCP call, so this compares the user id in the token with the
+ * cached id of the demo account, and reads the database once per process.
+ */
+export async function mcpDemoIdentity(headers: HeaderSource): Promise<{ sub: string; email: string | null } | null> {
+  const grant = await verifyMcpBearer(headers);
+  if (!grant) return null;
+  const isDemo = grant.userId === await resolveDemoUserId(authPool());
+  return { sub: grant.userId, email: isDemo ? demoEmail() : null };
 }
 
 /**

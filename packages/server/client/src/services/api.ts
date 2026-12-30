@@ -3223,10 +3223,24 @@ export async function postDemoEvent(event: 'install_copy'): Promise<void> {
   });
 }
 
+/** Longer than the 10 s that the server gives the webhook. */
+const ALERT_TEST_WAIT_MS = 12_000;
+
+/** Start a test alert and read its result: the server answers before the webhook does. */
 export async function testAlertWebhook(webhookUrl?: string): Promise<{ ok: boolean; status?: number; error?: string }> {
   const res = await fetchWithTimeout(`${API_BASE}/account/alerts/test`, {
     method: 'POST', headers: { 'content-type': 'application/json' },
     body: JSON.stringify(webhookUrl ? { webhookUrl } : {}),
   });
-  return await res.json().catch(() => ({ ok: false, error: res.statusText }));
+  const started = await res.json().catch(() => ({}));
+  if (!res.ok) return { ok: false, error: started.error || res.statusText };
+  const deadline = Date.now() + ALERT_TEST_WAIT_MS;
+  while (Date.now() < deadline) {
+    await new Promise((r) => setTimeout(r, 400));
+    const poll = await fetchWithTimeout(`${API_BASE}/account/alerts/test/${started.id}`);
+    const test = await poll.json().catch(() => ({}));
+    if (!poll.ok) return { ok: false, error: test.error || poll.statusText };
+    if (test.state === 'done') return test;
+  }
+  return { ok: false, error: 'the webhook gave no result' };
 }

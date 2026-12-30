@@ -430,6 +430,7 @@
           "GET /^\\/(%3F!api|health).*/",
           "GET /^\\/install\\/chat-recall-(\\d+\\.\\d+\\.\\d+(%3F:-[0-9A-Za-z.]+)%3F)\\.tgz$/",
           "GET /api/account/alerts",
+          "GET /api/account/alerts/test/:id",
           "GET /api/activity",
           "GET /api/admin/metrics",
           "GET /api/analytics",
@@ -756,6 +757,7 @@
       "GET /^\\/(%3F!api|health).*/": {},
       "GET /^\\/install\\/chat-recall-(\\d+\\.\\d+\\.\\d+(%3F:-[0-9A-Za-z.]+)%3F)\\.tgz$/": {},
       "GET /api/account/alerts": {},
+      "GET /api/account/alerts/test/:id": {},
       "GET /api/activity": {
         "blocks": 870,
         "reason": "The endpoint reads rows that grow with the history of the tenant (#79)"

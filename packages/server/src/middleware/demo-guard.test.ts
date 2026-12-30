@@ -156,6 +156,25 @@ describe('a demo session', () => {
     expect(r.reply.status).toBe(403);
   });
 
+  test('the session token in the bearer header is guarded as the cookie is', async () => {
+    for (const authorization of ['Bearer abc.signature', 'bearer abc']) {
+      const r = await run(demoIdentity, fakeReq({ method: 'POST', path: '/api/account/alerts/test', authorization }));
+      expect(r.next, authorization).toBe(false);
+      expect(r.reply.status, authorization).toBe(403);
+    }
+  });
+
+  test('a ct_ bearer beside the session cookie does not hide the session', async () => {
+    const r = await run(demoIdentity, fakeReq({ method: 'POST', path: '/api/teams', cookie: COOKIE, authorization: 'Bearer ct_x.y' }));
+    expect(r.next).toBe(false);
+    expect(r.reply.status).toBe(403);
+  });
+
+  test('a denied read is denied in any letter case, as the router matches it', async () => {
+    const r = await run(demoIdentity, fakeReq({ path: '/API/Data/Export', cookie: COOKIE }));
+    expect(r.next).toBe(false);
+  });
+
   test('a device token is never the demo, so it is left alone', async () => {
     const r = await run(demoIdentity, fakeReq({ method: 'POST', path: '/api/sync', authorization: 'Bearer ct_abc123' }));
     expect(r.next).toBe(true);
@@ -175,6 +194,17 @@ describe('everyone else', () => {
     const r = await run(identity, fakeReq({ method: 'POST', path: '/api/tasks' }));
     expect(r.next).toBe(true);
     expect(asked).toBe(0);
+  });
+
+  test('a server without a demo account looks no session up', async () => {
+    delete process.env.DEMO_EMAIL;
+    try {
+      let asked = 0;
+      const identity = async () => { asked++; return demoIdentity(); };
+      const r = await run(identity, fakeReq({ method: 'POST', path: '/api/tasks', cookie: COOKIE }));
+      expect(r.next).toBe(true);
+      expect(asked).toBe(0);
+    } finally { process.env.DEMO_EMAIL = DEMO; }
   });
 
   test('a session that resolves to nothing passes', async () => {
