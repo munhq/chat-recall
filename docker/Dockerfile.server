@@ -200,7 +200,7 @@ COPY packages/server/client/src/index.css packages/server/client/src/fonts.css .
 COPY packages/cli/package.json ./product/packages/cli/package.json
 COPY packages/cli/src/mcp.ts ./product/packages/cli/src/mcp.ts
 COPY packages/engine/src/mcp/tools.ts ./product/packages/engine/src/mcp/tools.ts
-COPY packages/engine/src/core/live-session-scan.ts ./product/packages/engine/src/core/live-session-scan.ts
+COPY packages/engine/src/core/live-session-scan.ts packages/engine/src/core/free-plan.ts ./product/packages/engine/src/core/
 COPY packages/server/src/util/entitlements.ts packages/server/src/util/billing.ts ./product/packages/server/src/util/
 COPY packages/server/src/routes/licence.ts ./product/packages/server/src/routes/licence.ts
 ARG OPENAI_APPS_CHALLENGE=""
