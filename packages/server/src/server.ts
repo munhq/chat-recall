@@ -1379,6 +1379,36 @@ const httpServer = app.listen(PORT, HOST, () => {
     log.info('tail compaction enabled (server mode)');
   }
 
+  // Search index merge (issue #62): new text waits in a list of each search index. This pass merges the
+  // lists each minute, so no sync has to.
+  if (isServerMode() && runWorkers) {
+    let mergeInFlight = false;
+    const mergePass = async (): Promise<void> => {
+      if (mergeInFlight || shutdownAbort.signal.aborted) return;
+      mergeInFlight = true;
+      const run = job('search-index-merge', async () => {
+        try {
+          const { mergeSearchIndexes } = await import('./services/search-index-merge.js');
+          if (shutdownAbort.signal.aborted) return;
+          const start = Date.now();
+          const merged = (await mergeSearchIndexes()).filter((m) => m.pages > 0);
+          if (merged.length > 0) log.info({ merged, ms: Date.now() - start }, 'search index merge pass');
+        } catch (err) {
+          log.error({ err }, 'search index merge pass failed');
+        } finally {
+          mergeInFlight = false;
+        }
+      });
+      activeWorkers.add(run);
+      try { await run; } finally { activeWorkers.delete(run); }
+    };
+    const mergeBoot = setTimeout(() => { void mergePass(); }, 10_000);
+    mergeBoot.unref();
+    const mergeInterval = setInterval(() => { void mergePass(); }, 60_000);
+    mergeInterval.unref();
+    workerTimers.push(mergeBoot, mergeInterval);
+  }
+
   // The copy of the frozen tables request_cost and pool_stats to ClickHouse (issue #76). It ends when the
   // counts of each day are equal.
   if (isServerMode() && runWorkers && process.env.CLICKHOUSE_URL?.trim()) {

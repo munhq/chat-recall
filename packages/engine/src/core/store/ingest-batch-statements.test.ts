@@ -23,7 +23,7 @@ import { pgAdminUrl } from '../../test-support/pg-urls.js';
 const PG_URL = process.env.DATABASE_URL || process.env.CHAT_RECALL_DATABASE_URL;
 const T = 'ingest_stmt_team';
 
-const INDEX_BUILD = /INDEX CONCURRENTLY|pg_index|pg_(try_)?advisory_|_timeout = '?0/;
+const INDEX_BUILD = /INDEX CONCURRENTLY|ALTER INDEX|pg_index|pg_(try_)?advisory_|_timeout = '?[01]/;
 
 /** Round trips made while `fn` runs, and how many of them opened a transaction. */
 async function counted<T>(fn: () => Promise<T>): Promise<{ result: T; statements: number; transactions: number }> {

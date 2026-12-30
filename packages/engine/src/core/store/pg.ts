@@ -37,7 +37,7 @@ import { applyChunkPrivacy } from '../secret-redactor.js';
 import { SERVER_DETECTOR } from '../secret-detectors.js';
 import { currentAuthor, runUnrestricted } from './tenant-context.js';
 import { getObjectStore, rawObjectKey, contentObjectKey, contentDigest, gzipTextAsync, readCachedBody } from './object-store.js';
-import { isStagedSegment, tailOfSession, tailRange, tailRanges, TAIL_SESSIONS, TAIL_IN_RANGE, messagesOf, VISIT_SEGMENTS, TAIL_SOURCE_TYPE, TAIL_INLINE_MAX_BYTES, TAIL_COMPACT_MAX_SEGMENTS, TAIL_COMPACT_MAX_BYTES, TAIL_COMPACT_IDLE_MS, TAIL_SEGMENT_TARGET_BYTES, tailRowId, parseTailRowId, tailStateOf, mergeEnvelopeWithTails, pageEnvelope, peekEnvelopeTail, markerTail, planPageRead, rebuildTailId, repairTailId, splitInRowRebuild, scanEnvelopeText, INGEST_PARSE_MAX_BYTES, splitIntoPages, TAIL_REPAGE_MIN_BASE_BYTES, type EnvelopePage, type TailBody, type TailState } from './session-tails.js';
+import { isStagedSegment, REBUILD_SUFFIX, tailOfSession, tailRange, tailRanges, TAIL_SESSIONS, TAIL_IN_RANGE, messagesOf, VISIT_SEGMENTS, TAIL_SOURCE_TYPE, TAIL_INLINE_MAX_BYTES, TAIL_COMPACT_MAX_SEGMENTS, TAIL_COMPACT_MAX_BYTES, TAIL_COMPACT_IDLE_MS, TAIL_SEGMENT_TARGET_BYTES, tailRowId, parseTailRowId, tailStateOf, mergeEnvelopeWithTails, pageEnvelope, peekEnvelopeTail, markerTail, planPageRead, rebuildTailId, repairTailId, splitInRowRebuild, scanEnvelopeText, INGEST_PARSE_MAX_BYTES, splitIntoPages, TAIL_REPAGE_MIN_BASE_BYTES, type EnvelopePage, type TailBody, type TailState } from './session-tails.js';
 import { cachedSample, FTS_RANK_CAP, sampleWords, searchUsesIndex, selectiveTerms, type WordSample } from './fts-terms.js';
 import { embedPolicy, trivialSessionPredicateSql } from './embed-policy.js';
 import { runAfterCommit, runHooks, type CommitHook } from './after-commit.js';
@@ -136,6 +136,8 @@ const ROW_FIRST_MAX_BYTES = 4 * 1024 * 1024;
 const TX_HOOKS = new AsyncLocalStorage<CommitHook[]>();
 /** Bodies that one pass moves at the same time. */
 const MOVES_AT_ONCE = 4;
+/** A staged part of a session that changed in this time belongs to a rebuild that is still arriving. */
+const REBUILD_ARRIVES_MS = 60 * 60 * 1000;
 /** The archive bytes that one statement of rawSessions sends. */
 const RAW_BATCH_BYTES = 8 * 1024 * 1024;
 
@@ -2157,9 +2159,15 @@ export class PgStore implements StorageDriver {
   async moveBodiesToObjects(opts: { limit?: number } = {}): Promise<{ moved: number; failed: number }> {
     if (!getObjectStore()) return { moved: 0, failed: 0 };
     const limit = opts.limit ?? 200;
+    // The parts of a rebuild that is still arriving stay: its last request reads all of them. This pass
+    // moved them each 10 minutes, and 81 of 185 promotions between 18:00 UTC on 2026-12-29 and 02:15 on
+    // 2026-12-30 read their parts from object storage again (issue #62).
     const bodies = await runUnrestricted(() => this.q(
       `SELECT id, source_type, content_hash FROM content_cache
-        WHERE tenant=$1 AND object_key='' AND content_bytes > 0 ORDER BY id, source_type LIMIT $2`, [this.t, limit]));
+        WHERE tenant=$1 AND object_key='' AND content_bytes > 0
+          AND NOT (source_type=$3 AND left(id, -11) LIKE '%' || $4::text AND mtime > $5)
+        ORDER BY id, source_type LIMIT $2`,
+      [this.t, limit, TAIL_SOURCE_TYPE, REBUILD_SUFFIX, Date.now() - REBUILD_ARRIVES_MS]));
     const archives = await runUnrestricted(() => this.q(
       `SELECT session_id, captured_at, size, mtime FROM raw_sessions
         WHERE tenant=$1 AND object_key='' AND gz IS NOT NULL ORDER BY session_id LIMIT $2`, [this.t, limit]));

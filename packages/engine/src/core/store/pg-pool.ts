@@ -178,8 +178,11 @@ export const SYNC_CHUNK_NUMBER = `(substring(chunk_id FROM ':sync:([0-9]{1,18})$
  * `drops` names indexes that this index makes redundant. They are dropped only
  * after the replacement reports indisvalid, so a failed build leaves the table
  * exactly as it was.
+ *
+ * `mergedByWorker` marks a GIN index whose pending list a worker merges each
+ * minute (mergePendingSearchEntries). Its list limit is PENDING_LIST_KB.
  */
-export const CONCURRENT_INDEXES: ReadonlyArray<{ name: string; create: string; drops: readonly string[] }> = [
+export const CONCURRENT_INDEXES: ReadonlyArray<{ name: string; create: string; drops: readonly string[]; mergedByWorker?: true }> = [
   {
     // Tenant belongs IN the index condition. gin(tsv) alone matched every
     // tenant's postings and applied `tenant = ...` afterwards as a heap filter,
@@ -197,6 +200,7 @@ export const CONCURRENT_INDEXES: ReadonlyArray<{ name: string; create: string; d
     name: 'idx_chunks_tenant_tsv',
     create: 'CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_chunks_tenant_tsv ON memory_chunks USING GIN (tenant, tsv)',
     drops: ['idx_chunks_tsv'],
+    mergedByWorker: true,
   },
   {
     // The same fix for the typo path. searchFTS falls back to `tenant=$1 AND
@@ -211,6 +215,7 @@ export const CONCURRENT_INDEXES: ReadonlyArray<{ name: string; create: string; d
     name: 'idx_chunks_tenant_trgm',
     create: 'CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_chunks_tenant_trgm ON memory_chunks USING GIN (tenant, text gin_trgm_ops)',
     drops: ['idx_chunks_text_trgm'],
+    mergedByWorker: true,
   },
   {
     // The embed worker and the pending-vectors metric both look for chunks that
@@ -434,10 +439,13 @@ export async function buildConcurrentIndexes(client: { query: (sql: string, para
       if (invalid.rowCount) await client.query(`DROP INDEX CONCURRENTLY IF EXISTS ${idx.name}`);
       await client.query(idx.create);
       const ok = await client.query(
-        `SELECT 1 FROM pg_class c JOIN pg_index i ON i.indexrelid = c.oid
+        `SELECT c.reloptions FROM pg_class c JOIN pg_index i ON i.indexrelid = c.oid
           WHERE c.relname = $1 AND i.indisvalid`, [idx.name]);
       if (!ok.rowCount) continue;
       for (const dead of idx.drops) await client.query(`DROP INDEX CONCURRENTLY IF EXISTS ${dead}`);
+      if (idx.mergedByWorker && !ok.rows[0].reloptions?.includes(`gin_pending_list_limit=${PENDING_LIST_KB}`)) {
+        await raisePendingListLimit(client, idx.name);
+      }
     } catch (e) {
       console.warn(`[schema] concurrent index ${idx.name} not built (${e instanceof Error ? e.message : String(e)})`);
     }
@@ -445,6 +453,47 @@ export async function buildConcurrentIndexes(client: { query: (sql: string, para
   } finally {
     await client.query('SELECT pg_advisory_unlock($1)', [INDEX_LOCK_KEY]).catch(() => {});
   }
+}
+
+/**
+ * The size at which an insert merges the pending list of a search index itself. The default is 4 MB, and
+ * production fills that in about 15 minutes. 16 MB holds about an hour of new text, so an insert merges
+ * only after the workers stood still.
+ */
+const PENDING_LIST_KB = 16 * 1024;
+
+/**
+ * Set the limit of one index. The change locks the index against reads for a moment, so
+ * it waits one second at most for a reader, and the next start tries again.
+ */
+async function raisePendingListLimit(client: { query: (sql: string, params?: unknown[]) => Promise<any> }, name: string): Promise<void> {
+  await client.query("SET lock_timeout = '1s'");
+  try {
+    await client.query(`ALTER INDEX ${name} SET (gin_pending_list_limit = ${PENDING_LIST_KB})`);
+  } catch (e) {
+    console.warn(`[schema] the pending list limit of ${name} is not set (${e instanceof Error ? e.message : String(e)})`);
+  } finally {
+    await client.query("SET lock_timeout = '0'");
+  }
+}
+
+export interface PendingMerge { index: string; pages: number }
+
+/**
+ * Merge the pending list of each search index (issue #62).
+ *
+ * A GIN index collects new entries in a list, and the insert that fills the list merges all of it. In
+ * production that insert took 2.3 to 11.7 s, in 31 syncs between 18:15 UTC on 2026-12-29 and 02:15 on
+ * 2026-12-30. A worker calls this each minute, so the list stays short and a sync only appends to it.
+ */
+export async function mergePendingSearchEntries(poolUrl: string): Promise<PendingMerge[]> {
+  const names = CONCURRENT_INDEXES.filter((i) => i.mergedByWorker).map((i) => i.name);
+  // No row for an index that is absent or that a build has not finished.
+  return withDdlConnection(poolUrl, async (client) => (await client.query(
+    `SELECT n.name AS index, gin_clean_pending_list(i.indexrelid)::int AS pages
+       FROM unnest($1::text[]) WITH ORDINALITY AS n(name, pos)
+       JOIN pg_index i ON i.indexrelid = to_regclass(n.name) AND i.indisvalid
+      ORDER BY n.pos`, [names])).rows);
 }
 
 /**

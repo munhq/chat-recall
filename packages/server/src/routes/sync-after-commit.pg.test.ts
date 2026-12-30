@@ -141,14 +141,14 @@ const TENANT = `after_commit_${process.pid}`;
     expect(await inStore((s) => s.moveBodiesToObjects())).toEqual({ moved: 0, failed: 0 });
   }, 60_000);
 
-  /** Store a session, stage its rebuild in five parts, and give the function that sends the last part. */
-  async function stageRebuild(id: string): Promise<() => Promise<request.Response>> {
+  /** Store a session, stage its rebuild in five parts, and give the function that sends the last part. `since` is the time of the session file. */
+  async function stageRebuild(id: string, since = 0): Promise<() => Promise<request.Response>> {
     const part = (from: number, n: number) => Array.from({ length: n }, (_, i) => ({ line: from + i, role: 'user', content: `line ${from + i} ${'x'.repeat(20_000)}` }));
-    const append = (from: number, n: number, final: boolean) => sync(id, part(from, n).map((m, i) => ({ ...m, line: i + 1 })), 2000 + from,
+    const append = (from: number, n: number, final: boolean) => sync(id, part(from, n).map((m, i) => ({ ...m, line: i + 1 })), since + 2000 + from,
       { append: true, base_offset: from * 100, from_offset: (from + n) * 100, base_line: from - 1, final });
-    expect((await sync(id, part(1, 10), 1000, { from_offset: 1100 })).status).toBe(200);
+    expect((await sync(id, part(1, 10), since + 1000, { from_offset: 1100 })).status).toBe(200);
     // The head holds fewer messages than the stored copy, so the server stages a rebuild.
-    expect((await sync(id, part(1, 2), 2000, { from_offset: 300, chunk_head: true })).body.rebuild_staged).toEqual([id]);
+    expect((await sync(id, part(1, 2), since + 2000, { from_offset: 300, chunk_head: true })).body.rebuild_staged).toEqual([id]);
     for (const from of [3, 5, 7, 9]) expect((await append(from, 2, false)).status).toBe(200);
     await afterCommitIdle();
     return async () => append(11, 2, true);
@@ -174,6 +174,17 @@ const TENANT = `after_commit_${process.pid}`;
     expect((await last()).body.full_resync_needed).toEqual([]);
     expect(reads).toEqual([]);
     open();
+    await afterCommitIdle();
+    await expectRebuilt(id);
+  }, 60_000);
+
+  test('the worker leaves the parts of a rebuild that is still arriving, so its last append reads no object', async () => {
+    const id = newId();
+    const last = await stageRebuild(id, Date.now() - 10_000);
+    expect(await inStore((s) => s.moveBodiesToObjects())).toEqual({ moved: 0, failed: 0 });
+    reads.length = 0;
+    expect((await last()).body.full_resync_needed).toEqual([]);
+    expect(reads).toEqual([]);
     await afterCommitIdle();
     await expectRebuilt(id);
   }, 60_000);
