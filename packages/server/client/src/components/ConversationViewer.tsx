@@ -33,6 +33,7 @@ import { MemoryDetail } from './MemoryExplorer';
 // ONE implementation of the resume command, shared with the CLI and the MCP
 // server. This file used to carry its own copy, and the two could drift.
 import { resumeCommandFor } from '@chat-recall/engine/core/resume-command.js';
+import { isFileEdit } from '../utils/file-edits';
 
 type ViewMode = 'metrics' | 'summary' | 'full' | 'diff' | 'plans' | 'related' | 'security';
 /** Views that older links name, with the view that shows their content now. */
@@ -637,14 +638,13 @@ const FILTERS: Array<{ id: MessageFilter; label: string }> = [
   { id: 'edits', label: 'Edits' },
 ];
 
-const EDIT_WORDS = ['write', 'replace', 'insert', 'edit', 'patch', 'create'];
 function showsIn(m: Message, filter: MessageFilter): boolean {
   switch (filter) {
     case 'user': return m.role === 'user';
     case 'assistant': return m.role === 'assistant';
     case 'thinking': return !!m.thinking;
     case 'tools': return !!m.toolCalls?.length;
-    case 'edits': return !!m.toolCalls?.some((tc) => EDIT_WORDS.some((w) => tc.name.toLowerCase().includes(w)));
+    case 'edits': return !!m.toolCalls?.some(isFileEdit);
     default: return true;
   }
 }
@@ -652,6 +652,7 @@ function showsIn(m: Message, filter: MessageFilter): boolean {
 /** Tool calls and edits count each call. The other filters count messages. */
 function countIn(messages: Message[], filter: MessageFilter): number {
   if (filter === 'tools') return messages.reduce((n, m) => n + (m.toolCalls?.length ?? 0), 0);
+  if (filter === 'edits') return messages.reduce((n, m) => n + (m.toolCalls?.filter(isFileEdit).length ?? 0), 0);
   return messages.filter((m) => showsIn(m, filter)).length;
 }
 
@@ -820,9 +821,8 @@ function MessageBlock({ message, highlight, query }: { message: Message; highlig
           <div className="cr-msg-tools">
             {message.toolCalls.map((tc, i) => {
               const hasOldNew = tc.input.old_string !== undefined && tc.input.new_string !== undefined;
-              const isWrite = tc.name.toLowerCase().includes('write') && tc.input.content !== undefined;
-              const isReplace = tc.name.toLowerCase().includes('replace');
-              const isEdit = ['insert', 'edit', 'patch', 'create'].some(k => tc.name.toLowerCase().includes(k)) || isReplace || hasOldNew || isWrite;
+              const isEdit = isFileEdit(tc);
+              const isWrite = isEdit && tc.input.content !== undefined;
               const isBash = ['bash', 'shell', 'command'].some(k => tc.name.toLowerCase().includes(k));
               const filePath = tc.input.file_path || tc.input.path || 'file';
               

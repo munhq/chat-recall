@@ -89,6 +89,12 @@ const isDeviceVisit = window.location.pathname === '/device';
  *  would send the browser back to authorize, which sends it back here. */
 const isConsentVisit = window.location.pathname.replace(/\/+$/, '') === '/consent';
 
+/** Opens the page of a signed-in visitor. The app opens with its team already picked. */
+async function openSignedIn() {
+  if (!isConsentVisit && !isDeviceVisit) await (await import('./services/api')).chooseFirstTeam();
+  render(signedInPage());
+}
+
 /** The page a signed-in visitor of this path sees. */
 function signedInPage() {
   if (isConsentVisit) return <ConsentPage />;
@@ -130,7 +136,7 @@ if (isCloud()) {
   void isSignedIn().then((signedIn) => {
     if (signedIn) {
       if (resumeAuthorizeIfPending()) return;
-      render(signedInPage());
+      void openSignedIn();
     } else {
       // Both sign-in paths land here: the embedded email form keeps the URL, and
       // a social round trip comes back to '/app' carrying the same query
@@ -138,7 +144,7 @@ if (isCloud()) {
       // the URL at this point, so one check covers both.
       const after = () => {
         if (resumeAuthorizeIfPending()) return;
-        render(signedInPage());
+        void openSignedIn();
       };
       render(<AuthPage onSuccess={after} />);
     }

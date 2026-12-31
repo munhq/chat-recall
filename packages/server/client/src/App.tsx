@@ -42,8 +42,7 @@ import {
   getCapabilities,
   getEntitlement,
   getMe, getTeamActivity,
-  setActiveTeam,
-  getActiveTeam,
+  pickTeam,
   type ServerCapabilities,
   type SessionInfo,
   type SearchResult,
@@ -197,9 +196,7 @@ function AppInner() {
     // stale slug (removed from that team) would otherwise 403 every data route.
     // Keep a still-valid selection; else fall back to the first membership.
     void getMe().then((me) => {
-      const slugs = me.teams.map((t) => t.team_slug);
-      const cur = getActiveTeam();
-      if (!cur || !slugs.includes(cur)) setActiveTeam(me.teams[0]?.team_slug ?? null);
+      pickTeam(me);
       setIsOperator(me.isOperator === true);
       setIsDemo(me.demo === true);
     }).catch(() => { setIsOperator(false); });

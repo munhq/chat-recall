@@ -2370,6 +2370,20 @@ export async function getMe(): Promise<MeInfo> {
   return await res.json();
 }
 
+/** Keep the stored team while the user is still a member of it, and take the first membership otherwise. */
+export function pickTeam(me: MeInfo): void {
+  const slugs = me.teams.map((t) => t.team_slug);
+  const stored = getActiveTeam();
+  if (!stored || !slugs.includes(stored)) setActiveTeam(slugs[0] ?? null);
+}
+
+/** Pick the team before the first page asks for data: the server answers 400 to a member of several teams who names
+ *  none. A browser that already holds a team asks nothing here. */
+export async function chooseFirstTeam(): Promise<void> {
+  if (getActiveTeam()) return;
+  try { pickTeam(await getMe()); } catch { /* The app opens, and each page shows its own error. */ }
+}
+
 /** Create a personal workspace (team == tenant). Used by first-run onboarding.
  *  The server derives the slug from the name; returns { slug, name, role }. */
 export async function createTeam(name: string): Promise<{ slug: string; name: string; role: string }> {
