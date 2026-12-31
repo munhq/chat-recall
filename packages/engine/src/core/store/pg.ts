@@ -138,6 +138,13 @@ const TX_HOOKS = new AsyncLocalStorage<CommitHook[]>();
 const MOVES_AT_ONCE = 4;
 /** A staged part of a session that changed in this time belongs to a rebuild that is still arriving. */
 const REBUILD_ARRIVES_MS = 60 * 60 * 1000;
+/**
+ * A row of raw_sessions that holds an archive. A restore of the database in
+ * November 2026 left out the columns of the object keys, and its rows have
+ * neither a key nor bytes. Such a row counts as no archive, so that a sync
+ * stores the archive again (issue #94).
+ */
+const HAS_ARCHIVE = `(object_key <> '' OR gz IS NOT NULL)`;
 /** The archive bytes that one statement of rawSessions sends. */
 const RAW_BATCH_BYTES = 8 * 1024 * 1024;
 
@@ -3100,7 +3107,7 @@ export class PgStore implements StorageDriver {
     const out = new Map<string, { size: number; mtime: number; project_id: string }>();
     if (sessionIds.length === 0) return out;
     const rows = await this.q(
-      `SELECT session_id, size, mtime, project_id FROM raw_sessions WHERE tenant=$1 AND session_id = ANY($2)`,
+      `SELECT session_id, size, mtime, project_id FROM raw_sessions WHERE tenant=$1 AND session_id = ANY($2) AND ${HAS_ARCHIVE}`,
       [this.t, sessionIds]);
     for (const r of rows) out.set(r.session_id, { size: Number(r.size), mtime: Number(r.mtime), project_id: r.project_id });
     return out;
@@ -3123,7 +3130,7 @@ export class PgStore implements StorageDriver {
     // read happens here; `null` means it did and there is no row.
     const existing = known !== undefined
       ? known
-      : await this.one(`SELECT size, mtime, project_id FROM raw_sessions WHERE tenant=$1 AND session_id=$2`, [this.t, sessionId]);
+      : await this.one(`SELECT size, mtime, project_id FROM raw_sessions WHERE tenant=$1 AND session_id=$2 AND ${HAS_ARCHIVE}`, [this.t, sessionId]);
     if (existing) {
       // Fill a missing project id even when the capture is unchanged/shrunk, so a
       // legacy archive becomes self-sufficient the next time it's re-synced.
@@ -3172,6 +3179,7 @@ export class PgStore implements StorageDriver {
     // Nothing a request supplies reaches it.
     let objectKey = 'objectKey' in src ? src.objectKey : '';
     const gz = 'gz' in src ? src.gz : null;
+    if (!gz && !objectKey) throw new Error(`the archive of session ${sessionId} has no bytes and no object key`);
     if (gz) {
       const objects = getObjectStore();
       // A small archive of an ingest is committed in its row first; see ROW_FIRST_MAX_BYTES.
@@ -3227,6 +3235,7 @@ export class PgStore implements StorageDriver {
     return this.replaceRawRow(sessionId, read, null, objectKey, size());
   }
   private async replaceRawRow(sessionId: string, read: { size: number; mtime: number }, gz: Buffer | null, objectKey: string, uncompressedSize: number): Promise<boolean> {
+    if (!gz && !objectKey) throw new Error(`the repaired archive of session ${sessionId} has no bytes and no object key`);
     const written = await runUnrestricted(() => this.q(
       `WITH prev AS (
          SELECT object_key FROM raw_sessions WHERE tenant=$1 AND session_id=$2
@@ -3241,11 +3250,11 @@ export class PgStore implements StorageDriver {
     return written.length > 0;
   }
   async rawSessionRow(sessionId: string): Promise<{ tool: string; mtime: number; size: number; project_id: string; project_path: string } | null> {
-    const r = await this.one(`SELECT tool, mtime, size, project_id, project_path FROM raw_sessions WHERE tenant=$1 AND session_id=$2`, [this.t, sessionId]);
+    const r = await this.one(`SELECT tool, mtime, size, project_id, project_path FROM raw_sessions WHERE tenant=$1 AND session_id=$2 AND ${HAS_ARCHIVE}`, [this.t, sessionId]);
     return r ? { tool: r.tool, mtime: Number(r.mtime), size: Number(r.size), project_id: r.project_id ?? '', project_path: r.project_path ?? '' } : null;
   }
   async rawSessionSource(sessionId: string) {
-    const r = await this.one(`SELECT tool, mtime, size, gz, object_key, captured_at, project_id, project_path FROM raw_sessions WHERE tenant=$1 AND session_id=$2`, [this.t, sessionId]);
+    const r = await this.one(`SELECT tool, mtime, size, gz, object_key, captured_at, project_id, project_path FROM raw_sessions WHERE tenant=$1 AND session_id=$2 AND ${HAS_ARCHIVE}`, [this.t, sessionId]);
     if (!r) return null;
     const objects = r.object_key ? getObjectStore() : null;
     if (r.object_key && !objects) throw new Error(`session ${sessionId} is archived in object storage, which this server has no configuration for`);
@@ -3261,7 +3270,7 @@ export class PgStore implements StorageDriver {
   // Primary: fetching a raw archived session is re-processing-adjacent (and may
   // run right after a sync writes it), so keep it strongly consistent.
   async getRawSession(sessionId: string): Promise<{ tool: string; mtime: number; size: number; gz: Buffer; captured_at: number; project_id: string; project_path: string } | null> {
-    const r = await this.one(`SELECT tool, mtime, size, gz, object_key, captured_at, project_id, project_path FROM raw_sessions WHERE tenant=$1 AND session_id=$2`, [this.t, sessionId]);
+    const r = await this.one(`SELECT tool, mtime, size, gz, object_key, captured_at, project_id, project_path FROM raw_sessions WHERE tenant=$1 AND session_id=$2 AND ${HAS_ARCHIVE}`, [this.t, sessionId]);
     if (!r) return null;
     // Reaching this line means RLS admitted the row, which is the whole
     // authorization check: object storage has no policies, and the key that
@@ -3283,7 +3292,7 @@ export class PgStore implements StorageDriver {
         `SELECT session_id, tool, mtime, size, gz, object_key, project_id, project_path, ord::int AS ord, before + bytes < total AS more
            FROM (SELECT r.*, i.ord, b.bytes, sum(b.bytes) OVER (ORDER BY i.ord) - b.bytes AS before, sum(b.bytes) OVER () AS total
                    FROM unnest($2::text[]) WITH ORDINALITY AS i(id, ord)
-                   JOIN raw_sessions r ON r.tenant=$1 AND r.session_id=i.id
+                   JOIN raw_sessions r ON r.tenant=$1 AND r.session_id=i.id AND ${HAS_ARCHIVE}
                   CROSS JOIN LATERAL (SELECT 1 + COALESCE(octet_length(r.gz), 0) AS bytes) b) sized
           WHERE before < $3 ORDER BY ord`,
         [this.t, sessionIds.slice(from), RAW_BATCH_BYTES]);
@@ -3317,7 +3326,7 @@ export class PgStore implements StorageDriver {
          FROM raw_sessions r
          LEFT JOIN content_cache c ON c.tenant=r.tenant AND c.id=r.session_id AND c.source_type='session'
          LEFT JOIN tails t ON t.sid=r.session_id
-        WHERE r.tenant=$1 AND (
+        WHERE r.tenant=$1 AND (r.object_key <> '' OR r.gz IS NOT NULL) AND (
               r.check_version <> $2
            OR EXISTS (SELECT 1 FROM compute_cache d WHERE d.tenant=r.tenant AND d.session_id=r.session_id
                          AND d.kind IN ('diff','markers') AND d.computed_at > r.checked_at)
@@ -3368,7 +3377,7 @@ export class PgStore implements StorageDriver {
   }
 
   async listRawSessionVersions(): Promise<Array<{ session_id: string; mtime: number; size: number }>> {
-    const rows = await this.qrWide(`SELECT session_id, mtime, size FROM raw_sessions WHERE tenant=$1`, [this.t],
+    const rows = await this.qrWide(`SELECT session_id, mtime, size FROM raw_sessions WHERE tenant=$1 AND ${HAS_ARCHIVE}`, [this.t],
       { session_id: 'text', mtime: 'number', size: 'number' });
     return rows.map((r: any) => ({ session_id: r.session_id, mtime: Number(r.mtime), size: Number(r.size) }));
   }
@@ -3456,7 +3465,7 @@ export class PgStore implements StorageDriver {
     const rows = await this.qr(
       `SELECT c.id FROM content_cache c
        WHERE c.tenant=$1 AND c.source_type='session' AND c.mtime >= $2
-         AND NOT EXISTS (SELECT 1 FROM raw_sessions r WHERE r.tenant=$1 AND r.session_id = c.id)
+         AND NOT EXISTS (SELECT 1 FROM raw_sessions r WHERE r.tenant=$1 AND r.session_id = c.id AND (r.object_key <> '' OR r.gz IS NOT NULL))
          AND NOT EXISTS (SELECT 1 FROM sync_intents i
                          WHERE i.tenant=$1 AND i.kind='recheck_session' AND i.name = c.id
                            AND i.created_at >= c.mtime)

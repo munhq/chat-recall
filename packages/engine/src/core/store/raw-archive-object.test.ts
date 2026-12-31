@@ -98,6 +98,40 @@ class MemoryObjects implements RawObjectStore {
     expect(Buffer.compare(got!.gz, newer)).toBe(0);
   });
 
+  // The restore of November 2026 made such rows: the size and the time are there, the bytes and the key are not.
+  test('a row with no bytes and no key is no archive, and the same capture fills it', async () => {
+    const id = 's-restored';
+    await sql.query(`INSERT INTO raw_sessions (tenant, session_id, tool, mtime, size, gz, object_key, captured_at) VALUES ($1,$2,'claude',1000,4096,NULL,'',1)`, [TENANT, id]);
+    await sql.query(`INSERT INTO content_cache (tenant, id, source_type, content_json, mtime) VALUES ($1,$2,'session','{}',1000) ON CONFLICT DO NOTHING`, [TENANT, id]);
+    await sql.query(`DELETE FROM sync_intents WHERE tenant=$1 AND name=$2`, [TENANT, id]);
+    const listed = async () => (await store.listRawSessionVersions()).some((r: any) => r.session_id === id);
+    const checked = async () => (await store.rawSessionsToCheck('v-test')).some((r: any) => r.session_id === id);
+    const batch = async () => { const got: string[] = []; for await (const r of store.rawSessions([id, 's-round-trip'])) got.push(r.session_id); return got; };
+
+    expect(await store.getRawSession(id)).toBeNull();
+    expect(await store.rawSessionSource(id)).toBeNull();
+    expect(await store.rawSessionRow(id)).toBeNull();
+    expect((await store.rawSessionMetaMany([id])).size).toBe(0);
+    expect(await batch()).toEqual(['s-round-trip']);
+    expect(await listed()).toBe(false);
+    expect(await checked()).toBe(false);
+    expect(await store.listEnvelopesMissingRawArchive(0, 5000)).toContain(id);
+
+    expect(await store.putRawSession(id, 'claude', 1000, gz, 4096)).toBe('stored');
+    expect(Buffer.compare((await store.getRawSession(id))!.gz, gz)).toBe(0);
+    expect(await listed()).toBe(true);
+    expect(await checked()).toBe(true);
+    expect(await batch()).toEqual([id, 's-round-trip']);
+    expect(await store.listEnvelopesMissingRawArchive(0, 5000)).not.toContain(id);
+  });
+
+  test('a write with no bytes and no key is refused, and the stored archive stays', async () => {
+    await store.putRawSession('s-no-bytes', 'claude', 1000, gz, 100);
+    await expect(store.putRawSessionObject('s-no-bytes', 'claude', 2000, '', 200)).rejects.toThrow(/no bytes and no object key/);
+    await expect(store.putRawSession('s-no-bytes', 'claude', 2000, null as any, 200)).rejects.toThrow(/no bytes and no object key/);
+    expect(Buffer.compare((await store.getRawSession('s-no-bytes'))!.gz, gz)).toBe(0);
+  });
+
   test('purge removes the archive', async () => {
     await store.putRawSession('s-purge', 'claude', 1000, gz, 512);
     await store.purgeSession('s-purge');

@@ -522,6 +522,7 @@ export async function selfHealTenant(store: Store, opts: { sinceMs?: number; dry
           await store.enqueueSyncIntent({ kind: 'recheck_session', name: sid });
           recheckEnqueued++;
         }
+        log.info({ missing: missing.length, asked: recheckEnqueued }, 'self-heal: sessions with no archive on the server, and the collector is asked for them');
       }
     } catch (err) {
       if (isPoolEndedError(err)) {
