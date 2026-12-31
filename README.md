@@ -513,7 +513,7 @@ Two extension points, both registry-driven:
 
 ## Request budgets
 
-The check `request-budget` runs before each landing. It calls every endpoint, method, page and MCP tool of the server with 1 record and with 10,000 records. A landing stops when one of them is slower than 150 ms (p95), makes more queries with more records, is over another limit, gives an error or has no test call.
+The check `request-budget` runs on `main` each night, and desk opens an issue when it does not pass. Run it on a change with `desk try --only request-budget`. It calls every endpoint, method, page and MCP tool of the server with 1 record and with 10,000 records. The check fails when one of them is slower than 150 ms (p95), makes more queries with more records, is over another limit, gives an error or has no test call.
 
 Run the check on the runners:
 

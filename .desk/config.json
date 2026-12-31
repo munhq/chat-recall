@@ -353,7 +353,7 @@
     {
       "name": "request-budget",
       "command": "sh scripts/request-budget.sh",
-      "stage": "land",
+      "stage": "nightly",
       "timeoutMinutes": 20,
       "resources": { "cpu": 4, "memory": "8Gi" },
       "paths": [
