@@ -178,11 +178,12 @@ router.post('/teams', async (req, res) => {
 // JWT-only `/api/teams/:slug/shares` removal recorded below.
 
 router.post('/teams/:slug/tokens', sensitiveLimiter, async (req, res) => {
+  const slug = String(req.params.slug);
   const user = await requireUser(req, res);
   if (!user) return;
   const cp = await createControlPlane();
   try {
-    if (!(await cp.roleOf(user.sub, req.params.slug))) {
+    if (!(await cp.roleOf(user.sub, slug))) {
       return res.status(403).json({ error: 'not a member' });
     }
     const deviceId = (req.body?.device_id || 'default').slice(0, 64);
@@ -209,9 +210,9 @@ router.post('/teams/:slug/tokens', sensitiveLimiter, async (req, res) => {
     // tokens do not count, so retiring a machine frees its slot.
     // The ceiling is a plan limit (tenantLimits().maxMachines): two on Free,
     // none on a trial or a paid plan, and none when billing is off (self-host).
-    const FREE_DEVICES = (await tenantLimits(req.params.slug)).maxMachines;
+    const FREE_DEVICES = (await tenantLimits(slug)).maxMachines;
     if (FREE_DEVICES !== null) {
-      const existing = (await cp.listAgentTokens(req.params.slug))
+      const existing = (await cp.listAgentTokens(slug))
         .filter((t) => !t.revoked)
         .map((t) => t.deviceId);
       if (!existing.includes(deviceId) && existing.length >= FREE_DEVICES) {
@@ -225,8 +226,8 @@ router.post('/teams/:slug/tokens', sensitiveLimiter, async (req, res) => {
       }
     }
 
-    const token = await cp.mintAgentToken(req.params.slug, deviceId, user.sub);
-    res.json({ token, tenant_slug: req.params.slug, device_id: deviceId, note: 'shown once' });
+    const token = await cp.mintAgentToken(slug, deviceId, user.sub);
+    res.json({ token, tenant_slug: slug, device_id: deviceId, note: 'shown once' });
   } finally { await cp.close(); }
 });
 
@@ -235,31 +236,34 @@ router.post('/teams/:slug/tokens', sensitiveLimiter, async (req, res) => {
 // A revoked token is history, so the default leaves it out; `?includeRevoked=1`
 // returns it for an operator who needs the full record.
 router.get('/teams/:slug/tokens', async (req, res) => {
+  const slug = String(req.params.slug);
   const user = await requireUser(req, res);
   if (!user) return;
   const cp = await createControlPlane();
   try {
-    if (!(await cp.roleOf(user.sub, req.params.slug))) {
+    if (!(await cp.roleOf(user.sub, slug))) {
       return res.status(403).json({ error: 'not a member' });
     }
     const includeRevoked = req.query.includeRevoked === '1';
-    res.json({ devices: await cp.listAgentTokens(req.params.slug, { includeRevoked }) });
+    res.json({ devices: await cp.listAgentTokens(slug, { includeRevoked }) });
   } finally { await cp.close(); }
 });
 
 // Revoke a device's sync token. The device keeps its local transcripts; it
 // just can't push to / read from this team until a new token is minted.
 router.delete('/teams/:slug/tokens/:deviceId', sensitiveLimiter, async (req, res) => {
+  const slug = String(req.params.slug);
+  const deviceId = String(req.params.deviceId);
   const user = await requireUser(req, res);
   if (!user) return;
   const cp = await createControlPlane();
   try {
-    if (!(await cp.roleOf(user.sub, req.params.slug))) {
+    if (!(await cp.roleOf(user.sub, slug))) {
       return res.status(403).json({ error: 'not a member' });
     }
-    const ok = await cp.revokeAgentToken(req.params.slug, req.params.deviceId);
+    const ok = await cp.revokeAgentToken(slug, deviceId);
     if (!ok) return res.status(404).json({ error: 'no active token for that device' });
-    res.json({ revoked: req.params.deviceId });
+    res.json({ revoked: deviceId });
   } finally { await cp.close(); }
 });
 
@@ -287,6 +291,7 @@ router.post('/tenants', sensitiveLimiter, async (req, res) => {
 });
 
 router.post('/tenants/:slug/tokens', sensitiveLimiter, async (req, res) => {
+  const slug = String(req.params.slug);
   if (!(await adminOk(req, res))) return;
   const deviceId = (req.body?.device_id || 'default').slice(0, 64);
   const email = typeof req.body?.email === 'string' ? req.body.email.trim() : '';
@@ -297,14 +302,14 @@ router.post('/tenants/:slug/tokens', sensitiveLimiter, async (req, res) => {
       // A token with an owner writes as that member, so the seeder's sessions,
       // messages and decisions appear in the member's web session. An email
       // that is not in THIS tenant must not mint a token that nothing owns.
-      const memberSub = await cp.memberSubByEmail(req.params.slug, email);
+      const memberSub = await cp.memberSubByEmail(slug, email);
       if (!memberSub) {
         return res.status(404).json({ error: 'no member with that email in this tenant' });
       }
       userSub = memberSub;
     }
-    const token = await cp.mintAgentToken(req.params.slug, deviceId, userSub);
-    res.json({ token, tenant_slug: req.params.slug, device_id: deviceId, note: 'shown once — store it' });
+    const token = await cp.mintAgentToken(slug, deviceId, userSub);
+    res.json({ token, tenant_slug: slug, device_id: deviceId, note: 'shown once — store it' });
   } finally { await cp.close(); }
 });
 
@@ -317,11 +322,12 @@ router.post('/tenants/:slug/tokens', sensitiveLimiter, async (req, res) => {
 // the same answer without a Keycloak login. Same rows, same shape, and the
 // same default: the connected devices. `?includeRevoked=1` adds the history.
 router.get('/tenants/:slug/tokens', async (req, res) => {
+  const slug = String(req.params.slug);
   if (!(await adminOk(req, res))) return;
   const cp = await createControlPlane();
   try {
     const includeRevoked = req.query.includeRevoked === '1';
-    res.json({ devices: await cp.listAgentTokens(req.params.slug, { includeRevoked }) });
+    res.json({ devices: await cp.listAgentTokens(slug, { includeRevoked }) });
   } finally { await cp.close(); }
 });
 
@@ -333,12 +339,14 @@ router.get('/tenants/:slug/tokens', async (req, res) => {
 // the seeder minted; the visitor's browser must never see another machine's
 // name in the device list.
 router.delete('/tenants/:slug/tokens/:deviceId', sensitiveLimiter, async (req, res) => {
+  const slug = String(req.params.slug);
+  const deviceId = String(req.params.deviceId);
   if (!(await adminOk(req, res))) return;
   const cp = await createControlPlane();
   try {
-    const ok = await cp.revokeAgentToken(req.params.slug, req.params.deviceId);
+    const ok = await cp.revokeAgentToken(slug, deviceId);
     if (!ok) return res.status(404).json({ error: 'no active token for that device' });
-    res.json({ revoked: req.params.deviceId });
+    res.json({ revoked: deviceId });
   } finally { await cp.close(); }
 });
 

@@ -140,7 +140,7 @@ function trustedOrigins(): string[] {
 }
 
 /** The options of the instance, from `@munhq/auth` and `@munhq/mcp-kit`. */
-export function authOptions(database: pg.Pool) {
+export function authOptions(database: pg.Pool): BetterAuthOptions {
   const a = authKit();
   const m = mcpKit();
   const shared = redis();
@@ -313,7 +313,7 @@ export async function verifyMcpBearer(headers: HeaderSource): Promise<McpGrant |
   try {
     const payload = await verifyJwsAccessToken(token, {
       // The keys come from the instance itself: no HTTP round trip to our own /jwks.
-      jwksFetch: async () => (await auth.api.getJwks()) as never,
+      jwksFetch: async () => (await (auth.api as unknown as { getJwks: () => Promise<unknown> }).getJwks()) as never,
       jwksCacheKey: auth,
       verifyOptions: { issuer: authIssuer(), audience: mcpResourceUrl() },
     });

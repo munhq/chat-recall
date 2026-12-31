@@ -570,13 +570,13 @@ router.get('/asks', handle(async (req, res, store) => {
  * it takes part in, which is what the dashboard has in hand.
  */
 router.get('/thread/:threadId', handle(async (req, res, store) => {
-  res.json({ messages: await store.listThread(actor(req), req.params.threadId) });
+  res.json({ messages: await store.listThread(actor(req), String(req.params.threadId)) });
 }));
 
 // Registered last: `/:address` would otherwise also match the fixed paths.
 router.get('/:address', handle(async (req, res, store) => {
   const owner = actor(req);
-  const session = await resolveOne(store, owner, req.params.address);
+  const session = await resolveOne(store, owner, String(req.params.address));
   const n = req.query.messages ? parseInt(String(req.query.messages), 10) : 20;
   const messages = await store.listSessionMessages(owner, session.sessionId, Number.isFinite(n) ? n : 20);
   res.json({ session: (await withAsks(store, owner, await withCards(store, [session])))[0], messages });

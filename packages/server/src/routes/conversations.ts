@@ -414,7 +414,7 @@ router.get('/outcome-summary', async (req, res) => {
 // tool calls. Optional ?file=<absolute path> narrows to one file.
 router.get('/:id/diff', async (req, res) => {
   try {
-    const { id } = req.params;
+    const id = String(req.params.id);
     const fileFilter = (req.query.file as string | undefined)?.trim() || undefined;
 
     // SaaS read pattern: never block on compute. Serve fresh → stale → 202.
@@ -491,7 +491,7 @@ router.get('/:id/diff', async (req, res) => {
 // Git commits (across all detected repos) that landed during the session window.
 router.get('/:id/commits', async (req, res) => {
   try {
-    const { id } = req.params;
+    const id = String(req.params.id);
     const resolved = await resolveSessionForBadge(id);
 
     // Fresh hit
@@ -532,7 +532,7 @@ router.get('/:id/commits', async (req, res) => {
 // doesn't re-run extractTurns + replaySession + getSessionCommits.
 router.get('/:id/outcome', async (req, res) => {
   try {
-    const { id } = req.params;
+    const id = String(req.params.id);
 
     // SaaS-correct read path:
     //   1. Cache hit at current mtime → serve immediately.
@@ -1059,7 +1059,7 @@ function classifyOne(
 
 router.get('/:id/outcome/badge', async (req, res) => {
   try {
-    const { id } = req.params;
+    const id = String(req.params.id);
     // Server mode: badges come from the synced session_outcome_cache rows —
     // there's no file to stat or tail-scan.
     if (isServerMode()) {
@@ -1234,7 +1234,7 @@ async function setCachedMarkers(id: string, mtime: number, data: MarkersPayload)
 // repeated list scrolls don't re-walk the same transcript.
 router.get('/:id/markers', async (req, res) => {
   try {
-    const { id } = req.params;
+    const id = String(req.params.id);
 
     // Resolve mtime from the badge resolver — same source-of-truth that
     // the outcome cache uses, so freshness checks match across endpoints.
@@ -1355,7 +1355,7 @@ router.get('/:id/markers', async (req, res) => {
 // GET /api/conversations/:id/related
 router.get('/:id/related', async (req, res) => {
   try {
-    const { id } = req.params;
+    const id = String(req.params.id);
     const related = await getRelatedItems(id);
     res.json(related);
   } catch (error) {
@@ -1369,7 +1369,7 @@ router.get('/:id/related', async (req, res) => {
 // GET /api/conversations/:id/metadata
 router.get('/:id/metadata', async (req, res) => {
   try {
-    const { id } = req.params;
+    const id = String(req.params.id);
     const metadata = await getSessionMetadata(id);
     if (!metadata) {
       return res.status(404).json({ error: 'Session metadata not found' });
@@ -1573,7 +1573,7 @@ router.patch('/:id', async (req, res) => {
 // session's full message count. `hasMore` flags pagination state.
 router.get('/:id', async (req, res) => {
   try {
-    const { id } = req.params;
+    const id = String(req.params.id);
     const offset = Math.max(0, parseInt(req.query.offset as string) || 0);
     const limitRaw = req.query.limit !== undefined ? parseInt(req.query.limit as string) : NaN;
     // limit=0 is an explicit "no slice"; otherwise default to 500. The
@@ -1776,7 +1776,7 @@ router.get('/:id', async (req, res) => {
 // the id went into the metric label and the span name.
 router.get('/:id/raw', requireLocalMode, async (req, res) => {
   try {
-    const { id } = req.params;
+    const id = String(req.params.id);
 
     // Codex — JSONL stream from ~/.codex/sessions/YYYY/MM/DD/.
     if (id.startsWith('codex_')) {
