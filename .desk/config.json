@@ -33,7 +33,7 @@
     {
       "repo": "munhq/desk",
       "path": ".desk/workflows/request-budget",
-      "at": 1176,
+      "at": 1312,
       "subpath": "workflows/request-budget"
     }
   ],
@@ -241,7 +241,10 @@
     {
       "name": "data-policy",
       "command": "sh scripts/data-policy-packages.sh && sh scripts/data-policy.sh",
-      "resources": { "cpu": 1, "memory": "2Gi" },
+      "resources": {
+        "cpu": 1,
+        "memory": "2Gi"
+      },
       "deskToken": "read",
       "secrets": {
         "NODE_AUTH_TOKEN": "npmtoken"
@@ -360,7 +363,10 @@
       "command": "sh scripts/request-budget.sh",
       "stage": "nightly",
       "timeoutMinutes": 20,
-      "resources": { "cpu": 4, "memory": "8Gi" },
+      "resources": {
+        "cpu": 4,
+        "memory": "8Gi"
+      },
       "paths": [
         "package.json",
         "package-lock.json",
