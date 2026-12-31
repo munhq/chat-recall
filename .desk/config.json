@@ -329,7 +329,7 @@
     },
     {
       "name": "ingest-memory",
-      "command": "sh scripts/ci-install.sh && node scripts/ingest-memory-test.mjs --heap 128 --sizes 20",
+      "command": "sh scripts/check-ingest-memory.sh",
       "secrets": {
         "NODE_AUTH_TOKEN": "npmtoken"
       },
@@ -345,6 +345,9 @@
         "packages/server/src/routes/sync.ts",
         "packages/cli/src/raw-archive-parts.ts",
         "scripts/ingest-memory-test.mjs",
+        "scripts/check-ingest-memory.sh",
+        "BUCK",
+        "package-lock.json",
         "test/request-budget/postgres.mjs",
         "test/request-budget/tools/**",
         ".desk/config.json"

@@ -1,11 +1,12 @@
 // The memory test of the ingest: a chat that is larger than the heap goes through the real path, and the peak of the
 // memory stays under one fixed number for each size.
 //
-//   node scripts/ingest-memory-test.mjs --heap 128 --sizes 50,500 [--limit 400]
+//   node scripts/ingest-memory-test.mjs --heap 128 --sizes 50,500 [--limit 400] [--tools <folder>]
 //
 //   --heap    the heap of the collector and of the server, in MB (`--max-old-space-size`)
 //   --sizes   the sizes of the chat, in MB of JSONL
 //   --limit   the peak of the resident memory that each process stays under, in MB. It is one number for all the sizes.
+//   --tools   a folder that test/postgres-tools.mjs made. Without it, the test installs PostgreSQL itself.
 //
 // For each size, a new collector process and a new server process start with this heap:
 //
@@ -260,11 +261,11 @@ async function start(name, heap, env) {
 }
 
 async function main() {
-  const { values } = parseArgs({ options: { heap: { type: 'string', default: '128' }, sizes: { type: 'string', default: '50,500' }, limit: { type: 'string', default: '400' } } });
+  const { values } = parseArgs({ options: { heap: { type: 'string', default: '128' }, sizes: { type: 'string', default: '50,500' }, limit: { type: 'string', default: '400' }, tools: { type: 'string' } } });
   const [heap, limit] = [Number(values.heap), Number(values.limit)];
   const sizes = values.sizes.split(',').map(Number);
   if (!(heap > 0) || !(limit > 0) || !sizes.length || !sizes.every((s) => s > 0)) {
-    console.error('use: node scripts/ingest-memory-test.mjs --heap <MB> --sizes <MB>,<MB> [--limit <MB>]');
+    console.error('use: node scripts/ingest-memory-test.mjs --heap <MB> --sizes <MB>,<MB> [--limit <MB>] [--tools <folder>]');
     process.exit(2);
   }
 
@@ -276,10 +277,12 @@ async function main() {
   try {
     const run = (command, args) => execFileSync(command, args, { cwd: ROOT, stdio: ['ignore', 'inherit', 'inherit'] });
     run('npx', ['tsc', '-b', 'packages/server', 'packages/cli']);
-    for (const name of ['package.json', 'package-lock.json']) copyFileSync(join(ROOT, 'test/request-budget/tools', name), join(work, name));
-    run('npm', ['ci', '--prefix', work, '--no-audit', '--no-fund', '--ignore-scripts', '--loglevel=error']);
-    run(process.execPath, [join(work, 'node_modules/@embedded-postgres/linux-x64/scripts/hydrate-symlinks.js')]);
-    Object.assign(process.env, { REQUEST_BUDGET_TOOLS: work, REQUEST_BUDGET_APP: ROOT });
+    if (!values.tools) {
+      for (const name of ['package.json', 'package-lock.json']) copyFileSync(join(ROOT, 'test/request-budget/tools', name), join(work, name));
+      run('npm', ['ci', '--prefix', work, '--no-audit', '--no-fund', '--ignore-scripts', '--loglevel=error']);
+      run(process.execPath, [join(work, 'node_modules/@embedded-postgres/linux-x64/scripts/hydrate-symlinks.js')]);
+    }
+    Object.assign(process.env, { REQUEST_BUDGET_TOOLS: values.tools ?? work, REQUEST_BUDGET_APP: ROOT });
     const { connect, startPostgres } = await import('../test/request-budget/postgres.mjs');
     const pg = await startPostgres();
     stops.push(() => pg.stop());
