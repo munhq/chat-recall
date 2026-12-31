@@ -34,3 +34,30 @@ test('lists api-claude and api-codex and opens their 2 messages in order', async
   // compares the order the person reads, not just the presence of both.
   expect(await page.getByTestId('session-message-body').allInnerTexts()).toEqual([QUESTION, ANSWER]);
 });
+
+test('a session that a reboot stopped shows how to open it, until it starts again', async ({ page }) => {
+  await page.goto('/');
+  await page.waitForLoadState('networkidle');
+  const sessionId = `e2e115-${Date.now()}`;
+  const event = async (name: string) => {
+    const res = await page.request.post('/api/live-sessions/event', {
+      data: { sessionId, event: name, label: sessionId, cwd: '/home/user/code/example-app', pane: 'zellij work' },
+    });
+    expect(res.status(), await res.text()).toBeLessThan(300);
+  };
+  await event('SessionStart');
+  const stopped = await page.request.post('/api/live-sessions/stopped', { data: { sessionIds: [sessionId] } });
+  expect(await stopped.json()).toEqual({ stopped: 1 });
+
+  await page.goto('/?view=sessions');
+  const row = page.getByTestId('stopped-plate').locator('tr').filter({ hasText: sessionId });
+  await expect(row).toBeVisible({ timeout: 10_000 });
+  await expect(row).toContainText('zellij work');
+  await expect(row.getByRole('button', { name: 'Copy command' }))
+    .toHaveAttribute('title', `cd '/home/user/code/example-app' && claude --resume ${sessionId}`);
+
+  await event('SessionStart');
+  await page.getByTestId('sessions-refresh').click();
+  await expect(row).toHaveCount(0);
+  await event('SessionEnd');
+});

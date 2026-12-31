@@ -3539,6 +3539,64 @@ program
   });
 
 program
+  .command('revive')
+  .description('Open the AI sessions that a reboot stopped, each in its earlier Zellij or tmux pane')
+  .option('--list', 'Show the stopped sessions and open nothing')
+  .option('--dry-run', 'Show the command for each pane and open nothing')
+  .option('--into <multiplexer>', 'Open the sessions of plain terminals in a new zellij or tmux session')
+  .option('--forget [session]', 'Remove one stopped session (or all of them) from the list, and open nothing')
+  .action(async (opts: { list?: boolean; dryRun?: boolean; into?: string; forget?: string | boolean }) => {
+    const { sweepRecords } = await import('./pane-record.js');
+    const { agentLine, attachLine, placeOf, planRevive, quote, runRevive } = await import('./revive.js');
+    const { into } = opts;
+    if (into !== undefined && into !== 'zellij' && into !== 'tmux') {
+      console.error(chalk.red('--into takes zellij or tmux.'));
+      process.exit(1);
+    }
+    const { stopped, running } = sweepRecords();
+    if (!stopped.length) {
+      console.log('No stopped sessions.');
+      console.log(chalk.dim(`${running.length} session${running.length === 1 ? '' : 's'} open in a pane now.`));
+      return;
+    }
+    if (opts.forget) {
+      const { recallTarget } = await import('@chat-recall/engine/core/remote-target.js');
+      const { forgetPane } = await import('./pane-sweep.js');
+      const which = opts.forget === true ? stopped : stopped.filter((r) => r.sessionId.startsWith(opts.forget as string));
+      if (!which.length) {
+        console.error(chalk.red(`No stopped session starts with ${opts.forget}.`));
+        process.exit(1);
+      }
+      for (const r of which) await forgetPane(r, recallTarget());
+      console.log(`Removed ${which.length} session${which.length === 1 ? '' : 's'} from the list. The conversations stay.`);
+      return;
+    }
+    const plan = planRevive(stopped, { into });
+    if (opts.list || opts.dryRun) {
+      for (const r of stopped) {
+        console.log(`${chalk.bold(placeOf(r))}  ${r.tool}  ${r.cwd}`);
+        console.log(chalk.dim(`  ${opts.dryRun ? agentLine(r) ?? 'no command' : r.sessionId}`));
+      }
+    } else {
+      for (const r of await runRevive(plan)) {
+        if (r.error) {
+          console.error(chalk.red(`Could not open ${r.kind} ${r.name}: ${r.error}`));
+          process.exitCode = 1;
+        } else {
+          console.log(chalk.green(`Opened ${r.records.length} session${r.records.length === 1 ? '' : 's'} in ${r.kind} ${r.name}.`) + ` Run: ${attachLine(r)}`);
+        }
+      }
+    }
+    if (plan.terminals.length) {
+      console.log('These ran in a plain terminal. Run each command in its folder, or use --into zellij or --into tmux:');
+      for (const r of plan.terminals) console.log(`  cd ${quote(r.cwd)} && ${agentLine(r)}`);
+    }
+    for (const f of plan.failed) {
+      console.error(chalk.yellow(`Not opened: ${f.record.sessionId}. Reason: ${f.reason}.`));
+    }
+  });
+
+program
   .command('install-hooks')
   .description('Install the chat-recall hooks into every Claude profile (init does this; use this to change which hooks run)')
   .option('--uninstall', 'Remove the hooks, and keep them out when the MCP server starts')

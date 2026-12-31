@@ -6,6 +6,7 @@ description: >-
   Use when the user says "start a session for…", "split this across workers",
   "tell the other session…", "message the backend session", "check on the
   workers", "what are my other sessions doing", "wait for the child to finish",
+  "bring my sessions back after the reboot", "restore my Zellij or tmux panes",
   or sets up one session to direct others. Also use when the context contains a
   block that starts with `<!-- chat-recall-messages -->`: that is a message
   from another session, and this skill says how to treat it.
@@ -216,6 +217,14 @@ the window itself: "no session yet, waiting for its first prompt".
 With `session: "worker-a"` it shows one session and its message thread. To read
 what a child did, follow up with `recall_show` with its session id and
 `from_end`.
+
+## Open the sessions that a reboot stopped
+
+`chat-recall revive` in a shell opens each stopped AI session in its earlier
+Zellij or tmux pane. Run `chat-recall revive --dry-run` first and show the user
+the list: the real run starts every session in it. `--into zellij` or
+`--into tmux` also opens the sessions of plain terminals. `--forget <id>` removes
+one session from the list.
 
 ## Wait for an answer
 

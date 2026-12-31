@@ -2685,6 +2685,10 @@ export interface LiveSession {
   updatedAt: number;
   lastSeen: number | null;
   unread: number;
+  /** Where the session runs, such as `zellij work`. Null before its machine reports it. */
+  pane?: string | null;
+  /** When a reboot or a crash stopped it. Null when it runs, or when it ended by itself. */
+  stoppedAt?: number | null;
   waitingFor?: unknown[];
   owes?: unknown[];
 }
@@ -2718,6 +2722,14 @@ export async function getLiveSessions(opts: { includeEnded?: boolean; limit?: nu
   /* HTTP/2 carries no status text, so `${res.statusText}` is the empty string on
    * every deployed response and the message ended in a bare colon. */
   if (!res.ok) await throwForResponse(res, 'Could not load the live sessions');
+  const body = await res.json();
+  return Array.isArray(body.sessions) ? body.sessions : [];
+}
+
+/** The sessions that a reboot or a crash stopped and nobody opened again. */
+export async function getStoppedSessions(): Promise<LiveSession[]> {
+  const res = await fetchWithTimeout(`${API_BASE}/live-sessions${qs({ stopped: 'true', limit: 200 })}`);
+  if (!res.ok) await throwForResponse(res, 'Could not load the stopped sessions');
   const body = await res.json();
   return Array.isArray(body.sessions) ? body.sessions : [];
 }

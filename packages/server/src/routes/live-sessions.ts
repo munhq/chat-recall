@@ -12,7 +12,9 @@
  *   POST /api/live-sessions/event     {sessionId, event, cwd?, project?, take?, label?, parent?, doing?} → {session, messages}
  *   POST /api/live-sessions/wait      {sessionId, timeoutSecs?}        → {ended, messages}
  *   POST /api/live-sessions/register  {sessionId, label?, parent?, doing?} → {session}
+ *   POST /api/live-sessions/stopped   {sessionIds}                    → {stopped}  (the watch daemon reports them after a reboot)
  *   GET  /api/live-sessions?parent=&includeEnded=&limit=              → {sessions}
+ *   GET  /api/live-sessions?stopped=true                              → {sessions}  (a reboot stopped them, and nobody opened them again)
  *   GET  /api/live-sessions/:address?messages=                        → {session, messages}
  *   POST /api/live-sessions/messages  {from?, to, body, replyTo?, kind?, topic?} → {messages}
  *   GET  /api/live-sessions/asks                                      → {asks}  (open ask and blocked messages)
@@ -109,6 +111,16 @@ function projectOf(v: unknown): string | undefined {
   }
   return v;
 }
+
+/** Where a session runs, or undefined when the caller did not say. */
+function paneOf(v: unknown): string | undefined {
+  if (v === undefined || v === null || v === '') return undefined;
+  if (typeof v !== 'string' || v.length > 200) throw new HttpError(400, 'pane must be a line of at most 200 characters');
+  return v;
+}
+
+/** `chat-recall revive` keeps a stopped session for this time (RECORD_TTL_MS of the CLI). */
+const STOPPED_FOR_MS = 14 * 24 * 3600_000;
 
 /** What a message is about: `owner/repo#42`, or a task name. */
 const TOPIC = /^[A-Za-z0-9._/@:#+-]{1,200}$/;
@@ -303,7 +315,7 @@ router.post('/event', handle(async (req, res, store) => {
   const session = await store.upsertLiveSession({
     sessionId, ownerSub: owner, state, lastEvent: event,
     cwd: typeof cwd === 'string' && cwd ? cwd.slice(0, 1024) : undefined,
-    processKind, pid, project,
+    processKind, pid, project, pane: paneOf(req.body?.pane),
     ...reg,
   });
   const taken = take === true && state !== 'ended' ? await store.takeSessionMessages(owner, sessionId) : [];
@@ -357,9 +369,17 @@ router.post('/register', handle(async (req, res, store) => {
   res.json({
     session: await store.upsertLiveSession({
       sessionId, ownerSub: owner, cwd, processKind: kindOf(req.body?.kind), pid: pidOf(req.body?.pid),
-      project: projectOf(req.body?.project), ...reg,
+      project: projectOf(req.body?.project), pane: paneOf(req.body?.pane), ...reg,
     }),
   });
+}));
+
+/** The sessions that a reboot or a crash stopped on one machine. */
+router.post('/stopped', handle(async (req, res, store) => {
+  const ids: unknown = req.body?.sessionIds;
+  if (!Array.isArray(ids) || ids.length > 500) throw new HttpError(400, 'sessionIds must be a list of at most 500 session ids');
+  const known = ids.filter((id): id is string => typeof id === 'string' && SESSION_ID.test(id));
+  res.json({ stopped: await store.stopLiveSessions(actor(req), known) });
 }));
 
 /**
@@ -415,6 +435,7 @@ router.get('/', handle(async (req, res, store) => {
   const sessions = await store.listLiveSessions(owner, {
     parentSession,
     includeEnded: req.query.includeEnded === 'true' || req.query.includeEnded === '1',
+    stoppedSince: req.query.stopped === 'true' || req.query.stopped === '1' ? Date.now() - STOPPED_FOR_MS : undefined,
     limit: Number.isFinite(limit) ? limit : undefined,
   });
   res.json({ sessions: await withAsks(store, owner, await withCards(store, sessions)) });

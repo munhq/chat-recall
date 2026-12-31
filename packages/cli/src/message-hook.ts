@@ -13,6 +13,10 @@
  * message-hook-core.ts says what each run does. It is its own bundle and
  * imports only what one run needs, because it starts on every turn.
  *
+ * Each turn also writes which pane the session runs in (pane-record.ts), for
+ * `chat-recall revive` after a reboot. It needs no login.
+ * CHAT_RECALL_PANES=0 turns that off.
+ *
  * Silent on every failure. A hook that prints a stack trace into a turn is a
  * hook the user removes. CHAT_RECALL_MESSAGE_HOOK=0 turns it off.
  * CHAT_RECALL_MESSAGE_HOOK_DEBUG=1 writes the reason for each silent exit to
@@ -33,6 +37,8 @@ import {
   EMPTY_STATE, emptyOutput, isHookTool, normalizePayload, planRun, processKindOf, renderRun, renderWake, sessionIdOf,
   type HookPayload, type HookState, type HookTool,
 } from './message-hook-core.js';
+import { describePane, placeOf, readRecords, writeRecord, type PaneRecord } from './pane-record.js';
+import { savePane, sweepPanes } from './pane-sweep.js';
 
 /** State files of sessions that never reported their end are removed after a week. */
 const STATE_TTL_MS = 7 * 24 * 3600_000;
@@ -138,9 +144,48 @@ function projectOf(folder: string | undefined): string | undefined {
   try { return projectOfFolder(folder) ?? undefined; } catch { return undefined; }
 }
 
+// ── The pane of the session ─────────────────────────────────────────────────
+
+/** Write which pane this session runs in, and save the layout in a process of its own, so the turn does not wait for it. */
+function recordPane(payload: HookPayload, tool: HookTool): PaneRecord | null {
+  if (process.env.CHAT_RECALL_PANES === '0') return null;
+  if (payload.hook_event_name === 'SessionEnd' || payload.agent_id) return null;
+  try {
+    const sessionId = sessionIdOf(payload);
+    const record = sessionId ? describePane({
+      tool, sessionId, pid: process.ppid, cwd: typeof payload.cwd === 'string' ? payload.cwd : undefined,
+    }) : null;
+    if (record && (tool !== 'agy' || agyPaneShows(record))) {
+      writeRecord(record);
+      startPaneSave(record);
+      return record;
+    }
+    // A background session changes what the pane of its viewer shows.
+    startPaneSave(null);
+  } catch (e) { debug(`pane: ${e instanceof Error ? e.message : String(e)}`); }
+  return null;
+}
+
+/** One `agy` process runs its subagents too. A conversation with no row yet can be one, so it does not take a pane that has a session. */
+function agyPaneShows(record: PaneRecord): boolean {
+  const subagent = isAgySubagent(record.sessionId);
+  if (subagent !== undefined) return !subagent;
+  return !readRecords().some((r) => r.agent === record.agent && r.sessionId !== record.sessionId);
+}
+
+function startPaneSave(record: PaneRecord | null): void {
+  const entry = process.argv[1];
+  if (!entry) return;
+  const child = spawn(process.execPath, [entry, '--panes'], { detached: true, stdio: ['pipe', 'ignore', 'ignore'] });
+  child.on('error', () => { /* hook stays silent */ });
+  child.stdin.on('error', () => { /* the child is gone */ });
+  child.stdin.end(JSON.stringify({ record }));
+  child.unref();
+}
+
 // ── Turn hooks ──────────────────────────────────────────────────────────────
 
-async function turn(payload: HookPayload, target: Target, tool: HookTool): Promise<void> {
+async function turn(payload: HookPayload, target: Target, tool: HookTool, pane: PaneRecord | null): Promise<void> {
   setTimeout(() => process.exit(0), 6000).unref();
   const sessionId = sessionIdOf(payload);
   const state = sessionId ? readState(sessionId) : { ...EMPTY_STATE };
@@ -165,7 +210,8 @@ async function turn(payload: HookPayload, target: Target, tool: HookTool): Promi
     const r = await post<{ messages?: WireMessage[]; labels?: Record<string, string> }>(target, '/api/live-sessions/event', {
       sessionId: plan.sessionId, event: plan.event, cwd: plan.cwd, take: plan.take,
       project: projectOf(plan.cwd),
-      kind: processKindOf(tool, payload), pid: processPid(payload), ...link,
+      kind: processKindOf(tool, payload), pid: processPid(payload),
+      ...(pane ? { pane: placeOf(pane) } : {}), ...link,
     }, 4000);
     if (!r.body) return debug(`server answered HTTP ${r.status}`);
     messages = r.body.messages ?? [];
@@ -531,7 +577,7 @@ async function presence(payload: HookPayload, target: Target): Promise<number> {
  * session it shows changes, so a session that a `serve` process also reports
  * is marked `tui` (the store never lets another kind overwrite it).
  */
-async function report(payload: HookPayload, target: Target): Promise<number> {
+async function report(payload: HookPayload, target: Target, pane: PaneRecord | null): Promise<number> {
   const sessionId = sessionIdOf(payload);
   if (!sessionId) { debug('report: no session id'); return 0; }
   const r = await post(target, '/api/live-sessions/register', {
@@ -540,6 +586,7 @@ async function report(payload: HookPayload, target: Target): Promise<number> {
     cwd: typeof payload.cwd === 'string' && payload.cwd ? payload.cwd : undefined,
     pid: processPid(payload),
     project: projectOf(typeof payload.cwd === 'string' ? payload.cwd : undefined),
+    ...(pane ? { pane: placeOf(pane) } : {}),
   }, 4000).catch(() => null);
   if (!r || r.status !== 200) debug(`report: HTTP ${r?.status ?? 0}`);
   return 0;
@@ -571,20 +618,29 @@ async function main(): Promise<number> {
   let parsed: Record<string, unknown>;
   try { parsed = JSON.parse(raw) as Record<string, unknown>; } catch { debug('stdin is not JSON'); return 0; }
 
+  if (process.argv.includes('--panes')) {
+    const record = parsed.record as PaneRecord | null;
+    if (record) await savePane(record).catch((e) => debug(`pane: ${e instanceof Error ? e.message : String(e)}`));
+    await sweepPanes(recallTarget());
+    return 0;
+  }
+
   // The three modes of the opencode TUI plugin. They carry their own payload
   // (a presence id, the session the TUI shows, the ids it delivered), so they
   // run before the turn-hook mapping, which knows no event for them.
   if (process.argv.includes('--presence') || process.argv.includes('--report') || process.argv.includes('--ack')) {
+    const p = parsed as HookPayload;
+    const pane = process.argv.includes('--report') ? recordPane(p, toolArg) : null;
     const target = recallTarget();
     if (!target) { debug('no login: run `chat-recall login`'); return 0; }
-    const p = parsed as HookPayload;
     if (process.argv.includes('--presence')) return presence(p, target);
-    if (process.argv.includes('--report')) return report(p, target);
+    if (process.argv.includes('--report')) return report(p, target, pane);
     return acknowledge(p, target);
   }
 
   const payload = normalizePayload(toolArg, parsed, argValue('--event'));
   if (!payload) { debug(`${toolArg}: an event this hook does not handle`); return 0; }
+  const pane = process.argv.includes('--wait') ? null : recordPane(payload, toolArg);
   const target = recallTarget();
   if (!target) { debug('no login: run `chat-recall login`'); return 0; }
   if (process.argv.includes('--wait')) {
@@ -592,7 +648,7 @@ async function main(): Promise<number> {
       ? wait(payload, target, toolArg, process.argv.includes('--supervised'))
       : 0;
   }
-  await turn(payload, target, toolArg);
+  await turn(payload, target, toolArg, pane);
   return 0;
 }
 

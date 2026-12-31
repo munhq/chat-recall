@@ -3,6 +3,8 @@
 All notable changes are tracked here, newest first. Versioning follows [SemVer](https://semver.org).
 
 ## [Unreleased]
+### Added
+- **CLI: `chat-recall revive` opens your AI sessions again after a reboot** (munhq/chat-recall#115). The message hook records the pane, the folder, the profile and the conversation of each session. After a reboot the command builds each Zellij or tmux session again and opens each conversation in its earlier pane. It works for Claude Code, Codex, Antigravity, Cursor, OpenCode and pi. The Sessions page lists the sessions that a reboot stopped, with the command that opens each one.
 
 ## [0.7.97] — 2026-12-31
 ### Fixed

@@ -127,6 +127,50 @@ of the same lease would each deliver. The channel writes a marker of the session
 30 seconds in `hook-state/messages/`, and a waiter that finds the marker gone or older
 than two minutes takes delivery back.
 
+## Open your sessions again after a reboot
+
+chat-recall records which session runs in which pane of Zellij or tmux. After a
+reboot, or after the Zellij or tmux server stops, run:
+
+```
+chat-recall revive
+```
+
+It builds each Zellij or tmux session again with its tabs and panes, and opens
+each AI session in its earlier pane, in its folder and with its profile. Then it
+prints the command that attaches, for example `zellij attach work`.
+
+| Command | What it does |
+|---|---|
+| `chat-recall revive --list` | Shows the stopped sessions and opens nothing |
+| `chat-recall revive --dry-run` | Shows the command for each session and opens nothing |
+| `chat-recall revive --into zellij` | Also opens the sessions of plain terminals, in a new Zellij session. `--into tmux` uses tmux |
+| `chat-recall revive --forget <id>` | Removes one stopped session from the list. Without an id it removes all of them |
+
+It works for Claude Code, Codex, Antigravity, Cursor (`cursor-agent`), OpenCode
+and pi. The Sessions page of the web app shows the same list with the title
+"Stopped by a reboot".
+
+What comes back:
+
+- **A pane with an AI session** opens that conversation. The flags for the model
+  and the permissions come back too. The first prompt does not run again.
+- **A pane with another program** opens a shell in its folder. The program does
+  not start again.
+- **A session that you closed** does not come back.
+- **A Zellij or tmux session that runs already** keeps its tabs. It gets a new
+  tab for each tab that had a stopped AI session.
+
+A session gets its record at its first prompt after the hooks are installed. A
+turn that ran during the reboot is not finished: send a prompt to continue it.
+A stopped session stays in the list for 14 days.
+
+With Zellij 0.46 or later, `zellij attach <name>` also opens the AI sessions
+again: chat-recall gives Zellij the command of each pane.
+
+The records are in `~/.chat-recall/panes`, and only your user can read them. To
+turn the records off, set `CHAT_RECALL_PANES=0` in the environment of the AI tool.
+
 ## See what each session does
 
 `recall_session_status` lists the sessions of the account. For each one it

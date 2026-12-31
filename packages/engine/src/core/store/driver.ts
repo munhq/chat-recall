@@ -151,6 +151,10 @@ export interface LiveSession {
   pid: number | null;
   /** The repository the folder belongs to (`owner/repo`), as the hook found it; null when unknown. */
   project: string | null;
+  /** Where the session runs or ran, such as `zellij work`; null when it has no terminal. */
+  pane: string | null;
+  /** When a reboot or a crash stopped it; null while it runs and when the user ended it. */
+  stoppedAt: number | null;
 }
 /** A write named a session id that another user's session already holds. */
 export class SessionOwnedElsewhereError extends Error {
@@ -179,6 +183,7 @@ export interface LiveSessionUpdate {
   pid?: number;
   /** The repository of the session's folder. Empty string clears it. */
   project?: string;
+  pane?: string;
 }
 export interface SessionMessage {
   id: string;
@@ -328,11 +333,17 @@ export interface StorageDriver {
   //    (the user sub behind the token), so a session only reaches the
   //    sessions of the same person. Cloud/Postgres only, like the board. ──
   upsertLiveSession(update: LiveSessionUpdate): Promise<LiveSession>;
+  /** End the sessions that a reboot or a crash stopped, and mark them. The next update of a session clears its mark. Returns how many changed. */
+  stopLiveSessions(ownerSub: string, sessionIds: readonly string[]): Promise<number>;
   getLiveSession(ownerSub: string, sessionId: string): Promise<LiveSession | null>;
   /** The sessions of the ids in one query, by id. An id with no session is not in the map. */
   getLiveSessions(ownerSub: string, sessionIds: readonly string[]): Promise<Map<string, LiveSession>>;
-  /** Newest first. `parentSession` limits the list to that session's children. */
-  listLiveSessions(ownerSub: string, opts?: { parentSession?: string; includeEnded?: boolean; limit?: number }): Promise<LiveSession[]>;
+  /**
+   * Newest first. `parentSession` limits the list to that session's children.
+   * `stoppedSince` gives only the sessions that a reboot or a crash stopped
+   * after that time and that did not start again.
+   */
+  listLiveSessions(ownerSub: string, opts?: { parentSession?: string; includeEnded?: boolean; stoppedSince?: number; limit?: number }): Promise<LiveSession[]>;
   /** The sessions an address names: an exact session id, else every non-ended session with that label. */
   resolveLiveSessions(ownerSub: string, address: string): Promise<LiveSession[]>;
   /** The id of a running session, other than `exceptSession`, that has this label. */

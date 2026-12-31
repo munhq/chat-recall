@@ -63,6 +63,8 @@ function runHook(
         // The tests run on a desk runner, which sets both: the waiter then ends at once.
         CI: '',
         DESK_ACTION_TMP: '',
+        // The agent that runs the tests is above this process, and its pane is no part of them.
+        CHAT_RECALL_PANES: '0',
         ...extraEnv,
       },
     });

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { Button, Chip, Icon, Plate, Schedule, ToolBadge } from './primitives';
-import { getLiveSession, getLiveSessions, type LiveSession, type SessionMessage } from '../services/api';
+import { SESSION_ID_PREFIXES, resumeCommandFor } from '@chat-recall/engine/core/resume-command.js';
+import { Button, Chip, CopyButton, Icon, Note, Plate, Schedule, ToolBadge } from './primitives';
+import { getLiveSession, getLiveSessions, getStoppedSessions, type LiveSession, type SessionMessage } from '../services/api';
 import { TOOL_MAP, type ToolId } from '../services/tools';
 
 /** How often the roster refreshes while the view is open. A session roster is
@@ -31,6 +32,19 @@ function toolOf(s: LiveSession): ToolId | null {
   return null;
 }
 
+/** The tool of a stopped session. The hook that reported it puts the tool in the id. */
+function toolOfStopped(s: LiveSession): ToolId | null {
+  const named = Object.entries(SESSION_ID_PREFIXES).find(([, prefix]) => s.sessionId.startsWith(prefix))?.[0] ?? 'claude';
+  return TOOL_IDS.includes(named as ToolId) ? (named as ToolId) : null;
+}
+
+/** The line that opens a session from any folder. Most tools find a session only from its own folder. */
+function openLine(s: LiveSession): string | null {
+  const resume = resumeCommandFor(s.sessionId);
+  if (!resume || !s.cwd) return resume;
+  return `cd '${s.cwd.replace(/'/g, `'\\''`)}' && ${resume}`;
+}
+
 function stateKind(state: LiveSession['state']): 'ok' | 'neutral' | 'warn' {
   return state === 'working' ? 'ok' : state === 'ended' ? 'warn' : 'neutral';
 }
@@ -49,6 +63,7 @@ function shortId(id: string | null): string {
 
 export function SessionsView() {
   const [sessions, setSessions] = useState<LiveSession[]>([]);
+  const [stopped, setStopped] = useState<LiveSession[]>([]);
   const [includeEnded, setIncludeEnded] = useState(false);
   const [selected, setSelected] = useState<LiveSession | null>(null);
   const [messages, setMessages] = useState<SessionMessage[]>([]);
@@ -60,8 +75,9 @@ export function SessionsView() {
   const load = useCallback(async (showSpinner = true) => {
     if (showSpinner) setLoading(true);
     try {
-      const next = await getLiveSessions({ includeEnded, limit: 200 });
+      const [next, lost] = await Promise.all([getLiveSessions({ includeEnded, limit: 200 }), getStoppedSessions()]);
       setSessions(next);
+      setStopped(lost);
       setError('');
     } catch (e) {
       setError(e instanceof Error ? e.message : 'The live sessions are not available.');
@@ -148,6 +164,9 @@ export function SessionsView() {
         .cr-session-msg-h strong { color: var(--cr-fg-1); font-weight: 600; }
         .cr-session-msg-t { margin-left: auto; font-variant-numeric: tabular-nums; white-space: nowrap; }
         .cr-session-msg-b { margin-top: 6px; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 14px; line-height: 1.55; color: var(--cr-fg-1); }
+        .cr-session-copy { min-height: 28px; padding: 0 10px; border: 1px solid var(--cr-line-2); background: transparent; color: var(--cr-fg-1); font: inherit; font-size: 12px; white-space: nowrap; cursor: pointer; }
+        .cr-session-copy:hover { border-color: var(--cr-fg-3); }
+        .cr-session-copy:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
         .cr-session-empty { padding: 18px 14px; color: var(--cr-fg-3); font-size: 13px; }
         @media (max-width: 768px) {
           .cr-sessions { padding: 10px !important; }
@@ -156,6 +175,53 @@ export function SessionsView() {
       `}</style>
 
       <div style={{ display: 'flex', flexDirection: 'column', gap: 'clamp(10px, 2vw, 16px)', minWidth: 0 }}>
+        {stopped.length > 0 && (
+          <Plate
+            data-testid="stopped-plate"
+            title="Stopped by a reboot"
+            tools={<Chip size="sm" kind="warn">{stopped.length}</Chip>}
+            flush
+          >
+            <div style={{ padding: '12px 14px' }}>
+              <Note cmd="chat-recall revive">
+                Run this on the computer that restarted. It opens the Zellij and tmux sessions below in their earlier panes. For a session of a plain terminal, copy its command.
+              </Note>
+            </div>
+            <Schedule
+              scroll
+              stack
+              cols={[
+                { key: 'session', head: 'Session', kind: 'pn' },
+                { key: 'tool', head: 'Tool' },
+                { key: 'pane', head: 'Ran in' },
+                { key: 'stopped', head: 'Stopped', kind: 'rt' },
+                { key: 'open', head: 'Open one', kind: 'rt' },
+              ]}
+              rows={stopped.map((s) => {
+                const tool = toolOfStopped(s);
+                const line = openLine(s);
+                return {
+                  id: s.sessionId,
+                  cells: {
+                    session: (
+                      <div data-testid="stopped-session-row" style={{ minWidth: 0 }}>
+                        <span style={{ fontWeight: 600, overflowWrap: 'anywhere' }}>{s.label ?? shortId(s.sessionId.replace(/^[a-z]+_/, ''))}</span>
+                        <div className="cr-session-sub">{s.doing ?? s.cwd ?? s.sessionId}</div>
+                      </div>
+                    ),
+                    tool: tool ? <ToolBadge tool={tool} size="sm" /> : <span style={{ color: 'var(--cr-fg-3)' }}>—</span>,
+                    pane: s.pane ?? <span style={{ color: 'var(--cr-fg-3)' }}>—</span>,
+                    stopped: <span title={s.stoppedAt ? new Date(s.stoppedAt).toLocaleString() : undefined}>{relTime(s.stoppedAt)}</span>,
+                    open: line
+                      ? <CopyButton className="cr-session-copy" text={line} title={line} label="Copy command" />
+                      : <span style={{ color: 'var(--cr-fg-3)' }}>—</span>,
+                  },
+                };
+              })}
+            />
+          </Plate>
+        )}
+
         {/* Each plate is a figure of the marketing site on its own, so the
             capture script names each of them on its own. */}
         <Plate

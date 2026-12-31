@@ -59,6 +59,8 @@ import { readCursor, retryWaitMs, workspaceFingerprint } from '../src/code-index
 import { runCodeIndexPass, indexWorkspace } from '../src/code-index-pass.js';
 import { indexSharesCgroup } from '../src/code-index-process.js';
 import { TickQueue, TICK_PRIORITY } from '../src/tick-queue.js';
+import { sweepPanes } from '../src/pane-sweep.js';
+import { recallTarget } from '@chat-recall/engine/core/remote-target.js';
 import { daemonLog } from '../src/daemon-log.js';
 import { sessionWatchIgnored } from '../src/session-watch-ignore.js';
 import { record, flush } from '../src/telemetry.js';
@@ -619,6 +621,19 @@ function beat(): void {
 setTimeout(beat, 60_000);
 setInterval(beat, HEARTBEAT_MS).unref();
 setTimeout(() => { ticks.request('sync', TICK_PRIORITY.sync, () => shipToServer('startup')); }, 20_000);
+
+// The pane records behind `chat-recall revive`: a record goes when the user closes
+// its agent, and the server learns which sessions a reboot stopped.
+const PANES_MS = 30_000;
+let paneSweep: Promise<void> | null = null;
+function panesTick(): void {
+  if (paneSweep) return;
+  paneSweep = sweepPanes(recallTarget())
+    .catch((e) => { daemonLog.info(`panes: ${e instanceof Error ? e.message : String(e)}`); })
+    .finally(() => { paneSweep = null; });
+}
+setTimeout(panesTick, 5_000);
+setInterval(panesTick, PANES_MS).unref();
 
 // The bundle we booted with. A daemon keeps whatever code Node already parsed,
 // so replacing dist/watch.js changes nothing until the process restarts — which

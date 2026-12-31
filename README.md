@@ -288,6 +288,13 @@ Claude Code, Antigravity, opencode and pi wake an idle session. In Codex and Cur
 idle session reads its messages when its user types next. `chat-recall doctor` shows the
 hook of each tool.
 
+## Your sessions after a reboot
+
+`chat-recall revive` opens each AI session again in the Zellij or tmux pane where
+it ran, in its folder and with its profile. It works for Claude Code, Codex,
+Antigravity, Cursor, opencode and pi. `chat-recall revive --list` shows the
+stopped sessions first. [docs/SESSIONS.md](docs/SESSIONS.md) has the details.
+
 ## Sessions that work together
 
 One session can start others and direct them. In Claude Code, ask for it in

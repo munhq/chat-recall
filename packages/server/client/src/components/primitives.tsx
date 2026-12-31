@@ -972,8 +972,41 @@ interface NoteProps {
   className?: string;
 }
 
-export function Note({ title, cmd, children, footer, style, className }: NoteProps) {
+/** Copies `text`, and says so for a moment. */
+export function CopyButton({ text, label = 'Copy', title, className }: { text: string; label?: string; title?: string; className?: string }) {
   const [copied, setCopied] = useState(false);
+  const copy = () => {
+    const done = () => {
+      setCopied(true);
+      window.setTimeout(() => setCopied(false), 1600);
+    };
+    // navigator.clipboard is undefined on a page served over plain http from
+    // anything but localhost, which is how a self-hosted server is reached.
+    if (navigator.clipboard?.writeText) {
+      navigator.clipboard.writeText(text).then(done, () => undefined);
+      return;
+    }
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    ta.style.position = 'fixed';
+    ta.style.opacity = '0';
+    document.body.appendChild(ta);
+    ta.select();
+    try {
+      document.execCommand('copy');
+      done();
+    } finally {
+      document.body.removeChild(ta);
+    }
+  };
+  return (
+    <button type="button" className={className} title={title} data-copied={copied ? '' : undefined} onClick={copy}>
+      {copied ? 'Copied' : label}
+    </button>
+  );
+}
+
+export function Note({ title, cmd, children, footer, style, className }: NoteProps) {
   return (
     <div className={className ? `cr-note ${className}` : 'cr-note'} style={style}>
       {title && (
@@ -984,39 +1017,7 @@ export function Note({ title, cmd, children, footer, style, className }: NotePro
       {cmd && (
         <div className="cr-note-b">
           <code>{cmd}</code>
-          <button
-            type="button"
-            data-copied={copied ? '' : undefined}
-            onClick={() => {
-              // navigator.clipboard is undefined on a page served over plain
-              // http from anything but localhost, which is exactly how a
-              // self-hosted server is reached. Failing silently there would
-              // leave a button that does nothing, so fall back to the
-              // execCommand path rather than swallowing the error.
-              const done = () => {
-                setCopied(true);
-                window.setTimeout(() => setCopied(false), 1600);
-              };
-              if (navigator.clipboard?.writeText) {
-                navigator.clipboard.writeText(cmd).then(done, () => undefined);
-                return;
-              }
-              const ta = document.createElement('textarea');
-              ta.value = cmd;
-              ta.style.position = 'fixed';
-              ta.style.opacity = '0';
-              document.body.appendChild(ta);
-              ta.select();
-              try {
-                document.execCommand('copy');
-                done();
-              } finally {
-                document.body.removeChild(ta);
-              }
-            }}
-          >
-            {copied ? 'Copied' : 'Copy'}
-          </button>
+<CopyButton text={cmd} />
         </div>
       )}
       {children && <div className="cr-note-p">{children}</div>}

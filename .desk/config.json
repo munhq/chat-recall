@@ -693,7 +693,8 @@
           "TOOL recall_weekly_digest",
           "POST /api/sync/raw-upload/keys",
           "POST /api/sync/usage",
-          "GET /api/usage"
+          "GET /api/usage",
+          "POST /api/live-sessions/stopped"
         ]
       },
       {
@@ -1423,7 +1424,8 @@
       },
       "POST /api/sync/raw-upload/keys": {},
       "POST /api/sync/usage": {},
-      "GET /api/usage": {}
+      "GET /api/usage": {},
+      "POST /api/live-sessions/stopped": {}
     }
   }
 }

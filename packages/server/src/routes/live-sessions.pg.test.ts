@@ -280,6 +280,36 @@ const OTHER_USER_SESSION = '22222222-0000-4000-8000-000000000001';
     expect(ids).toContain(CHILD_B);
   });
 
+  test('a session that a reboot stopped is listed until it starts again', async () => {
+    const id = '11111111-0000-4000-8000-0000000000d1';
+    const event = (name: string, extra: object = {}) =>
+      alice.post('/api/live-sessions/event', { sessionId: id, event: name, cwd: '/home/user/code/example-app', ...extra });
+    const stopped = async (who = alice) =>
+      (await who.get('/api/live-sessions?stopped=true')).body.sessions.map((s: { sessionId: string }) => s.sessionId);
+
+    expect((await event('UserPromptSubmit', { pane: 'zellij work' })).body.session).toMatchObject({ pane: 'zellij work', stoppedAt: null });
+    expect(await stopped()).toEqual([]);
+
+    const before = Date.now();
+    const stop = (who = alice) => who.post('/api/live-sessions/stopped', { sessionIds: [id, 'unknown-session', 'not an id'] });
+    expect((await stop(bob)).body).toEqual({ stopped: 0 });
+    expect((await stop()).body).toEqual({ stopped: 1 });
+    const { session } = (await alice.get(`/api/live-sessions/${id}`)).body;
+    expect(session).toMatchObject({ state: 'ended', pane: 'zellij work' });
+    expect(session.stoppedAt).toBeGreaterThanOrEqual(before);
+    expect((await alice.post('/api/live-sessions/stopped', { sessionIds: id })).status).toBe(400);
+    expect(await stopped()).toEqual([id]);
+    expect(await stopped(bob)).toEqual([]);
+
+    expect((await event('SessionStart')).body.session).toMatchObject({ state: 'idle', stoppedAt: null });
+    expect(await stopped()).toEqual([]);
+
+    // A session that the user closed is no session to revive.
+    await stop();
+    await event('SessionEnd');
+    expect(await stopped()).toEqual([]);
+  });
+
   describe('a folder is an address', () => {
     const FOLDER = '/home/user/code/axon';
     const IN_AXON = '22222222-0000-4000-8000-0000000000a1';

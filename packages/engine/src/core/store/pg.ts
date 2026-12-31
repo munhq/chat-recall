@@ -756,6 +756,8 @@ export class PgStore implements StorageDriver {
       processKind: r.process_kind ?? null,
       pid: r.pid != null ? Number(r.pid) : null,
       project: r.project ?? null,
+      pane: r.pane ?? null,
+      stoppedAt: r.stopped_at != null ? Number(r.stopped_at) : null,
     };
   }
 
@@ -786,13 +788,14 @@ export class PgStore implements StorageDriver {
     // The WHERE on the conflict branch keeps one person's row out of reach of
     // another, so a guessed session id cannot be taken over.
     const rows = await this.q(
-      `INSERT INTO live_sessions (tenant,session_id,owner_sub,label,parent_session,cwd,state,last_event,started_at,updated_at,doing,process_kind,pid,project)
-       VALUES ($1,$2,$3,NULLIF($4,''),NULLIF($5,''),$6,COALESCE($7,'idle'),$8,$9,$9,NULLIF($10,''),$11,$12,NULLIF($13,''))
+      `INSERT INTO live_sessions (tenant,session_id,owner_sub,label,parent_session,cwd,state,last_event,started_at,updated_at,doing,process_kind,pid,project,pane)
+       VALUES ($1,$2,$3,NULLIF($4,''),NULLIF($5,''),$6,COALESCE($7,'idle'),$8,$9,$9,NULLIF($10,''),$11,$12,NULLIF($13,''),$14)
        ON CONFLICT (tenant, session_id) DO UPDATE SET
          label          = CASE WHEN $4::text IS NULL THEN live_sessions.label ELSE NULLIF($4,'') END,
          parent_session = CASE WHEN $5::text IS NULL THEN live_sessions.parent_session ELSE NULLIF($5,'') END,
          cwd            = COALESCE($6, live_sessions.cwd),
-         state          = COALESCE($7, live_sessions.state),
+         -- A report with no state from a session that a reboot stopped says that it is open again.
+         state          = COALESCE($7, CASE WHEN live_sessions.stopped_at IS NULL THEN live_sessions.state ELSE 'idle' END),
          last_event     = COALESCE($8, live_sessions.last_event),
          doing          = CASE WHEN $10::text IS NULL THEN live_sessions.doing ELSE NULLIF($10,'') END,
          process_kind   = CASE WHEN $11::text IS NULL THEN live_sessions.process_kind
@@ -800,14 +803,26 @@ export class PgStore implements StorageDriver {
                                ELSE $11 END,
          pid            = COALESCE($12, live_sessions.pid),
          project        = CASE WHEN $13::text IS NULL THEN live_sessions.project ELSE NULLIF($13,'') END,
+         pane           = COALESCE($14, live_sessions.pane),
+         stopped_at     = NULL,
          updated_at     = $9
        WHERE live_sessions.owner_sub = excluded.owner_sub
        RETURNING session_id`,
       [this.t, u.sessionId, u.ownerSub, u.label ?? null, u.parentSession ?? null, u.cwd ?? null,
-        u.state ?? null, u.lastEvent ?? null, now, u.doing ?? null, u.processKind ?? null, u.pid ?? null, u.project ?? null],
+        u.state ?? null, u.lastEvent ?? null, now, u.doing ?? null, u.processKind ?? null, u.pid ?? null, u.project ?? null,
+        u.pane ?? null],
     );
     if (!rows[0]) throw new SessionOwnedElsewhereError(u.sessionId);
     return (await this.getLiveSession(u.ownerSub, u.sessionId))!;
+  }
+
+  async stopLiveSessions(ownerSub: string, sessionIds: readonly string[]): Promise<number> {
+    if (!sessionIds.length) return 0;
+    const rows = await this.q(
+      `UPDATE live_sessions SET state='ended', last_event='SessionStopped', stopped_at=$4, updated_at=$4
+        WHERE tenant=$1 AND owner_sub=$2 AND session_id = ANY($3) RETURNING session_id`,
+      [this.t, ownerSub, sessionIds, Date.now()]);
+    return rows.length;
   }
 
   async getLiveSession(ownerSub: string, sessionId: string): Promise<LiveSession | null> {
@@ -830,11 +845,12 @@ export class PgStore implements StorageDriver {
 
   async listLiveSessions(
     ownerSub: string,
-    opts: { parentSession?: string; includeEnded?: boolean; limit?: number } = {},
+    opts: { parentSession?: string; includeEnded?: boolean; stoppedSince?: number; limit?: number } = {},
   ): Promise<LiveSession[]> {
     const where = ['s.tenant=$1', 's.owner_sub=$2']; const params: unknown[] = [this.t, ownerSub];
     if (opts.parentSession) { params.push(opts.parentSession); where.push(`s.parent_session=$${params.length}`); }
-    if (!opts.includeEnded) where.push(`s.state <> 'ended'`);
+    if (opts.stoppedSince !== undefined) { params.push(opts.stoppedSince); where.push(`s.stopped_at >= $${params.length}`); }
+    else if (!opts.includeEnded) where.push(`s.state <> 'ended'`);
     params.push(Math.max(1, Math.min(500, opts.limit ?? 100)));
     const rows = await this.q(
       `SELECT ${PgStore.LIVE_SESSION_COLUMNS} FROM live_sessions s
