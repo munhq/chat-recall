@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, test } from 'vitest';
@@ -35,4 +35,11 @@ describe('the build guard for private kits', () => {
     writeFileSync(join(dir, 'mcp.js'), '// ../../node_modules/@munhq/mcp-kit/dist/cli/store.js\n');
     expect(() => assertNoKitCode(dir)).toThrow(/mcp\.js: 1 line\(s\) of @munhq\/mcp-kit/);
   });
+});
+
+// The release installs these three with no registry token, and a kit stops it with HTTP 401.
+test.each(['../../../package.json', '../package.json', '../../engine/package.json'])('%s installs no private kit', (file) => {
+  const manifest = JSON.parse(readFileSync(new URL(file, import.meta.url), 'utf8'));
+  const names = ['dependencies', 'devDependencies', 'optionalDependencies'].flatMap((k) => Object.keys(manifest[k] ?? {}));
+  expect(names.filter((n) => n.startsWith('@munhq/'))).toEqual([]);
 });

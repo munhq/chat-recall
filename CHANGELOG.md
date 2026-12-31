@@ -4,6 +4,10 @@ All notable changes are tracked here, newest first. Versioning follows [SemVer](
 
 ## [Unreleased]
 
+## [0.7.97] — 2026-12-31
+### Fixed
+- **Release: the CLI installs from public packages only** (munhq/chat-recall#110). The root `package.json` named the private package `@munhq/data-kit`, so `npm ci` ended with HTTP 401 in the release of 0.7.96, and npm did not get that version. The package `packages/server` names it, and the two scripts of the root that read it find it there. A test refuses a private package in the three manifests that the release installs.
+
 ## [0.7.96] — 2026-12-31
 ### Added
 - **Web app: the page Tokens** (munhq/chat-recall#110). It shows the tokens of each account, model, tool and device by hour, day or week, with an estimate of the cost at API prices. It also shows what used them: a person, subagents or scripts, and the largest sessions with the context of each reply. A select of a row filters the page. Each computer sends its hourly totals with its sync, so it needs this version of the CLI. The totals hold the id of each session, and no text and no project name.
