@@ -1,6 +1,6 @@
 /** What `chat-recall revive` opens, and with which command. */
 import { describe, expect, test } from 'vitest';
-import { agentLine, attachLine, cleanEnv, paneCommand, planRevive } from './revive.js';
+import { agentLine, attachLine, cleanEnv, paneCommand, planRevive, rawIdOf } from './revive.js';
 import type { PaneRecord } from './pane-record.js';
 import type { HostLayout } from './pane-layout.js';
 
@@ -25,6 +25,7 @@ describe('the command', () => {
     ['pi', 'pi_abc', 'pi --session abc'],
   ] as const)('%s opens its session by id', (tool, sessionId, line) => {
     expect(agentLine(rec({ tool, sessionId }))).toBe(line);
+    expect(rawIdOf(rec({ tool, sessionId }))).toBe(line.split(' ').at(-1));
   });
 
   test('the profile goes before it and the flags after it, quoted', () => {

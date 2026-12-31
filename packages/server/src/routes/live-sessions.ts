@@ -374,12 +374,16 @@ router.post('/register', handle(async (req, res, store) => {
   });
 }));
 
-/** The sessions that a reboot or a crash stopped on one machine. */
+/** The sessions that a reboot or a crash stopped on one machine, and in `open` those of them that run again. */
 router.post('/stopped', handle(async (req, res, store) => {
-  const ids: unknown = req.body?.sessionIds;
-  if (!Array.isArray(ids) || ids.length > 500) throw new HttpError(400, 'sessionIds must be a list of at most 500 session ids');
-  const known = ids.filter((id): id is string => typeof id === 'string' && SESSION_ID.test(id));
-  res.json({ stopped: await store.stopLiveSessions(actor(req), known) });
+  const idsOf = (field: string, ids: unknown): string[] => {
+    if (!Array.isArray(ids) || ids.length > 500) throw new HttpError(400, `${field} must be a list of at most 500 session ids`);
+    return ids.filter((id): id is string => typeof id === 'string' && SESSION_ID.test(id));
+  };
+  const gone = idsOf('sessionIds', req.body?.sessionIds);
+  const open = idsOf('open', req.body?.open ?? []);
+  const owner = actor(req);
+  res.json({ stopped: await store.stopLiveSessions(owner, gone), reopened: await store.reopenLiveSessions(owner, open) });
 }));
 
 /**

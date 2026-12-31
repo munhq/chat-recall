@@ -35,6 +35,8 @@ export const RECORD_TTL_MS = 14 * 24 * 3600_000;
  * stop some seconds before its multiplexer.
  */
 export const GONE_GRACE_MS = 20_000;
+/** How long `revive` waits for the agent of a pane that it built, before it offers the session again. */
+export const OPEN_GRACE_MS = 120_000;
 
 export type HostKind = 'zellij' | 'tmux' | 'terminal';
 
@@ -70,6 +72,11 @@ export interface PaneRecord {
   stoppedAt?: number;
   /** When the server was told that this session stopped. */
   reportedAt?: number;
+  /**
+   * The multiplexer session that `revive` built for it. Antigravity runs no hook
+   * before its next turn, so this record stays until a sweep sees the agent.
+   */
+  opened?: { at: number } & Pick<PaneHost, 'kind' | 'session' | 'socket'>;
 }
 
 export interface ProcInfo {
@@ -134,6 +141,15 @@ export function bootId(): string {
   return boot;
 }
 
+/** Every process of the machine. */
+export function allProcs(read: ProcReader = readProc): ProcInfo[] {
+  if (process.platform === 'win32') return [];
+  const pids = process.platform === 'linux'
+    ? readdirSync('/proc').filter((n) => /^\d+$/.test(n))
+    : execFileSync('ps', ['-axo', 'pid='], { encoding: 'utf8', timeout: 2000, stdio: ['ignore', 'pipe', 'ignore'] }).trim().split(/\s+/);
+  return pids.map((p) => read(Number(p))).filter((p): p is ProcInfo => p !== null);
+}
+
 /** One process across pid reuse and reboots. */
 export function tokenOf(p: ProcInfo): string {
   return `${p.pid}:${p.started}:${bootId()}`;
@@ -179,6 +195,25 @@ function isTool(p: ProcInfo, tool: HookTool): boolean {
   // A tool that runs on node has its script as the second argument.
   const seen = [p.comm, basename(p.args[0] ?? ''), basename(p.args[1] ?? '').replace(/\.[cm]?js$/, '')];
   return seen.some((n) => names.includes(n));
+}
+
+/** Whether the agent is what its terminal shows. One that another agent runs has no terminal, or runs behind it. */
+function hasWindow(agent: ProcInfo, tool: HookTool): boolean {
+  return agent.tty !== '' && agent.pgrp === agent.tpgid && !agent.args.slice(1).some((a) => HEADLESS[tool].includes(a));
+}
+
+/** The agent that runs with this session id on its command line, as a resume command starts it. */
+export function agentWithId(tool: HookTool, rawId: string, procs: readonly ProcInfo[]): ProcInfo | undefined {
+  return procs.find((p) => isTool(p, tool) && p.args.slice(1).includes(rawId) && hasWindow(p, tool));
+}
+
+/** The server of Zellij or tmux that a process runs in. */
+export function multiplexerOf(chain: readonly ProcInfo[]): { kind: 'zellij' | 'tmux'; token: string } | null {
+  for (const p of chain) {
+    if (p.comm === 'zellij' && p.args.includes('--server')) return { kind: 'zellij', token: tokenOf(p) };
+    if (p.comm.startsWith('tmux')) return { kind: 'tmux', token: tokenOf(p) };
+  }
+  return null;
 }
 
 /**
@@ -246,9 +281,7 @@ export function describePane(
   const at = chain.findIndex((p) => isTool(p, tool));
   if (at < 0) return null;
   const agent = chain[at];
-  // An agent that another agent runs has no terminal, or runs behind it.
-  if (!agent.tty || agent.pgrp !== agent.tpgid) return null;
-  if (agent.args.slice(1).some((a) => HEADLESS[tool].includes(a))) return null;
+  if (!hasWindow(agent, tool)) return null;
   // Claude Code runs a background session on a terminal of its own, below the
   // pane that started its daemon, so the pane variables name another session.
   if (chain.slice(at + 1).some((p) => p.args.includes('--bg-pty-host'))) return null;
@@ -351,6 +384,8 @@ export interface Sweep {
   running: PaneRecord[];
   /** A reboot or a crash stopped these. */
   stopped: PaneRecord[];
+  /** `revive` built the pane of these a moment ago, and no sweep has seen the agent yet. */
+  opening: PaneRecord[];
   /** The user closed these; their records are removed. */
   closed: PaneRecord[];
 }
@@ -361,7 +396,7 @@ export function sweepRecords(
 ): Sweep {
   const read = deps.read ?? readProc;
   const now = deps.now ?? Date.now();
-  const out: Sweep = { running: [], stopped: [], closed: [] };
+  const out: Sweep = { running: [], stopped: [], opening: [], closed: [] };
   const lost: PaneRecord[] = [];
   let stopping: boolean | undefined;
   for (const r of readRecords()) {
@@ -387,7 +422,7 @@ export function sweepRecords(
     if (seen.has(r.sessionId) || (r.stoppedAt && now - r.stoppedAt > RECORD_TTL_MS)) { removeRecord(r); continue; }
     seen.add(r.sessionId);
     if (!r.stoppedAt) { r.stoppedAt = now; writeRecord(r); }
-    out.stopped.push(r);
+    (r.opened && now - r.opened.at < OPEN_GRACE_MS ? out.opening : out.stopped).push(r);
   }
   pruneHosts();
   return out;

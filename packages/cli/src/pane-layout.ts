@@ -6,7 +6,7 @@
 import { execFile } from 'node:child_process';
 import { statSync } from 'node:fs';
 import { join } from 'node:path';
-import { hostKey, hostsDir, readJsonFile, writePrivateJson, type PaneHost } from './pane-record.js';
+import { hostKey, hostsDir, readJsonFile, writePrivateJson, type PaneHost, type ProcInfo } from './pane-record.js';
 
 export interface LayoutPane {
   /** The pane id of the multiplexer; empty for a plugin. */
@@ -146,6 +146,21 @@ export async function setResurrect(host: PaneHost, command: readonly string[], c
   if (ok && command.length) resurrect[host.pane] = wanted; else delete resurrect[host.pane];
   // A failed clear can mean that the pane is gone. Only a failed set says that the command is unknown.
   writePrivateJson(hostsDir(), hostKey(host.token), { ...next, resurrect, ...(ok || !command.length ? {} : { noResurrect: true }) } satisfies HostLayout);
+}
+
+/** The pane that runs the agent: tmux knows the first process of each pane, and Zellij knows its command. */
+export async function paneOf(host: PaneHost, rawId: string, chain: readonly ProcInfo[]): Promise<string | undefined> {
+  if (host.kind === 'tmux' && host.socket) {
+    const above = new Set(chain.map((p) => String(p.pid)));
+    const rows = (await run('tmux', ['-S', host.socket, 'list-panes', '-a', '-F', '#{pane_id} #{pane_pid}'])).split('\n').map((l) => l.split(' '));
+    return rows.find(([, pid]) => above.has(pid))?.[0];
+  }
+  if (host.kind === 'zellij' && host.session) {
+    const rows = JSON.parse(await run('zellij', ['--session', host.session, 'action', 'list-panes', '--json', '--all'])) as Array<Record<string, unknown>>;
+    const pane = rows.find((p) => p.is_plugin !== true && String(p.terminal_command ?? '').includes(rawId));
+    return pane && String(pane.id);
+  }
+  return undefined;
 }
 
 // ── Write KDL ───────────────────────────────────────────────────────────────

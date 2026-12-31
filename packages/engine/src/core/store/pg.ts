@@ -825,6 +825,15 @@ export class PgStore implements StorageDriver {
     return rows.length;
   }
 
+  async reopenLiveSessions(ownerSub: string, sessionIds: readonly string[]): Promise<number> {
+    if (!sessionIds.length) return 0;
+    const rows = await this.q(
+      `UPDATE live_sessions SET state='idle', last_event='SessionStart', stopped_at=NULL, updated_at=$4
+        WHERE tenant=$1 AND owner_sub=$2 AND session_id = ANY($3) AND stopped_at IS NOT NULL RETURNING session_id`,
+      [this.t, ownerSub, sessionIds, Date.now()]);
+    return rows.length;
+  }
+
   async getLiveSession(ownerSub: string, sessionId: string): Promise<LiveSession | null> {
     const r = await this.one(
       `SELECT ${PgStore.LIVE_SESSION_COLUMNS} FROM live_sessions s

@@ -3,9 +3,12 @@
  * close what the user closed, and tell the server what a reboot stopped, so
  * the Sessions screen can show it.
  */
-import { removeRecord, sweepRecords, writeRecord, type PaneRecord } from './pane-record.js';
-import { saveHostLayout, setResurrect } from './pane-layout.js';
-import { paneCommand } from './revive.js';
+import {
+  agentWithId, allProcs, multiplexerOf, processChain, recordKey, removeRecord, sweepRecords, tokenOf, writeRecord,
+  type PaneHost, type PaneRecord, type ProcInfo, type Sweep,
+} from './pane-record.js';
+import { paneOf, saveHostLayout, setResurrect } from './pane-layout.js';
+import { paneCommand, rawIdOf } from './revive.js';
 import { fetchWithTimeout } from './http.js';
 
 export type ReportTarget = { base: string; token: string };
@@ -21,8 +24,57 @@ async function send(target: ReportTarget, path: string, body: Record<string, unk
   } catch { return false; }
 }
 
+/**
+ * The agent of a stopped session runs again, so its record is a running one. It
+ * moves to the new pane when the multiplexer names that pane, and keeps its old
+ * place until then.
+ */
+async function moveRecord(old: PaneRecord, agent: ProcInfo, rawId: string): Promise<PaneRecord> {
+  const { stoppedAt: _stopped, reportedAt: _reported, goneAt: _gone, ...runs } = old;
+  writeRecord(runs);
+  const chain = processChain(agent.pid);
+  const server = multiplexerOf(chain);
+  if (!server) return runs;
+  const { session, socket } = runs.opened ?? runs.host;
+  const host: PaneHost = { ...server, ...(server.kind === 'zellij' ? { session } : { socket }) };
+  const pane = await paneOf(host, rawId, chain);
+  if (!pane) return runs;
+  const { opened: _opened, ...kept } = runs;
+  const record: PaneRecord = { ...kept, agent: tokenOf(agent), host: { ...host, pane }, updatedAt: Date.now() };
+  writeRecord(record);
+  if (recordKey(record) !== recordKey(old)) removeRecord(old);
+  await savePane(record);
+  return record;
+}
+
+/**
+ * The sessions of this machine now. A stopped session whose agent runs again is
+ * a running one, also when `zellij attach` or the user started it.
+ */
+export async function reviewPanes(target: ReportTarget | null): Promise<Sweep> {
+  const sweep = sweepRecords();
+  const lost = [...sweep.stopped, ...sweep.opening];
+  if (!lost.length) return sweep;
+  const procs = allProcs();
+  const back = new Map<PaneRecord, Promise<PaneRecord>>();
+  for (const r of lost) {
+    const rawId = rawIdOf(r);
+    const agent = rawId ? agentWithId(r.tool, rawId, procs) : undefined;
+    if (rawId && agent) back.set(r, moveRecord(r, agent, rawId));
+  }
+  // A multiplexer that gave no answer is asked again at the next sweep.
+  const moved = await Promise.allSettled(back.values());
+  const records = [...back.keys()];
+  sweep.running.push(...moved.map((m, i) => (m.status === 'fulfilled' ? m.value : records[i])));
+  const open = records.filter((r) => r.reportedAt).map((r) => r.sessionId);
+  if (target && open.length) await send(target, 'stopped', { sessionIds: [], open });
+  sweep.stopped = sweep.stopped.filter((r) => !back.has(r));
+  sweep.opening = sweep.opening.filter((r) => !back.has(r));
+  return sweep;
+}
+
 export async function sweepPanes(target: ReportTarget | null): Promise<void> {
-  const { stopped, closed } = sweepRecords();
+  const { stopped, closed } = await reviewPanes(target);
   const untold = stopped.filter((r) => !r.reportedAt);
   // A failed report is sent again at the next sweep.
   if (target && untold.length && await send(target, 'stopped', { sessionIds: untold.map((r) => r.sessionId) })) {

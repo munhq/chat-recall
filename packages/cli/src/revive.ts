@@ -10,7 +10,7 @@ import { cpSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync }
 import { homedir } from 'node:os';
 import { basename, join } from 'node:path';
 import { resumeCommandFor } from '@chat-recall/engine/core/resume-command.js';
-import { panesDir, placeOf, readProc, removeRecord, type HostKind, type PaneRecord } from './pane-record.js';
+import { panesDir, placeOf, readProc, writeRecord, type HostKind, type PaneRecord } from './pane-record.js';
 import {
   readHostLayout, run, zellijLayout, type CommandOf, type LayoutPane, type LayoutSession, type LayoutTab,
 } from './pane-layout.js';
@@ -29,6 +29,11 @@ export function agentLine(r: Pick<PaneRecord, 'tool' | 'sessionId' | 'env' | 'fl
   if (!resume) return null;
   const env = Object.entries(r.env).filter(([k]) => /^[A-Z_][A-Z0-9_]*$/.test(k)).map(([k, v]) => `${k}=${quote(v)}`);
   return [...env, resume, ...r.flags.map(quote)].join(' ');
+}
+
+/** The id as the resume command gives it to the tool. */
+export function rawIdOf(r: Pick<PaneRecord, 'tool' | 'sessionId'>): string | null {
+  return resumeCommandFor(r.sessionId, r.tool)?.split(' ').at(-1) ?? null;
 }
 
 const SHELLS = new Set(['zsh', 'bash', 'fish', 'ksh', 'dash', 'sh']);
@@ -230,11 +235,18 @@ async function buildTmux(session: LayoutSession, records: readonly PaneRecord[],
   if (active) await tmux('select-window', '-t', active);
 }
 
+async function tmuxSocket(socket?: string): Promise<string> {
+  return socket ?? (await run('tmux', ['display-message', '-p', '#{socket_path}'], { env: cleanEnv() })).trim();
+}
+
 export interface ReviveResult {
   kind: HostKind; name: string; socket?: string; records: PaneRecord[]; error?: string;
 }
 
-/** Build each group. The records of a group go only when its session was built. */
+/**
+ * Build each group. A record stays until its agent runs in the new pane: the hook of
+ * the agent or the next sweep then moves it there.
+ */
 export async function runRevive(plan: RevivePlan): Promise<ReviveResult[]> {
   const out: ReviveResult[] = [];
   for (const g of plan.groups) {
@@ -242,7 +254,9 @@ export async function runRevive(plan: RevivePlan): Promise<ReviveResult[]> {
     try {
       if (g.kind === 'zellij') await buildZellij(g.session, g.records);
       else await buildTmux(g.session, g.records, g.socket);
-      for (const r of g.records) removeRecord(r);
+      const socket = g.kind === 'tmux' ? await tmuxSocket(g.socket) : undefined;
+      const opened = { at: Date.now(), kind: g.kind, session: g.session.name, ...(socket ? { socket } : {}) };
+      for (const r of g.records) writeRecord({ ...r, opened });
     } catch (e) { result.error = e instanceof Error ? e.message : String(e); }
     out.push(result);
   }

@@ -292,8 +292,8 @@ const OTHER_USER_SESSION = '22222222-0000-4000-8000-000000000001';
 
     const before = Date.now();
     const stop = (who = alice) => who.post('/api/live-sessions/stopped', { sessionIds: [id, 'unknown-session', 'not an id'] });
-    expect((await stop(bob)).body).toEqual({ stopped: 0 });
-    expect((await stop()).body).toEqual({ stopped: 1 });
+    expect((await stop(bob)).body).toEqual({ stopped: 0, reopened: 0 });
+    expect((await stop()).body).toEqual({ stopped: 1, reopened: 0 });
     const { session } = (await alice.get(`/api/live-sessions/${id}`)).body;
     expect(session).toMatchObject({ state: 'ended', pane: 'zellij work' });
     expect(session.stoppedAt).toBeGreaterThanOrEqual(before);
@@ -302,6 +302,14 @@ const OTHER_USER_SESSION = '22222222-0000-4000-8000-000000000001';
     expect(await stopped(bob)).toEqual([]);
 
     expect((await event('SessionStart')).body.session).toMatchObject({ state: 'idle', stoppedAt: null });
+    expect(await stopped()).toEqual([]);
+
+    // The machine sees the agent run again before its first turn.
+    await stop();
+    const reopen = async (who = alice) => (await who.post('/api/live-sessions/stopped', { sessionIds: [], open: [id] })).body;
+    expect(await reopen(bob)).toEqual({ stopped: 0, reopened: 0 });
+    expect(await reopen()).toEqual({ stopped: 0, reopened: 1 });
+    expect((await alice.get(`/api/live-sessions/${id}`)).body.session).toMatchObject({ state: 'idle', stoppedAt: null });
     expect(await stopped()).toEqual([]);
 
     // A session that the user closed is no session to revive.

@@ -335,6 +335,8 @@ export interface StorageDriver {
   upsertLiveSession(update: LiveSessionUpdate): Promise<LiveSession>;
   /** End the sessions that a reboot or a crash stopped, and mark them. The next update of a session clears its mark. Returns how many changed. */
   stopLiveSessions(ownerSub: string, sessionIds: readonly string[]): Promise<number>;
+  /** Clear that mark for the sessions that run again. Returns how many had it. */
+  reopenLiveSessions(ownerSub: string, sessionIds: readonly string[]): Promise<number>;
   getLiveSession(ownerSub: string, sessionId: string): Promise<LiveSession | null>;
   /** The sessions of the ids in one query, by id. An id with no session is not in the map. */
   getLiveSessions(ownerSub: string, sessionIds: readonly string[]): Promise<Map<string, LiveSession>>;

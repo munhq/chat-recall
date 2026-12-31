@@ -3546,22 +3546,21 @@ program
   .option('--into <multiplexer>', 'Open the sessions of plain terminals in a new zellij or tmux session')
   .option('--forget [session]', 'Remove one stopped session (or all of them) from the list, and open nothing')
   .action(async (opts: { list?: boolean; dryRun?: boolean; into?: string; forget?: string | boolean }) => {
-    const { sweepRecords } = await import('./pane-record.js');
+    const { recallTarget } = await import('@chat-recall/engine/core/remote-target.js');
+    const { forgetPane, reviewPanes } = await import('./pane-sweep.js');
     const { agentLine, attachLine, placeOf, planRevive, quote, runRevive } = await import('./revive.js');
     const { into } = opts;
     if (into !== undefined && into !== 'zellij' && into !== 'tmux') {
       console.error(chalk.red('--into takes zellij or tmux.'));
       process.exit(1);
     }
-    const { stopped, running } = sweepRecords();
+    const { stopped, running } = await reviewPanes(recallTarget());
     if (!stopped.length) {
       console.log('No stopped sessions.');
       console.log(chalk.dim(`${running.length} session${running.length === 1 ? '' : 's'} open in a pane now.`));
       return;
     }
     if (opts.forget) {
-      const { recallTarget } = await import('@chat-recall/engine/core/remote-target.js');
-      const { forgetPane } = await import('./pane-sweep.js');
       const which = opts.forget === true ? stopped : stopped.filter((r) => r.sessionId.startsWith(opts.forget as string));
       if (!which.length) {
         console.error(chalk.red(`No stopped session starts with ${opts.forget}.`));

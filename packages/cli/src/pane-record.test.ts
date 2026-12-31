@@ -4,7 +4,8 @@ import { mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
-  GONE_GRACE_MS, RECORD_TTL_MS, bootId, claudeConversation, describePane, keptFlags, panesDir, readRecords, recordKey,
+  GONE_GRACE_MS, OPEN_GRACE_MS, RECORD_TTL_MS, agentWithId, bootId, claudeConversation, describePane, keptFlags, multiplexerOf, panesDir,
+  readRecords, recordKey,
   sweepRecords, tokenOf, writeRecord, type PaneRecord, type ProcInfo, type ProcReader,
 } from './pane-record.js';
 
@@ -130,5 +131,36 @@ describe('the sweep', () => {
     const s = sweep(100, zellij, claude);
     expect([s.running.length, s.stopped.length]).toEqual([1, 0]);
     expect(readRecords()).toHaveLength(1);
+  });
+
+  test('a session that revive opened is offered again only when its agent does not start', () => {
+    writeRecord(rec({ stoppedAt: 50, opened: { at: 100, kind: 'zellij', session: 'work' } }));
+    const soon = sweep(99 + OPEN_GRACE_MS);
+    expect([soon.stopped.length, soon.opening.length]).toEqual([0, 1]);
+    const late = sweep(100 + OPEN_GRACE_MS);
+    expect([late.stopped.length, late.opening.length]).toEqual([1, 0]);
+  });
+});
+
+describe('an agent that runs again with no hook', () => {
+  const agy = proc(30, 20, ['agy', '--conversation', 'a1']);
+
+  test('its command line has the id, and the shell that started it is not the agent', () => {
+    const line = proc(20, 10, ['zsh', '-i', '-c', 'agy --conversation a1; exec zsh']);
+    expect(agentWithId('agy', 'a1', [zellij, line, agy])).toBe(agy);
+  });
+
+  test.each([
+    ['another conversation', proc(30, 20, ['agy', '--conversation', 'a2'])],
+    ['another tool', proc(30, 20, ['codex', 'resume', 'a1'])],
+    ['a headless run', proc(30, 20, ['agy', '--conversation', 'a1', '-p', 'x'])],
+    ['an agent behind another one', { ...agy, tpgid: 20 }],
+  ])('%s is not the session', (_name, p) => {
+    expect(agentWithId('agy', 'a1', [p])).toBeUndefined();
+  });
+
+  test('the server above it is its multiplexer', () => {
+    expect(multiplexerOf([agy, shell, zellij])).toEqual({ kind: 'zellij', token: tokenOf(zellij) });
+    expect(multiplexerOf([agy, shell])).toBeNull();
   });
 });

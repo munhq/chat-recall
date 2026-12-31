@@ -83,6 +83,7 @@ export class SqliteStore implements StorageDriver {
   // Messages between sessions live on the server's Postgres, like the board.
   async upsertLiveSession(): Promise<never> { throw new Error('session messages require the Postgres backend'); }
   async stopLiveSessions(): Promise<number> { return 0; }
+  async reopenLiveSessions(): Promise<number> { return 0; }
   async getLiveSession(): Promise<null> { return null; }
   async getLiveSessions(): Promise<Map<string, LiveSession>> { return new Map(); }
   async listLiveSessions(): Promise<[]> { return []; }
