@@ -1411,6 +1411,35 @@ const httpServer = app.listen(PORT, HOST, () => {
     workerTimers.push(mergeBoot, mergeInterval);
   }
 
+  // The heads of the toolkit items (issue #119). The first pass after the update writes the head of each stored
+  // item. A later pass finds the items that a server of an earlier version wrote during the rollout.
+  if (isServerMode() && runWorkers) {
+    let headsInFlight = false;
+    const headsPass = async (): Promise<void> => {
+      if (headsInFlight || shutdownAbort.signal.aborted) return;
+      headsInFlight = true;
+      const run = job('item-heads', async () => {
+        try {
+          const { fillToolkitHeads } = await import('./services/item-heads.js');
+          const start = Date.now();
+          const filled = await fillToolkitHeads(undefined, shutdownAbort.signal);
+          if (filled > 0) log.info({ filled, ms: Date.now() - start }, 'item heads pass');
+        } catch (err) {
+          log.error({ err }, 'item heads pass failed');
+        } finally {
+          headsInFlight = false;
+        }
+      });
+      activeWorkers.add(run);
+      try { await run; } finally { activeWorkers.delete(run); }
+    };
+    const headsBoot = setTimeout(() => { void headsPass(); }, 5_000);
+    headsBoot.unref();
+    const headsInterval = setInterval(() => { void headsPass(); }, 60 * 60_000);
+    headsInterval.unref();
+    workerTimers.push(headsBoot, headsInterval);
+  }
+
   // The copy of the frozen tables request_cost and pool_stats to ClickHouse (issue #76). It ends when the
   // counts of each day are equal.
   if (isServerMode() && runWorkers && process.env.CLICKHOUSE_URL?.trim()) {

@@ -13,7 +13,7 @@ import { basename } from 'node:path';
 import { createStore, copyArtifactToTool, rowFromStore, currentTenant, createControlPlane } from '../imports.js';
 import type { SourceType } from '../imports.js';
 import { requireLocalMode } from '../util/mode.js';
-import { listItemsPaged } from '../util/paged-items.js';
+import { listItemHeadsPaged, listItemsPaged } from '../util/paged-items.js';
 import { createLogger } from '@chat-recall/engine/core/logger.js';
 import {
   SUPPORTED_TARGETS as ENGINE_SUPPORTED_TARGETS,
@@ -50,8 +50,8 @@ router.get('/status', async (_req, res) => {
     const out: Record<string, Record<string, number>> = {};
     for (const t of VALID_TOOLKIT_TYPES) {
       out[t] = Object.fromEntries(TARGET_TOOLS.map((tool) => [tool, 0]));
-      // Paged (1000-row chunks) with the pre-existing 5k cap — flat memory.
-      const items = await listItemsPaged(store, storeTypeFor(t), { cap: 5000, context: 'toolkit-status' });
+      // The tool of the newest 5,000 items. Their texts stay in the database.
+      const items = await listItemHeadsPaged(store, storeTypeFor(t), { cap: 5000, context: 'toolkit-status' });
       for (const it of items) {
         let tool = 'claude';
         try { tool = JSON.parse(it.extra_json || '{}').tool || 'claude'; } catch {}
@@ -247,7 +247,7 @@ router.get('/matrix', async (_req, res) => {
       // hits idx_mm_project_overview directly and keeps the matrix query bounded.
       const rows = type === 'instructions'
         ? await store.listItemsByProjectId('claude_md', '', 500)
-        : await listItemsPaged(store, storeTypeFor(type), { cap: 20_000, context: 'toolkit-matrix' });
+        : await listItemHeadsPaged(store, storeTypeFor(type), { cap: 20_000, context: 'toolkit-matrix' });
       for (const row of rows) {
         let extra: any = {};
         try { extra = JSON.parse(row.extra_json || '{}'); } catch { /* skip */ }

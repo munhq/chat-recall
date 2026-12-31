@@ -267,6 +267,9 @@ export const ITEM_ROW_BYTES = 400;
 export const itemBytes = (row: MemoryMetadataRow): number =>
   ITEM_ROW_BYTES + Buffer.byteLength(row.extra_json) + Buffer.byteLength(row.content_preview);
 
+/** A toolkit item with the short fields of its `extra_json`. */
+export type ItemHeadRow = Pick<MemoryMetadataRow, 'id' | 'title' | 'project_path' | 'extra_json'>;
+
 export interface StorageDriver {
   // ── metadata / items ──
   setItem: AsyncMethod<MemoryStore['setItem']>;
@@ -283,6 +286,11 @@ export interface StorageDriver {
    * least one row. `more` tells whether rows follow.
    */
   itemPage(sourceType: SourceType, offset: number, maxBytes: number): Promise<{ rows: MemoryMetadataRow[]; more: boolean }>;
+  /**
+   * The newest items of a toolkit type, in the order of `listItems`. Their `extra_json` holds
+   * the name, the tool, the device and the flags of the item. It can hold more fields.
+   */
+  listItemHeads(sourceType: SourceType, limit: number): Promise<ItemHeadRow[]>;
   listItemsByProject: AsyncMethod<MemoryStore['listItemsByProject']>;
   listItemsByProjectId: AsyncMethod<MemoryStore['listItemsByProjectId']>;
   listAllProjectIdPaths: AsyncMethod<MemoryStore['listAllProjectIdPaths']>;

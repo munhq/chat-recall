@@ -47,6 +47,10 @@ export class SqliteStore implements StorageDriver {
   }
   async needsUpdate(...a: Args<'needsUpdate'>) { return this.inner.needsUpdate(...a); }
   async listItems(...a: Args<'listItems'>) { return this.inner.listItems(...a); }
+  async listItemHeads(sourceType: SourceType, limit: number) {
+    return this.inner.listItems(sourceType, limit)
+      .map(({ id, title, project_path, extra_json }) => ({ id, title, project_path, extra_json }));
+  }
   async itemPage(sourceType: SourceType, offset: number, maxBytes: number) {
     const found = this.inner.listItems(sourceType, 1_001, offset);
     let bytes = 0;

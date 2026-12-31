@@ -25,7 +25,7 @@ import type {
 import type {
   StorageDriver, RawSessionArchive, TopicSessions, TeamTask, TeamTaskComment, TeamTaskCount, CreateTeamTaskInput, UpdateTeamTaskPatch,
   LiveSession, LiveSessionUpdate, SessionMessage, SendSessionMessagesInput,
-  CodeProjectSignals,
+  CodeProjectSignals, ItemHeadRow,
 } from './driver.js';
 import { ITEM_ROW_BYTES, itemBytes, SessionOwnedElsewhereError, isFolderAddress, normalizeFolder, LIVE_SESSION_STALE_MS } from './driver.js';
 import { findingsEvidence, hotspotsEvidence, storedEvidence, type StoredEvidence } from '../code/recommendations.js';
@@ -39,6 +39,7 @@ import { currentAuthor, runUnrestricted } from './tenant-context.js';
 import { getObjectStore, rawObjectKey, contentObjectKey, contentDigest, gzipTextAsync, readCachedBody } from './object-store.js';
 import { isStagedSegment, REBUILD_SUFFIX, tailOfSession, tailRange, tailRanges, TAIL_SESSIONS, TAIL_IN_RANGE, messagesOf, VISIT_SEGMENTS, TAIL_SOURCE_TYPE, TAIL_INLINE_MAX_BYTES, TAIL_COMPACT_MAX_SEGMENTS, TAIL_COMPACT_MAX_BYTES, TAIL_COMPACT_IDLE_MS, TAIL_SEGMENT_TARGET_BYTES, tailRowId, parseTailRowId, tailStateOf, mergeEnvelopeWithTails, pageEnvelope, peekEnvelopeTail, markerTail, planPageRead, rebuildTailId, repairTailId, splitInRowRebuild, scanEnvelopeText, INGEST_PARSE_MAX_BYTES, splitIntoPages, TAIL_REPAGE_MIN_BASE_BYTES, type EnvelopePage, type TailBody, type TailState } from './session-tails.js';
 import { cachedSample, FTS_RANK_CAP, sampleWords, searchUsesIndex, selectiveTerms, type WordSample } from './fts-terms.js';
+import { itemHead } from './item-head.js';
 import { embedPolicy, trivialSessionPredicateSql } from './embed-policy.js';
 import { runAfterCommit, runHooks, type CommitHook } from './after-commit.js';
 
@@ -102,6 +103,7 @@ const ITEM_COLUMNS: WideColumns = {
   id: 'text', source_type: 'text', title: 'text', project_path: 'text', project_id: 'text',
   content_preview: 'text', file_path: 'text', mtime: 'number', indexed_at: 'number', extra_json: 'text',
 };
+const ITEM_HEAD_COLUMNS: WideColumns = { id: 'text', title: 'text', project_path: 'text', extra_json: 'text' };
 /** The columns that `rowToTeamTask` reads. */
 const TASK_COLUMNS: WideColumns = {
   id: 'text', project_id: 'text', title: 'text', description: 'text', status: 'text', assignee_sub: 'text',
@@ -407,17 +409,19 @@ export class PgStore implements StorageDriver {
     const resolved = !item.projectId && item.projectPath ? resolveProjectId(item.projectPath) : null;
     const projectId = item.projectId ?? (resolved && resolved.source !== 'ignored' ? resolved.id : '');
     const a = currentAuthor();
+    const now = Date.now();
     await this.q(
-      `INSERT INTO memory_metadata (tenant,id,source_type,title,project_path,project_id,content_preview,file_path,mtime,indexed_at,extra_json,author_sub,author_device)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)
+      `INSERT INTO memory_metadata (tenant,id,source_type,title,project_path,project_id,content_preview,file_path,mtime,indexed_at,extra_json,author_sub,author_device,extra_head,extra_head_at)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)
        ON CONFLICT (tenant,id,source_type) DO UPDATE SET
          title=excluded.title, project_path=excluded.project_path, project_id=excluded.project_id,
          content_preview=excluded.content_preview, file_path=excluded.file_path, mtime=excluded.mtime,
          indexed_at=excluded.indexed_at, extra_json=excluded.extra_json,
+         extra_head=excluded.extra_head, extra_head_at=excluded.extra_head_at,
          author_sub=COALESCE(memory_metadata.author_sub, excluded.author_sub),
          author_device=COALESCE(memory_metadata.author_device, excluded.author_device)`,
       [this.t, item.id, item.sourceType, item.title, item.projectPath, projectId,
-       item.contentPreview || '', item.filePath, intMs(item.mtime), Date.now(), JSON.stringify(item.extra || {}), a.sub, a.device],
+       item.contentPreview || '', item.filePath, intMs(item.mtime), now, JSON.stringify(item.extra || {}), a.sub, a.device, itemHead(item.sourceType, item.extra), now],
     );
   }
 
@@ -497,6 +501,13 @@ export class PgStore implements StorageDriver {
       return read(`SELECT ${PgStore.COLS} FROM memory_metadata WHERE tenant=$1 AND source_type=$2 AND mtime>=$3 ORDER BY mtime DESC LIMIT $4 OFFSET $5`, [this.t, sourceType, sinceMs, limit, offset]);
     }
     return read(`SELECT ${PgStore.COLS} FROM memory_metadata WHERE tenant=$1 AND source_type=$2 ORDER BY mtime DESC LIMIT $3 OFFSET $4`, [this.t, sourceType, limit, offset]);
+  }
+
+  async listItemHeads(sourceType: SourceType, limit: number): Promise<ItemHeadRow[]> {
+    return this.qrWide(
+      `SELECT id, title, project_path, CASE WHEN extra_head_at = indexed_at THEN extra_head ELSE extra_json END AS extra_json
+         FROM memory_metadata WHERE tenant=$1 AND source_type=$2 ORDER BY mtime DESC LIMIT $3`,
+      [this.t, sourceType, limit], ITEM_HEAD_COLUMNS) as Promise<ItemHeadRow[]>;
   }
 
   async itemPage(sourceType: SourceType, offset: number, maxBytes: number): Promise<{ rows: MemoryMetadataRow[]; more: boolean }> {
@@ -1955,15 +1966,16 @@ export class PgStore implements StorageDriver {
     const rows = list.map((it) => {
       const resolved = !it.projectId && it.projectPath ? resolveProjectId(it.projectPath) : null;
       const projectId = it.projectId ?? (resolved && resolved.source !== 'ignored' ? resolved.id : '');
-      return [this.t, it.id, it.sourceType, it.title, it.projectPath, projectId, it.contentPreview || '', it.filePath, intMs(it.mtime), now, JSON.stringify(it.extra || {}), a.sub, a.device];
+      return [this.t, it.id, it.sourceType, it.title, it.projectPath, projectId, it.contentPreview || '', it.filePath, intMs(it.mtime), now, JSON.stringify(it.extra || {}), a.sub, a.device, itemHead(it.sourceType, it.extra), now];
     });
     await bulkInsert(client, 'memory_metadata',
-      ['tenant', 'id', 'source_type', 'title', 'project_path', 'project_id', 'content_preview', 'file_path', 'mtime', 'indexed_at', 'extra_json', 'author_sub', 'author_device'],
+      ['tenant', 'id', 'source_type', 'title', 'project_path', 'project_id', 'content_preview', 'file_path', 'mtime', 'indexed_at', 'extra_json', 'author_sub', 'author_device', 'extra_head', 'extra_head_at'],
       rows,
       `ON CONFLICT (tenant,id,source_type) DO UPDATE SET
          title=excluded.title, project_path=excluded.project_path, project_id=excluded.project_id,
          content_preview=excluded.content_preview, file_path=excluded.file_path, mtime=excluded.mtime,
          indexed_at=excluded.indexed_at, extra_json=excluded.extra_json,
+         extra_head=excluded.extra_head, extra_head_at=excluded.extra_head_at,
          author_sub=COALESCE(memory_metadata.author_sub, excluded.author_sub),
          author_device=COALESCE(memory_metadata.author_device, excluded.author_device)
        WHERE memory_metadata.title           IS DISTINCT FROM excluded.title

@@ -876,6 +876,10 @@ END $$;
 -- column exists), same pattern as user_title/tool_title/collector_version above.
 ALTER TABLE memory_metadata       ADD COLUMN IF NOT EXISTS author_sub TEXT;
 ALTER TABLE memory_metadata       ADD COLUMN IF NOT EXISTS author_device TEXT;
+-- #119: the short fields of extra_json of a toolkit item, and the indexed_at of the write
+-- that made them; see item-head.ts. fillItemHeads writes them for the stored rows.
+ALTER TABLE memory_metadata       ADD COLUMN IF NOT EXISTS extra_head TEXT;
+ALTER TABLE memory_metadata       ADD COLUMN IF NOT EXISTS extra_head_at BIGINT;
 ALTER TABLE memory_chunks         ADD COLUMN IF NOT EXISTS author_sub TEXT;
 ALTER TABLE memory_chunks         ADD COLUMN IF NOT EXISTS author_device TEXT;
 ALTER TABLE session_metadata      ADD COLUMN IF NOT EXISTS author_sub TEXT;
