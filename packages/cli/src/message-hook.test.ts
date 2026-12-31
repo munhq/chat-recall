@@ -231,8 +231,9 @@ describe.skipIf(!existsSync(HOOK))('message hook, agy waiter', () => {
 
   test('wakes idle agy session and acks after grace period before long-running turn finishes', async () => {
     const record = join(root, 'agy-called.json');
+    const ended = join(root, 'agy-ended.json');
     const bin = writeMockAgy(
-      `const fs = require('node:fs');\nfs.writeFileSync(${JSON.stringify(record)}, JSON.stringify({ argv: process.argv.slice(2), wake: process.env.CHAT_RECALL_AGY_WAKE, cwd: process.cwd() }));\nsetTimeout(() => {}, 1500);`,
+      `const fs = require('node:fs');\nfs.writeFileSync(${JSON.stringify(record)}, JSON.stringify({ argv: process.argv.slice(2), wake: process.env.CHAT_RECALL_AGY_WAKE, cwd: process.cwd() }));\nsetTimeout(() => fs.writeFileSync(${JSON.stringify(ended)}, String(Date.now())), 1500);`,
       `#!${process.execPath}`,
     );
     let waitCalls = 0;
@@ -247,7 +248,6 @@ describe.skipIf(!existsSync(HOOK))('message hook, agy waiter', () => {
       if (path === '/api/live-sessions/ack') ackedAt = Date.now();
       return { status: 200, json: { acked: 1 } };
     };
-    const startedAt = Date.now();
     const r = await runHook(
       ['--tool', 'agy', '--event', 'SessionStart', '--wait'],
       { conversationId: SID, workspacePaths: [root] },
@@ -255,7 +255,8 @@ describe.skipIf(!existsSync(HOOK))('message hook, agy waiter', () => {
     );
     expect(r.code).toBe(0);
     expect(ackedAt).toBeGreaterThan(0);
-    expect(ackedAt - startedAt).toBeLessThan(1200);
+    // The clock of the turn: the start of the hook process takes seconds on a busy machine.
+    expect(ackedAt).toBeLessThan(Number(readFileSync(ended, 'utf-8')));
     const called = JSON.parse(readFileSync(record, 'utf-8'));
     expect(called.wake).toBe('1');
     expect(called.cwd).toBe(root);
