@@ -3,7 +3,7 @@
  * Copy the host of `@munhq/mcp-kit` into `src/vendor/mcp-kit`.
  *
  * chat-recall installs one host per machine, and it does that on a machine that
- * has only the public package: the kit lives on GitHub Packages and a public
+ * has only the public package: the kit lives in the npm registry of desk and a public
  * install has no token for it. So the CLI carries the host itself, as compiled
  * files with their declarations, and `chat-recall hooks install` runs them from
  * `dist/vendor`. The kit has no token to give here: these four modules read

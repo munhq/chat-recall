@@ -8,7 +8,7 @@
 #
 # The @munhq kits (auth, mcp-kit, mailkit, product-kit) are normal dependencies
 # and private. The landing builds this image (.desk/config.json, images `selfhost`
-# and `cloud`) with the npm token as the BuildKit secret `npmtoken`, so the token
+# and `cloud`) with the npm settings of desk as the BuildKit secret `npmrc`, so the token
 # is never a layer and no user builds against the private packages: a self-host
 # user pulls the published image.
 
@@ -26,8 +26,8 @@ COPY packages/cli/package.json ./packages/cli/
 COPY packages/server/package.json ./packages/server/
 COPY .npmrc ./
 RUN --mount=type=cache,target=/root/.npm \
-    --mount=type=secret,id=npmtoken \
-    NODE_AUTH_TOKEN="$(cat /run/secrets/npmtoken)" npm ci && \
+    --mount=type=secret,id=npmrc,target=/root/.npmrc \
+    npm ci && \
     for p in @munhq/mailkit @munhq/product-kit @munhq/auth @munhq/mcp-kit; do \
       { [ -f "packages/server/node_modules/$p/package.json" ] || [ -f "node_modules/$p/package.json" ]; } \
         || { echo "$p is not installed: check the npm token and the package's access"; exit 1; }; \
@@ -49,12 +49,12 @@ RUN npx tsc -b packages/engine
 # ── Stage 1: build the React client → static dist ─────────────────────────────
 FROM node:24-bookworm-slim AS client
 WORKDIR /client
-# The client installs @munhq/otel-kit from GitHub Packages, so this install reads the
-# registry of its own npm config and the token of the build secret npmtoken.
+# The client installs @munhq/otel-kit from desk, so this install reads the
+# registry of its own npm config and the token of the build secret npmrc.
 COPY packages/server/client/package.json packages/server/client/package-lock.json packages/server/client/.npmrc ./
 RUN --mount=type=cache,target=/root/.npm \
-    --mount=type=secret,id=npmtoken \
-    NODE_AUTH_TOKEN="$(cat /run/secrets/npmtoken)" npm ci
+    --mount=type=secret,id=npmrc,target=/root/.npmrc \
+    npm ci
 COPY packages/server/client/ ./
 # Provide the compiled engine as a resolvable package so Vite bundles the shared
 # classifier (only the pure subpath is imported — no engine barrel).
@@ -188,8 +188,7 @@ COPY docs/ ./product/docs/
 # The site dependencies install from files that a change under packages/ does
 # not touch, so this layer stays a cache hit on a package change.
 RUN --mount=type=cache,target=/root/.npm \
-    --mount=type=secret,id=npmtoken \
-    export NODE_AUTH_TOKEN="$(cat /run/secrets/npmtoken)" && \
+    --mount=type=secret,id=npmrc,target=/root/.npmrc \
     (cd site-src && npm ci --no-audit --no-fund) && \
     (cd site-src/docs-site && npm ci --no-audit --no-fund)
 # The gates read only these files of the product: the fonts and the two style sheets of the client, the version of the

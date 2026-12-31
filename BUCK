@@ -20,8 +20,8 @@ action(
 
 # The install of the three workspaces from the lock file only (node_modules), and the install without the dev dependencies
 # that the server runs with (prod_modules). Each runs as the macro node_modules of the workflow runs it, on the normalized
-# manifests. The private @munhq packages need the registry token, so the install runs on the machine of the build
-# with NODE_AUTH_TOKEN of its environment: the token is no part of any action or key.
+# manifests. desk puts the private @munhq packages into the npm cache of the machine of the
+# build, so the install runs on that machine and needs no token.
 INSTALLS = {
     "node_modules": "npm ci --no-audit --no-fund --loglevel=error",
     "prod_modules": "npm ci --no-audit --no-fund --loglevel=error && npm prune --omit=dev --no-audit --no-fund --loglevel=error",

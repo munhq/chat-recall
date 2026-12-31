@@ -9,7 +9,7 @@
  * `<home>/.config/mcp-kit/host.json` and installs the one service of the
  * machine through the kit. chat-recall keeps no service, no timer and no job
  * of its own. The kit is vendored (`scripts/vendor-mcp-kit.mjs`), because a
- * public install has no token for GitHub Packages.
+ * public install has no token for its registry.
  */
 import { join } from 'node:path';
 import { systemHost } from './vendor/mcp-kit/host.js';

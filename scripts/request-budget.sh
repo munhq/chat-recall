@@ -6,7 +6,7 @@
 #
 # 1. The app is the root of the self-host image. A runner with Buck2 takes it from the targets //:image-deps (the packages)
 #    and //:selfhost-image (the app), whose parts come from the cache, so the gate of a landing needs no registry token. A machine with no Buck2 builds the
-#    server with npm, and that install needs NODE_AUTH_TOKEN.
+#    server with npm, and that install needs `desk login`.
 # 2. PostgreSQL and the JavaScript API of TypeScript are public packages (test/request-budget/tools).
 # 3. The check of munhq/desk starts the server through test/request-budget/edge.mjs, on the data of seed.mjs.
 #
