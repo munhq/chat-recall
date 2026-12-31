@@ -577,6 +577,7 @@ export class PgStore implements StorageDriver {
   async querySessionIndex(opts: Args<'querySessionIndex'>[0]): Promise<Ret<'querySessionIndex'>> {
     const where: string[] = [`tenant=$1`, `source_type='session'`];
     const params: unknown[] = [this.t];
+    let byName = false;
     if (opts.projectIdFilter) {
       // A *typed* logical id (sidebar) contains a scheme colon (`path:`, `git:`,
       // `ws:`, `untracked:`) or is a privacy hash (`p_…`) → exact match. A bare
@@ -590,7 +591,7 @@ export class PgStore implements StorageDriver {
       if (f.includes(':') || /^p_/.test(f)) {
         params.push(f); where.push(`project_id=$${params.length}`);
       } else {
-        params.push(`%${PgStore.likeLiteral(f)}%`); where.push(`(project_path ILIKE $${params.length} OR project_id ILIKE $${params.length})`);
+        byName = true; params.push(`%${PgStore.likeLiteral(f)}%`); where.push(`(project_path ILIKE $${params.length} OR project_id ILIKE $${params.length})`);
       }
     }
     else if (!opts.includeUntracked) {
@@ -612,7 +613,13 @@ export class PgStore implements StorageDriver {
     if (opts.sinceMs && Number.isFinite(opts.sinceMs)) { params.push(opts.sinceMs); where.push(`mtime>=$${params.length}`); }
     const whereSQL = where.join(' AND ');
     const total = (await this.oneRo(`SELECT COUNT(*)::int AS n FROM memory_metadata WHERE ${whereSQL}`, params)).n;
-    const rows = await this.qr(`SELECT ${PgStore.COLS} FROM memory_metadata WHERE ${whereSQL} ORDER BY mtime DESC LIMIT $${params.length + 1} OFFSET $${params.length + 2}`, [...params, opts.limit, opts.offset]);
+    const page = `ORDER BY mtime DESC LIMIT $${params.length + 1} OFFSET $${params.length + 2}`;
+    // A name matches few sessions, and the scan by time read the row of each session that it passed. The ids of the
+    // page come from idx_mm_session_feed, and the table gives the rows of the page alone.
+    const rows = await this.qr(byName
+      ? `SELECT ${PgStore.COLS} FROM memory_metadata WHERE tenant=$1 AND source_type='session'
+            AND id = ANY(ARRAY(SELECT id FROM memory_metadata WHERE ${whereSQL} ${page})) ORDER BY mtime DESC`
+      : `SELECT ${PgStore.COLS} FROM memory_metadata WHERE ${whereSQL} ${page}`, [...params, opts.limit, opts.offset]);
     return { rows, total } as any;
   }
 

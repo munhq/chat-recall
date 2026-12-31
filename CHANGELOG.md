@@ -6,6 +6,9 @@ All notable changes are tracked here, newest first. Versioning follows [SemVer](
 ### Added
 - **CLI: `chat-recall revive` opens your AI sessions again after a reboot** (munhq/chat-recall#115). The message hook records the pane, the folder, the profile and the conversation of each session. After a reboot the command builds each Zellij or tmux session again and opens each conversation in its earlier pane. It works for Claude Code, Codex, Antigravity, Cursor, OpenCode and pi. The Sessions page lists the sessions that a reboot stopped, with the command that opens each one.
 
+### Changed
+- **Server: the list of recent sessions counts them in one index** (munhq/chat-recall#118). `GET /api/conversations/recent` read one block of a table for each session that it counted, and one for the outcome of each session on the page. The p95 of the route was 781 ms over 6 hours on 2026-12-31. The count now reads the index `idx_mm_session_feed`: 2,400 of 10,000 sessions take 70 blocks, from 883. The outcomes come from `idx_session_outcome_badge`: 200 sessions take 381 blocks, from 1,066. A filter by the name of a project takes the ids of its page from the first index. The first start after the update builds both indexes in the background.
+
 ## [0.7.97] — 2026-12-31
 ### Fixed
 - **Release: the CLI installs from public packages only** (munhq/chat-recall#110). The root `package.json` named the private package `@munhq/data-kit`, so `npm ci` ended with HTTP 401 in the release of 0.7.96, and npm did not get that version. The package `packages/server` names it, and the two scripts of the root that read it find it there. A test refuses a private package in the three manifests that the release installs.

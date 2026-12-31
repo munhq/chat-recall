@@ -581,6 +581,7 @@ export async function createMetadataCache(opts: CreateStoreOptions = {}): Promis
 export interface OutcomeCacheDriver {
   get: AsyncMethod<OutcomeCache['get']>;
   getMany: AsyncMethod<OutcomeCache['getMany']>;
+  badges: AsyncMethod<OutcomeCache['badges']>;
   interruptedIds: AsyncMethod<OutcomeCache['interruptedIds']>;
   summarizeByDay: AsyncMethod<OutcomeCache['summarizeByDay']>;
   put: AsyncMethod<OutcomeCache['put']>;
@@ -597,6 +598,7 @@ export class SqliteOutcomeCache implements OutcomeCacheDriver {
 
   async get(...a: OArgs<'get'>) { return this.inner.get(...a); }
   async getMany(...a: OArgs<'getMany'>) { return this.inner.getMany(...a); }
+  async badges(...a: OArgs<'badges'>) { return this.inner.badges(...a); }
   async interruptedIds() { return this.inner.interruptedIds(); }
   async summarizeByDay(...a: OArgs<'summarizeByDay'>) { return this.inner.summarizeByDay(...a); }
   async put(...a: OArgs<'put'>) { return this.inner.put(...a); }
@@ -635,6 +637,24 @@ export class PgOutcomeCache implements OutcomeCacheDriver {
     if (!a[0].length) return out as any;
     for (const r of await this.qRo(`SELECT ${OUTCOME_COLS} FROM session_outcome_cache WHERE tenant=$1 AND session_id = ANY($2)`, [this.t, a[0]])) out.set(r.session_id, rowToOutcome(r));
     return out as any;
+  }
+  /**
+   * What a list shows of the outcome of each session, from idx_session_outcome_badge alone. The policy looks up the
+   * session of each row, so this read is elevated: pass only the ids of sessions that the viewer has read.
+   */
+  async badges(...a: OArgs<'badges'>) {
+    const out: ReturnType<OutcomeCache['badges']> = new Map();
+    const ids = [...new Set(a[0])];
+    if (!ids.length) return out;
+    const rows = await runUnrestricted(() => this.qRo(
+      `SELECT session_id, status, file_count, lines_added, lines_removed, commits
+         FROM session_outcome_cache WHERE tenant=$1 AND session_id = ANY($2)`, [this.t, ids]));
+    for (const r of rows) {
+      out.set(r.session_id, {
+        status: r.status, fileCount: r.file_count, linesAdded: r.lines_added, linesRemoved: r.lines_removed, commits: r.commits,
+      });
+    }
+    return out;
   }
   /**
    * The ids of the interrupted sessions of the tenant, also of sessions that the viewer cannot see: compare them only

@@ -281,6 +281,21 @@ export const CONCURRENT_INDEXES: ReadonlyArray<{ name: string; create: string; d
     drops: [],
   },
   {
+    // The list of sessions (querySessionIndex) counts all sessions of its filter. The filter reads the project and
+    // the path, and the row policy reads the author, so the count needs no block of the table. It read one
+    // block for each session before: 81 to 415 ms in the slow requests of 2026-12-31 (issue #118).
+    name: 'idx_mm_session_feed',
+    create: `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_mm_session_feed ON memory_metadata (tenant, mtime DESC) INCLUDE (id, author_sub, project_id, project_path) WHERE source_type = 'session'`,
+    drops: [],
+  },
+  {
+    // The status and the size of the change of each session on a page (PgOutcomeCache.badges). The table gave
+    // one block for each session: 97 to 279 ms in the slow requests of 2026-12-31 (issue #118).
+    name: 'idx_session_outcome_badge',
+    create: 'CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_session_outcome_badge ON session_outcome_cache (tenant, session_id) INCLUDE (status, file_count, lines_added, lines_removed, commits)',
+    drops: [],
+  },
+  {
     // The search for the first part of a session id (expandSessionId) is a range in
     // byte order. text_ge and text_lt are leakproof, so the range is a condition of
     // the index under the row policy. The operators of text_pattern_ops are not

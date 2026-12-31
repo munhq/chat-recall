@@ -3,7 +3,7 @@
  */
 
 import { getAllSessions, parseSessionFile, createMetadataCache, createStore, createOutcomeCache, findCodexSessionFile, extractFirstUserPromptSync, codexBackend, piBackend, getBackendForId } from '../imports.js';
-import type { SessionEntry, SessionMetadata, MemoryMetadataRow, MemoryLinkRow, SourceType, CachedOutcome } from '../imports.js';
+import type { SessionEntry, SessionMetadata, MemoryMetadataRow, MemoryLinkRow, SourceType, OutcomeBadge } from '../imports.js';
 import { isServerMode } from '../util/mode.js';
 import { join } from 'path';
 
@@ -428,17 +428,18 @@ export async function getSessionIndex(): Promise<SessionIndexEntry[]> {
  * firstPrompt + summary lookups. This is what makes pagination cheap:
  * walk all 575 sessions to build the index (fast, no parse), then
  * extractFirstUserPromptSync only on the 20 you're actually showing.
+ * The entries must be sessions that the viewer has read, because badges() checks no policy.
  */
 export async function hydrateSessions(entries: SessionIndexEntry[]): Promise<SessionInfo[]> {
   const cache = await createMetadataCache();
   // One batched outcome read for the whole page — the list must say what
   // happened (shipped/abandoned/interrupted/discussion + change size) without
   // a per-row badge round-trip. Best-effort: rows render without it.
-  let outcomes = new Map<string, CachedOutcome>();
+  let outcomes = new Map<string, OutcomeBadge>();
   try {
     const oc = await createOutcomeCache();
     try {
-      outcomes = await oc.getMany(entries.map(e => e.sessionId));
+      outcomes = await oc.badges(entries.map(e => e.sessionId));
     } finally {
       await oc.close();
     }

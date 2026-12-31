@@ -77,6 +77,7 @@ export {
   isFresh,
   fingerprintFile,
   type CachedOutcome,
+  type OutcomeBadge,
   type CachedOutcomeStatus,
   type OutcomeDaySummary,
 } from './core/outcome-cache.js';

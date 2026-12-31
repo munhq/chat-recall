@@ -380,6 +380,10 @@ describe('SqliteOutcomeCache', () => {
     expect((await oc.get('s1'))?.status).toBe('shipped');
     await oc.putMany([rec('s2'), rec('s3')]);
     expect((await oc.getMany(['s1', 's2', 's3'])).size).toBe(3);
+    const badge = (({ status, fileCount, linesAdded, linesRemoved, commits }) => ({ status, fileCount, linesAdded, linesRemoved, commits }))(rec('s2'));
+    const badges = await oc.badges(['s2', 's2', 'absent']);
+    expect([...badges.keys()]).toEqual(['s2']);
+    expect(badges.get('s2')).toMatchObject(badge);
     await oc.put({ ...rec('s4'), status: 'interrupted' });
     expect(await oc.interruptedIds()).toEqual(new Set(['s4']));
     await oc.invalidate('s1');
@@ -450,6 +454,10 @@ describe('FileDiary', () => {
     expect((await oc.get('s1'))?.status).toBe('shipped');
     await oc.putMany([rec('s2'), rec('s3')]);
     expect((await oc.getMany(['s1', 's2', 's3'])).size).toBe(3);
+    const badge = (({ status, fileCount, linesAdded, linesRemoved, commits }) => ({ status, fileCount, linesAdded, linesRemoved, commits }))(rec('s2'));
+    const badges = await oc.badges(['s2', 's2', 'absent']);
+    expect([...badges.keys()]).toEqual(['s2']);
+    expect(badges.get('s2')).toMatchObject(badge);
     await oc.put({ ...rec('s4'), status: 'interrupted' });
     expect(await oc.interruptedIds()).toEqual(new Set(['s4']));
     await oc.invalidate('s1');
