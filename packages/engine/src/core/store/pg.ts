@@ -1496,11 +1496,12 @@ export class PgStore implements StorageDriver {
     // The row policy of content_cache looks for the parent of each row, 30,000
     // blocks for 10,000 sessions. So the comparison runs with no viewer, and the
     // second read keeps the sessions that the viewer can see.
+    // EXCEPT reads idx_mm_session_feed and idx_content_present one time each. NOT EXISTS
+    // looked in the second index for each session: 60,000 blocks for 15,000 sessions (issue #117).
     const empty = await runUnrestricted(() => this.qrWide(
-      `SELECT m.id FROM memory_metadata m
-        WHERE m.tenant = $1 AND m.source_type = 'session'
-          AND NOT EXISTS (SELECT 1 FROM content_cache c WHERE c.tenant = m.tenant AND c.id = m.id AND c.source_type = 'session'
-                             AND (c.content_json <> '' OR c.object_key <> ''))`,
+      `SELECT id FROM memory_metadata WHERE tenant = $1 AND source_type = 'session'
+       EXCEPT
+       SELECT id FROM content_cache WHERE tenant = $1 AND source_type = 'session' AND (content_json <> '' OR object_key <> '')`,
       [this.t], { id: 'text' }));
     if (empty.length === 0) return [];
     const rows = await this.qr(

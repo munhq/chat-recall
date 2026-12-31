@@ -88,6 +88,12 @@ ALTER TABLE content_cache ADD COLUMN IF NOT EXISTS content_bytes BIGINT NOT NULL
 -- read picks the rows that cover its window from the counts and reads only those
 -- bodies. -1 means not counted: the row was written before the column existed.
 ALTER TABLE content_cache ADD COLUMN IF NOT EXISTS msg_count INTEGER NOT NULL DEFAULT -1;
+-- #117: an index answers alone only for the pages that a vacuum marked as visible to
+-- all. With the default of 20% of the rows, content_cache had 711 such pages of 1,272 on
+-- 2026-12-31, and the list of the sessions read the other pages from the table. A vacuum
+-- now runs after about 2% of the rows changed.
+ALTER TABLE memory_metadata SET (autovacuum_vacuum_scale_factor = 0.02, autovacuum_vacuum_insert_scale_factor = 0.02);
+ALTER TABLE content_cache SET (autovacuum_vacuum_scale_factor = 0.02, autovacuum_vacuum_insert_scale_factor = 0.02);
 
 CREATE TABLE IF NOT EXISTS kv_store (
   tenant      TEXT NOT NULL DEFAULT 'default',
