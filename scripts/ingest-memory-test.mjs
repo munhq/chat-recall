@@ -215,7 +215,11 @@ async function startStorage(dir) {
       // The app can close a download before its end.
       if (res.headersSent) res.destroy(); else res.writeHead(500).end(String(error));
     }
-  }).listen(0, '127.0.0.1');
+  });
+  // Node closes a connection 5 s after the last byte of an answer went out, and the app can still read that answer: on a busy
+  // machine the read ended with `terminated: other side closed` (run 95121).
+  http.keepAliveTimeout = 0;
+  http.listen(0, '127.0.0.1');
   await once(http, 'listening');
   return { url: `http://127.0.0.1:${http.address().port}`, stop: () => { http.closeAllConnections(); http.close(); } };
 }
