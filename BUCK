@@ -42,6 +42,20 @@ INSTALLS = {
     for name, install in INSTALLS.items()
 ]
 
+# The packages of the engine and the server, for the check `data-policy` (scripts/data-policy-packages.sh), as one archive. The
+# check runs outside an action, because it reads the state of the issues of its exceptions from desk, so it unpacks this file.
+# Next.js is about 300 MB, and the code that makes the tables does not load it.
+action(
+    name = "data_policy_modules",
+    srcs = ["package-lock.json", ".npmrc"],
+    deps = {"manifests": ":manifests"},
+    out = "data_policy_modules.tar.gz",
+    priority = 5,
+    env = {"DESK_TOOLCHAIN": read_root_config("desk", "toolchain", "")},
+    local_only = True,
+    cmd = "O=`realpath -m $OUT` && M=`realpath $DEP_manifests` && B=`mktemp -d -p ${DESK_ACTION_TMP:-/tmp}` && trap 'rm -rf \"$B\"' EXIT && (cd $SRCDIR && cp -L --parents package-lock.json .npmrc $B/) && (cd $M && cp -R --parents " + " ".join(MANIFESTS) + " $B/) && cd $B && npm ci --no-audit --no-fund --loglevel=error --ignore-scripts --include-workspace-root -w packages/engine -w packages/server && rm -rf node_modules/next node_modules/@next && tar -cf - `ls -d node_modules packages/*/node_modules 2>/dev/null` | gzip -1 > $O",
+)
+
 SOURCES = glob(["**", "**/.*", "**/.*/**"], exclude = ["**/.git/**", "**/.desk-work/**", ".desk/**", "node_modules/**", "packages/node_modules/**", "packages/*/node_modules/**", "packages/server/client/node_modules/**", "buck-out/**", ".buckconfig*", "BUCK", "coverage/**"])
 
 # vitest of each package in two shards, as the checks `packages/<name>:test-<n>of2` ran. The tests of the cli read the public

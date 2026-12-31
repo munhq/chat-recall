@@ -240,7 +240,8 @@
     },
     {
       "name": "data-policy",
-      "command": "sh scripts/ci-install.sh --ignore-scripts --include-workspace-root -w packages/engine -w packages/server && sh scripts/data-policy.sh",
+      "command": "sh scripts/data-policy-packages.sh && sh scripts/data-policy.sh",
+      "resources": { "cpu": 1, "memory": "2Gi" },
       "deskToken": "read",
       "secrets": {
         "NODE_AUTH_TOKEN": "npmtoken"
@@ -256,6 +257,7 @@
         "packages/server/cloud/**",
         "packages/server/scripts/**",
         "scripts/**",
+        "BUCK",
         ".desk/config.json"
       ]
     },
