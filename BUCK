@@ -201,14 +201,16 @@ node_action(
     priority = 3,
 )
 
-# The memory test of the ingest (scripts/ingest-memory-test.mjs): the check `ingest-memory`. It uses the installed packages
-# and the PostgreSQL of the tests. The check prints the peaks from the result, so a result of the cache shows them too.
+# The memory test of the ingest (scripts/ingest-memory-test.mjs): the check `ingest-memory`. It uses the production packages,
+# the PostgreSQL of the tests, and the engine, the server and the CLI that the images use, so it compiles nothing. The check
+# prints the peaks from the result, so a result of the cache shows them too.
 node_action(
     name = "ingest_memory",
-    srcs = ROOT_FILES + ENGINE_SRC + CLI_SRC + SERVER_SRC + ["scripts/ingest-memory-test.mjs"] + glob(["test/request-budget/*.mjs"]),
-    deps = {"postgres": ":postgres_tools"},
+    srcs = ["package.json", "packages/engine/package.json", "packages/server/package.json", "packages/cli/package.json", "scripts/ingest-memory-test.mjs"] + glob(["test/request-budget/*.mjs"]),
+    deps = {"postgres": ":postgres_tools", "engine": ":engine_dist", "server": ":server_dist", "cli": ":cli_pack"},
+    node_modules_target = ":prod_modules",
     priority = 4,
-    cmd = "node scripts/ingest-memory-test.mjs --heap 128 --sizes 20 --tools $D_postgres > $B/ingest-memory.txt 2>&1 || { cat $B/ingest-memory.txt >&2; exit 1; }",
+    cmd = "cp -RL $D_engine packages/engine/dist && cp -RL $D_server/server packages/server/dist && cp -RL $D_cli/packages/cli/dist packages/cli/dist && { node scripts/ingest-memory-test.mjs --heap 128 --sizes 20 --tools $D_postgres --built > $B/ingest-memory.txt 2>&1 || { cat $B/ingest-memory.txt >&2; exit 1; }; }",
     result = "cp $B/ingest-memory.txt $O",
 )
 

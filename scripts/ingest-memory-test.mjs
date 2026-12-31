@@ -1,12 +1,13 @@
 // The memory test of the ingest: a chat that is larger than the heap goes through the real path, and the peak of the
 // memory stays under one fixed number for each size.
 //
-//   node scripts/ingest-memory-test.mjs --heap 128 --sizes 50,500 [--limit 400] [--tools <folder>]
+//   node scripts/ingest-memory-test.mjs --heap 128 --sizes 50,500 [--limit 400] [--tools <folder>] [--built]
 //
 //   --heap    the heap of the collector and of the server, in MB (`--max-old-space-size`)
 //   --sizes   the sizes of the chat, in MB of JSONL
 //   --limit   the peak of the resident memory that each process stays under, in MB. It is one number for all the sizes.
 //   --tools   a folder that test/postgres-tools.mjs made. Without it, the test installs PostgreSQL itself.
+//   --built   the `dist` folders of the engine, the server and the CLI are there. Without it, the test compiles them.
 //
 // For each size, a new collector process and a new server process start with this heap:
 //
@@ -183,7 +184,9 @@ async function writeChat(path, bytes) {
 /** The calls of S3 that the app makes. Each object is a file, so the storage uses no memory of the app or of the test. */
 async function startStorage(dir) {
   const fileOf = (name) => join(dir, createHash('sha256').update(name).digest('hex'));
-  const http = createServer(async (req, res) => {
+  // After the last byte of an answer, Node closes a connection that is quiet for 5 s. On a busy machine the app reads the end
+  // of an archive later than that, and its download failed with "other side closed" (run 96043). 0 keeps the connection.
+  const http = createServer({ keepAliveTimeout: 0 }, async (req, res) => {
     try {
       const url = new URL(req.url, 'http://storage');
       const upload = url.searchParams.get('uploadId');
@@ -265,11 +268,11 @@ async function start(name, heap, env) {
 }
 
 async function main() {
-  const { values } = parseArgs({ options: { heap: { type: 'string', default: '128' }, sizes: { type: 'string', default: '50,500' }, limit: { type: 'string', default: '400' }, tools: { type: 'string' } } });
+  const { values } = parseArgs({ options: { heap: { type: 'string', default: '128' }, sizes: { type: 'string', default: '50,500' }, limit: { type: 'string', default: '400' }, tools: { type: 'string' }, built: { type: 'boolean', default: false } } });
   const [heap, limit] = [Number(values.heap), Number(values.limit)];
   const sizes = values.sizes.split(',').map(Number);
   if (!(heap > 0) || !(limit > 0) || !sizes.length || !sizes.every((s) => s > 0)) {
-    console.error('use: node scripts/ingest-memory-test.mjs --heap <MB> --sizes <MB>,<MB> [--limit <MB>] [--tools <folder>]');
+    console.error('use: node scripts/ingest-memory-test.mjs --heap <MB> --sizes <MB>,<MB> [--limit <MB>] [--tools <folder>] [--built]');
     process.exit(2);
   }
 
@@ -280,7 +283,7 @@ async function main() {
   let status = 2;
   try {
     const run = (command, args) => execFileSync(command, args, { cwd: ROOT, stdio: ['ignore', 'inherit', 'inherit'] });
-    run('npx', ['tsc', '-b', 'packages/server', 'packages/cli']);
+    if (!values.built) run('npx', ['tsc', '-b', 'packages/server', 'packages/cli']);
     if (!values.tools) {
       for (const name of ['package.json', 'package-lock.json']) copyFileSync(join(ROOT, 'test/request-budget/tools', name), join(work, name));
       run('npm', ['ci', '--prefix', work, '--no-audit', '--no-fund', '--ignore-scripts', '--loglevel=error']);
