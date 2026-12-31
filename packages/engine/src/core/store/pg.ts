@@ -854,11 +854,22 @@ export class PgStore implements StorageDriver {
     // A session id is 36 characters, so a unique leading part of it is accepted
     // the way git accepts a short commit hash.
     if (address.length < 8) return [];
+    // The ids from the address up to the address and the last code point, in byte
+    // order: idx_live_sessions_id_c gives these rows alone. text_ge and text_lt are
+    // leakproof, so they are conditions of the index under the row policy.
     const byPrefix = await this.q(
       `SELECT ${PgStore.LIVE_SESSION_COLUMNS} FROM live_sessions s
-        WHERE s.tenant=$1 AND s.owner_sub=$2 AND left(s.session_id, length($3)) = $3
-        ORDER BY s.updated_at DESC LIMIT 2`, [this.t, ownerSub, address]);
+        WHERE s.tenant=$1 AND s.owner_sub=$2 AND s.session_id COLLATE "C" >= $3 AND s.session_id COLLATE "C" < $4
+        ORDER BY s.updated_at DESC LIMIT 2`, [this.t, ownerSub, address, address + '\u{10FFFF}']);
     return byPrefix.map((r) => this.rowToLiveSession(r));
+  }
+
+  async liveSessionLabelHolder(ownerSub: string, label: string, exceptSession: string): Promise<string | null> {
+    const r = await this.one(
+      `SELECT session_id FROM live_sessions
+        WHERE tenant=$1 AND owner_sub=$2 AND label=$3 AND state <> 'ended' AND session_id <> $4 LIMIT 1`,
+      [this.t, ownerSub, label, exceptSession]);
+    return r ? r.session_id : null;
   }
 
   /**

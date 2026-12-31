@@ -86,6 +86,7 @@ export class SqliteStore implements StorageDriver {
   async getLiveSessions(): Promise<Map<string, LiveSession>> { return new Map(); }
   async listLiveSessions(): Promise<[]> { return []; }
   async resolveLiveSessions(): Promise<[]> { return []; }
+  async liveSessionLabelHolder(): Promise<null> { return null; }
   async sendSessionMessages(): Promise<never> { throw new Error('session messages require the Postgres backend'); }
   async listOpenAsks(): Promise<[]> { return []; }
   async listThread(): Promise<[]> { return []; }

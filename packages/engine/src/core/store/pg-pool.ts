@@ -332,6 +332,22 @@ export const CONCURRENT_INDEXES: ReadonlyArray<{ name: string; create: string; d
     drops: [],
   },
   {
+    // The start of a session asks if a running session has its name. The table
+    // keeps ended sessions, 9,900 rows on 2026-12-31, and the index on the owner gave
+    // all rows of the owner: 0.03 to 0.27 s in five slow requests (issue #113).
+    name: 'idx_live_sessions_label',
+    create: `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_live_sessions_label ON live_sessions (tenant, owner_sub, label) WHERE state <> 'ended'`,
+    drops: [],
+  },
+  {
+    // The first part of a session id is an address. The search is a range in byte
+    // order; see resolveLiveSessions. It read every session of the owner before,
+    // 0.2 to 0.45 s for an address that matches none (issue #113).
+    name: 'idx_live_sessions_id_c',
+    create: 'CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_live_sessions_id_c ON live_sessions (tenant, owner_sub, session_id COLLATE "C")',
+    drops: [],
+  },
+  {
     // Each hook event of a session asks for the cards of that session.
     name: 'idx_team_tasks_session',
     create: 'CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_team_tasks_session ON team_tasks (tenant, linked_session_id) WHERE linked_session_id IS NOT NULL',

@@ -333,8 +333,8 @@ async function registration(
   if (typeof label === 'string' && label) {
     // A label is an address, so two running sessions with one label would
     // make every message to it fail as ambiguous.
-    const holder = (await store.resolveLiveSessions(owner, label)).find((s) => s.sessionId !== sessionId && s.label === label);
-    if (holder) throw new HttpError(409, `The label "${label}" belongs to the running session ${holder.sessionId}.`);
+    const holder = await store.liveSessionLabelHolder(owner, label, sessionId);
+    if (holder) throw new HttpError(409, `The label "${label}" belongs to the running session ${holder}.`);
   }
   let parentSession: string | undefined;
   if (parent === '') parentSession = '';

@@ -335,6 +335,8 @@ export interface StorageDriver {
   listLiveSessions(ownerSub: string, opts?: { parentSession?: string; includeEnded?: boolean; limit?: number }): Promise<LiveSession[]>;
   /** The sessions an address names: an exact session id, else every non-ended session with that label. */
   resolveLiveSessions(ownerSub: string, address: string): Promise<LiveSession[]>;
+  /** The id of a running session, other than `exceptSession`, that has this label. */
+  liveSessionLabelHolder(ownerSub: string, label: string, exceptSession: string): Promise<string | null>;
   /**
    * Store one message for each recipient. A message with `replyTo` joins the
    * thread of the message it answers, and marks that message answered when the
