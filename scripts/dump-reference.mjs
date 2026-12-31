@@ -14,7 +14,8 @@
  * code-intelligence tools register only when a `codeindex` binary is on PATH,
  * so a stub one is put there for the listing.
  */
-import { execFileSync } from 'node:child_process';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
 import { chmodSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
@@ -41,6 +42,8 @@ const env = {
   CHAT_RECALL_NO_DAEMON: '1',
   CHAT_RECALL_NO_UPDATE_CHECK: '1',
   NO_COLOR: '1',
+  // Each start of the CLI after the first one reads the compiled code of its modules from here.
+  NODE_COMPILE_CACHE: join(home, 'compile-cache'),
   PATH: `${stubBin}:${process.env.PATH ?? ''}`,
 };
 Object.assign(process.env, env);
@@ -84,9 +87,22 @@ const mcp = tools
 
 // ── CLI commands ─────────────────────────────────────────────────────────────
 const cliEntry = join(ROOT, 'packages/cli/dist/cli.js');
-const help = (args) => execFileSync(process.execPath, [cliEntry, ...args, '--help'], {
-  env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 30_000,
-});
+const run = promisify(execFile);
+/** The help texts that are read at the same time. Each one starts the CLI, and there are 101 of them. */
+const AT_ONCE = 4;
+let free = AT_ONCE;
+const waiting = [];
+async function help(args) {
+  if (free > 0) free--;
+  else await new Promise((start) => waiting.push(start));
+  try {
+    return (await run(process.execPath, [cliEntry, ...args, '--help'], { env, encoding: 'utf8', timeout: 30_000 })).stdout;
+  } finally {
+    const next = waiting.shift();
+    if (next) next();
+    else free++;
+  }
+}
 
 /** The sections of a commander help text: usage, description, options, commands. */
 function parseHelp(text) {
@@ -125,16 +141,12 @@ function parseHelp(text) {
   };
 }
 
-function walk(path) {
-  const h = parseHelp(help(path));
-  const node = { path: path.join(' '), usage: h.usage, description: h.description, arguments: h.arguments, options: h.options, commands: [] };
-  for (const c of h.commands) {
-    const name = c.term.split(/[\s|]/)[0];
-    node.commands.push(walk([...path, name]));
-  }
-  return node;
+async function walk(path) {
+  const h = parseHelp(await help(path));
+  const commands = await Promise.all(h.commands.map((c) => walk([...path, c.term.split(/[\s|]/)[0]])));
+  return { path: path.join(' '), usage: h.usage, description: h.description, arguments: h.arguments, options: h.options, commands };
 }
-const cli = walk([]);
+const cli = await walk([]);
 
 writeFileSync(out, JSON.stringify({ version: 1, mcp, cli }, null, 2) + '\n');
 const count = (n) => n.commands.reduce((s, c) => s + 1 + count(c), 0);

@@ -327,11 +327,13 @@ action(
 # value). It is no part of an action or of its key. Chromium is in the base of the runner.
 TOOLCHAIN = {"DESK_TOOLCHAIN": read_root_config("desk", "toolchain", "")}
 
-# The MCP tool and CLI references of the docs come from the built engine and CLI.
+# The MCP tool and CLI references of the docs come from the built engine and CLI. The self-host image builds both, so this
+# step compiles nothing: a second compile and 101 starts of the CLI in a row took 120 to 198 s of the check `cloud`.
 node_action(
     name = "reference_json",
-    srcs = ENGINE + CLI + TSCONFIGS + ["package.json", "scripts/dump-reference.mjs"] + glob(["hooks/*.sh"]),
-    cmd = "npx tsc -b packages/engine && npm run build --workspace=chat-recall && mkdir -p $B/out && node scripts/dump-reference.mjs $B/out/reference.json",
+    srcs = ["package.json", "packages/engine/package.json", "packages/cli/package.json", "scripts/dump-reference.mjs"],
+    deps = {"engine": ":engine_dist", "cli": ":cli_pack"},
+    cmd = "rm -rf packages/engine/dist packages/cli/dist && cp -RL $D_engine packages/engine/dist && cp -RL $D_cli/packages/cli/dist packages/cli/dist && mkdir -p $B/out && node scripts/dump-reference.mjs $B/out/reference.json",
     directory = True,
     result = "mkdir -p $O && cp $B/out/reference.json $O/reference.json",
     priority = 4,
