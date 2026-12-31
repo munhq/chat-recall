@@ -447,7 +447,7 @@ if (authProviderName() === 'better-auth') {
     next();
   });
 
-  app.all('/api/auth/*', authHandler());
+  app.all('/api/auth/{*splat}', authHandler());
 
   // OAuth discovery, at the ROOT and not under /api/auth.
   //

@@ -176,7 +176,7 @@ const MANIFEST: Record<string, { gates: string[]; reason: string }> = {
     ],
     reason: 'CSP violation sink: unauthenticated by necessity (browsers send it without credentials); it only logs, with a 16kb bound and field truncation.',
   },
-  'all /api/auth/*': {
+  'all /api/auth/{*splat}': {
     gates: ['authHandler()'],
     reason: 'better-auth owns sign-in/up/out, the device flow, the MCP OAuth authorize/token/register/userinfo endpoints and the key set at /api/auth/jwks (a pathless rewrite in front maps the 1.6 paths /api/auth/mcp/* onto them, for connectors that cached those); it IS the login, so it runs before tenantAuth and reads its own body. The auth funnel is a better-auth plugin from @munhq/product-kit inside the handler, which records every step a user fails at. Mounted via authHandler() rather than toNodeHandler(getAuth()) because the auth instance type cannot cross a module boundary — see the note on getAuth in auth/better-auth.ts.',
   },
