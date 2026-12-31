@@ -98,7 +98,7 @@ describe('GET /api/toolkit/browse/:type', () => {
         filePath: '/home/adi/.claude/CLAUDE.md',
         mtime: Date.now(),
         contentPreview: 'Global rules',
-        extra: { tool: 'claude', filename: 'CLAUDE.md', scope: 'user', body: '# Global rules', syncedDeviceId: 'adi-pc' },
+        extra: { tool: 'claude', filename: 'CLAUDE.md', scope: 'user', body: '# Global rules', syncedDeviceId: 'desktop' },
       });
     } finally { await store.close(); }
 
@@ -112,7 +112,7 @@ describe('GET /api/toolkit/browse/:type', () => {
 
     const matrix = await request(app).get('/api/toolkit/matrix');
     expect(matrix.status).toBe(200);
-    expect(matrix.body.instructions['CLAUDE.md']?.['adi-pc:claude']).toBe('global_claude_claude_md');
+    expect(matrix.body.instructions['CLAUDE.md']?.['desktop:claude']).toBe('global_claude_claude_md');
   });
 });
 

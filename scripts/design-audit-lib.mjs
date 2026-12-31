@@ -43,6 +43,14 @@ export const AUDIT = `(() => {
     return acc ? over(acc, body) : body;
   };
 
+  // The radii and the shadows of the design come from the tokens, so a change of
+  // a token changes the rule with it. A mark under 24px (a swatch, a bar) has its own.
+  const probe = document.body.appendChild(document.createElement('i'));
+  const token = (prop, name) => { probe.style[prop] = 'var(' + name + ')'; const v = getComputedStyle(probe)[prop]; probe.style[prop] = ''; return v; };
+  const radii = ['xs', 'sm', 'md', 'lg'].map((n) => px(token('borderTopLeftRadius', '--cr-radius-' + n)));
+  const shadows = ['--cr-float', '--cr-seg'].map((n) => token('boxShadow', n));
+  probe.remove();
+
   const contrast = [], small = [], radius = [], shadow = [];
   for (const el of document.querySelectorAll('*')) {
     const cs = getComputedStyle(el);
@@ -50,13 +58,13 @@ export const AUDIT = `(() => {
     const r = el.getBoundingClientRect();
     if (r.width < 1 || r.height < 1) continue;
 
-    // radius: square everywhere, except a real circle (avatar, dot, balloon).
+    // radius: a token, a pill or a circle.
     const rad = ['borderTopLeftRadius','borderTopRightRadius','borderBottomLeftRadius','borderBottomRightRadius'].map((k) => px(cs[k]));
     const maxR = Math.max(...rad);
     const circle = rad.every((v) => v >= Math.min(r.width, r.height) / 2 - 0.6) || cs.borderRadius.includes('50%');
-    if (maxR > 0.5 && !circle) radius.push({ tag: el.tagName.toLowerCase(), cls: el.className?.toString?.().slice(0, 50), r: cs.borderRadius, w: Math.round(r.width), h: Math.round(r.height) });
+    if (maxR > 0.5 && !circle && Math.min(r.width, r.height) >= 24 && !rad.every((v) => v < 0.5 || radii.includes(v))) radius.push({ tag: el.tagName.toLowerCase(), cls: el.className?.toString?.().slice(0, 50), r: cs.borderRadius, w: Math.round(r.width), h: Math.round(r.height) });
 
-    if (cs.boxShadow && cs.boxShadow !== 'none' && !/inset/.test(cs.boxShadow)) shadow.push({ tag: el.tagName.toLowerCase(), cls: el.className?.toString?.().slice(0, 50), s: cs.boxShadow.slice(0, 70) });
+    if (cs.boxShadow && cs.boxShadow !== 'none' && !/inset/.test(cs.boxShadow) && !shadows.includes(cs.boxShadow)) shadow.push({ tag: el.tagName.toLowerCase(), cls: el.className?.toString?.().slice(0, 50), s: cs.boxShadow.slice(0, 70) });
 
     const own = [...el.childNodes].some((n) => n.nodeType === 3 && n.textContent.trim().length > 1);
     if (!own) continue;
@@ -84,9 +92,9 @@ export const AUDIT = `(() => {
     // code block, a wide matrix. Flagging those is noise; the defect is a
     // container that pans by accident and takes the page's content with it.
     const cls = el.className?.toString?.() || '';
-    if (/cr-segmented-scroll|cr-lens-bar|cr-hscroll|cr-tablescroll|cr-graph/.test(cls)) continue;
+    if (/cr-hscroll|cr-graph/.test(cls)) continue;
     // A nav strip wider than a phone pans on purpose, the same as a tab strip.
-    if (el.closest('.acct-nav, .team-tabs, nav')) continue;
+    if (el.closest('nav')) continue;
     if (el.closest('pre, code, .message')) continue;
     panning.push({ tag: el.tagName.toLowerCase(), cls: el.className?.toString?.().slice(0, 40), over: el.scrollWidth - el.clientWidth });
   }

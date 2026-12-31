@@ -57,10 +57,10 @@ test.describe('Project sidebar tree', () => {
     await page.waitForSelector('[data-testid="project-all"]', { timeout: 15000 });
   });
 
-  test('renders "All Projects" with the aggregate count from the fixture', async ({ page }) => {
+  test('renders "All projects" with the aggregate count from the fixture', async ({ page }) => {
     const total = Object.values(STATUS_FIXTURE.projects).reduce((s, n) => s + n, 0);
     const allProjects = page.getByTestId('project-all');
-    await expect(allProjects).toContainText('All Projects');
+    await expect(allProjects).toContainText('All projects');
     await expect(allProjects).toContainText(String(total));
   });
 

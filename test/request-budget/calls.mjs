@@ -111,6 +111,8 @@ const PATHS = {
   'PUT /api/tenants/:slug/entitlement': () => `/api/tenants/${TENANT}/entitlement`,
   'DELETE /api/accounts/:email': (n) => `/api/accounts/${guest(n)}@example.com`,
   'DELETE /api/admin/accounts/:email': (n) => `/api/admin/accounts/${guest(n)}@example.com`,
+  // The first helper is the demo account, which nobody can delete.
+  'DELETE /api/me': (n) => `/api/me?as=${helper(n + 1)}`,
   'DELETE /api/client-events': () => '/api/client-events?kind=sync_failed',
   'GET /api/toolkit/browse/:type': () => '/api/toolkit/browse/skill',
   'GET /api/toolkit/item/:type/:id': () => '/api/toolkit/item/skill/skill-00001',
@@ -242,6 +244,7 @@ const BODIES = {
   // The server of one person.
   'POST /api/toolkit/promote': (n) => ({ type: 'skill', sourceId: `spare-skill-${n + 1}`, toTool: 'codex' }),
   'POST /api/toolkit/sync-all': () => ({ types: ['skill'], dryRun: true }),
+  'DELETE /api/me': () => ({ confirm: 'delete my account' }),
   'DELETE /api/toolkit/item': (n) => ({ type: 'skill', name: `spare-skill-${n + 1}`, tool: 'claude' }),
   'PUT /api/projects': () => ({ config: { projects: [] } }),
   'PUT /api/settings': () => ({ embedding: { provider: 'none' } }),

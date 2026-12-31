@@ -66,9 +66,9 @@ describe('cacheControlFor', () => {
   });
 
   test('keeps fonts immutable for a year', () => {
-    expect(cacheControlFor('fonts/hanken-grotesk-400-latin.woff2'))
+    expect(cacheControlFor('fonts/figtree-var-latin.woff2'))
       .toBe('public, max-age=31536000, immutable');
-    expect(cacheControlFor('assets/fonts/martian-mono-500-latin.woff2'))
+    expect(cacheControlFor('assets/fonts/jetbrains-mono-500-latin.woff2'))
       .toBe('public, max-age=31536000, immutable');
   });
 

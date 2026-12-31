@@ -58,7 +58,7 @@ test.describe('the demo session', () => {
     await openDemo(page);
 
     await page.fill('[data-testid="search-input"]', 'pagination');
-    await page.click('[data-testid="search-button"]');
+    await page.getByTestId('search-input').press('Enter');
 
     const results = page.locator('[data-testid="search-results"]');
     await expect(results).toBeVisible({ timeout: 30_000 });
@@ -75,12 +75,12 @@ test.describe('the demo session', () => {
     await openDemo(page);
 
     await page.click('[data-testid="nav-tasks"]');
-    const field = page.getByPlaceholder('New task…');
+    const field = page.getByLabel('New task');
     await expect(field).toBeVisible({ timeout: 30_000 });
     await field.fill('A task the demo must refuse');
-    await page.getByRole('button', { name: 'Add', exact: true }).click();
+    await page.getByRole('button', { name: 'Add task', exact: true }).click();
 
-    const err = page.locator('.tt-err');
+    const err = page.locator('.cr-task-new [role="alert"]');
     await expect(err).toBeVisible({ timeout: 15_000 });
     await expect(err).toContainText('This is the demo');
     // The sentence starts a new word with a capital, so match the command case-

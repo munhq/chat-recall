@@ -1,349 +1,288 @@
+// Live sessions: what each AI session does now, who waits for whom, and the
+// messages between them.
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { SESSION_ID_PREFIXES, resumeCommandFor } from '@chat-recall/engine/core/resume-command.js';
-import { Button, Chip, CopyButton, Icon, Note, Plate, Schedule, ToolBadge } from './primitives';
-import { getLiveSession, getLiveSessions, getStoppedSessions, type LiveSession, type SessionMessage } from '../services/api';
-import { TOOL_MAP, type ToolId } from '../services/tools';
+import { getLiveSession, getLiveSessions, getStoppedSessions, sendLiveMessage, type LiveSession, type SessionMessage } from '../services/api';
+import { useUrlState } from '../services/url-state';
+import { toolFromSessionId } from '../services/tools';
+import { shortProject } from '../utils/code-words';
+import { placesOf } from '../utils/decision-words';
+import { KIND_WORD, STATE_WORD, nameOf, oldestFirst, openLine, openQuestions, orderLive, projectIdOf, toolOfLive, type OpenQuestion } from '../utils/live-words';
+import { Button, Chip, Icon, Note, Page, Plate, SegmentedControl, ToolBadge } from './primitives';
+import { CopyPrompt, plural, since } from './WorkParts';
+import { pollWhileVisible } from '../utils/poll';
 
-/** How often the roster refreshes while the view is open. A session roster is
- *  a slow signal; a shorter interval would only add requests, not knowledge. */
 const POLL_MS = 15_000;
 const MESSAGE_LIMIT = 50;
-const TOOL_IDS = Object.keys(TOOL_MAP) as ToolId[];
+const SHOWS = [{ value: 'running', label: 'Running' }, { value: 'ended', label: 'Ended' }];
+const EXAMPLE = 'List my other live sessions. Ask the one that works on the API which endpoints changed today, and wait for its answer.';
 
-/** Compact relative time: "now", "3h", "2d", "5w". */
-function relTime(ms?: number | null): string {
-  if (!ms) return '—';
-  const s = Math.max(0, (Date.now() - ms) / 1000);
-  if (s < 90) return 'now';
-  const m = s / 60; if (m < 60) return `${Math.round(m)}m`;
-  const h = m / 60; if (h < 24) return `${Math.round(h)}h`;
-  const d = h / 24; if (d < 7) return `${Math.round(d)}d`;
-  const w = d / 7; if (w < 52) return `${Math.round(w)}w`;
-  return `${Math.round(d / 365)}y`;
+interface PageProps {
+  tree: Parameters<typeof placesOf>[0];
+  onOpenSession: (id: string) => void;
+  onOpenProject: (id: string) => void;
+  onOpenTask: (id: string) => void;
+  onConnect: () => void;
 }
 
-/** The tool that drives a session. The process kind is a lifecycle word
- *  (tui, serve, run), not a product, so the label and the id decide first. */
-function toolOf(s: LiveSession): ToolId | null {
-  const hay = `${s.label ?? ''} ${s.sessionId} ${s.project ?? ''}`.toLowerCase();
-  const named = TOOL_IDS.find((id) => hay.includes(id));
-  if (named) return named;
-  if (s.processKind && TOOL_IDS.includes(s.processKind as ToolId)) return s.processKind as ToolId;
-  return null;
-}
+const failure = (e: unknown, words: string) => (e instanceof Error && e.message ? e.message : words);
 
-/** The tool of a stopped session. The hook that reported it puts the tool in the id. */
-function toolOfStopped(s: LiveSession): ToolId | null {
-  const named = Object.entries(SESSION_ID_PREFIXES).find(([, prefix]) => s.sessionId.startsWith(prefix))?.[0] ?? 'claude';
-  return TOOL_IDS.includes(named as ToolId) ? (named as ToolId) : null;
-}
-
-/** The line that opens a session from any folder. Most tools find a session only from its own folder. */
-function openLine(s: LiveSession): string | null {
-  const resume = resumeCommandFor(s.sessionId);
-  if (!resume || !s.cwd) return resume;
-  return `cd '${s.cwd.replace(/'/g, `'\\''`)}' && ${resume}`;
-}
-
-function stateKind(state: LiveSession['state']): 'ok' | 'neutral' | 'warn' {
-  return state === 'working' ? 'ok' : state === 'ended' ? 'warn' : 'neutral';
-}
-
-function kindTone(kind: string): 'neutral' | 'brand' | 'info' | 'warn' | 'err' {
-  if (kind === 'ask') return 'brand';
-  if (kind === 'report') return 'info';
-  if (kind === 'blocked') return 'err';
-  if (kind === 'handoff') return 'warn';
-  return 'neutral';
-}
-
-function shortId(id: string | null): string {
-  return id ? id.slice(0, 8) : 'a hook';
-}
-
-export function SessionsView() {
-  const [sessions, setSessions] = useState<LiveSession[]>([]);
+export function SessionsView({ tree, onOpenSession, onOpenProject, onOpenTask, onConnect }: PageProps) {
+  const [sessions, setSessions] = useState<LiveSession[] | null>(null);
   const [stopped, setStopped] = useState<LiveSession[]>([]);
-  const [includeEnded, setIncludeEnded] = useState(false);
-  const [selected, setSelected] = useState<LiveSession | null>(null);
-  const [messages, setMessages] = useState<SessionMessage[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [detailLoading, setDetailLoading] = useState(false);
   const [error, setError] = useState('');
-  const [detailError, setDetailError] = useState('');
+  const [show, setShow] = useUrlState('state', 'running', { valid: (v) => v === 'ended', clearOnUnmount: true });
+  const [project, setProject] = useUrlState('in', '', { clearOnUnmount: true });
+  const [openId, setOpenId] = useUrlState('live', '', { push: true, clearOnUnmount: true });
+  const ended = show === 'ended';
 
-  const load = useCallback(async (showSpinner = true) => {
-    if (showSpinner) setLoading(true);
+  const load = useCallback(async () => {
     try {
-      const [next, lost] = await Promise.all([getLiveSessions({ includeEnded, limit: 200 }), getStoppedSessions()]);
-      setSessions(next);
+      const [all, lost] = await Promise.all([getLiveSessions({ includeEnded: ended, limit: 200 }), getStoppedSessions()]);
       setStopped(lost);
+      setSessions(all.filter((s) => (s.state === 'ended') === ended));
       setError('');
     } catch (e) {
-      setError(e instanceof Error ? e.message : 'The live sessions are not available.');
-    } finally {
-      setLoading(false);
+      setError(failure(e, 'The live sessions did not load.'));
     }
-  }, [includeEnded]);
-
-  /* A failure here is a panel that did not load, not an empty thread: the
-   * caption once read "0 messages, oldest first." under a bare
-   * "getLiveSession failed:" notice. Keep the reason, clear the stale thread,
-   * and leave the panel with a button that asks again. */
-  const loadDetail = useCallback(async (sessionId: string) => {
-    setDetailLoading(true);
-    try {
-      const detail = await getLiveSession(sessionId, MESSAGE_LIMIT);
-      setMessages(detail.messages);
-      setDetailError('');
-    } catch (e) {
-      setDetailError(e instanceof Error ? e.message : 'The messages are not available.');
-      setMessages([]);
-    } finally {
-      setDetailLoading(false);
-    }
-  }, []);
-
-  useEffect(() => { void load(); }, [load]);
-
+  }, [ended]);
   useEffect(() => {
-    const timer = window.setInterval(() => { void load(false); }, POLL_MS);
-    return () => window.clearInterval(timer);
+    setSessions(null);
+    void load();
+    return pollWhileVisible(load, POLL_MS);
   }, [load]);
 
-  useEffect(() => {
-    if (selected) void loadDetail(selected.sessionId);
-    else setMessages([]);
-  }, [selected, loadDetail]);
-
-  // Working sessions first, then the ones with unread mail, then the most
-  // recently seen. A roster ordered by anything else makes you read all of it.
-  const ordered = useMemo(() => {
-    const rank = (s: LiveSession) => (s.state === 'working' ? 0 : s.state === 'idle' ? 1 : 2);
-    return [...sessions].sort((a, b) =>
-      rank(a) - rank(b) ||
-      (b.unread || 0) - (a.unread || 0) ||
-      (b.lastSeen ?? b.updatedAt) - (a.lastSeen ?? a.updatedAt) ||
-      a.sessionId.localeCompare(b.sessionId),
-    );
-  }, [sessions]);
-
-  // The endpoint returns both directions, newest first. Reversing keeps the
-  // server's deterministic order (created_at, then id) and reads like a chat.
-  const thread = useMemo(() => [...messages].reverse(), [messages]);
-
-  const byId = useMemo(() => {
-    const map = new Map<string, LiveSession>();
-    for (const s of sessions) map.set(s.sessionId, s);
-    if (selected) map.set(selected.sessionId, selected);
-    return map;
-  }, [sessions, selected]);
-
-  const labelOf = useCallback((id: string | null): string => {
-    if (!id) return 'a hook';
-    const s = byId.get(id);
-    return s?.label || shortId(id);
-  }, [byId]);
-
-  const toolOfId = useCallback((id: string | null): ToolId | null => {
-    if (!id) return null;
-    const s = byId.get(id);
-    return s ? toolOf(s) : null;
-  }, [byId]);
-
-  const selectedLabel = selected?.label ?? (selected ? shortId(selected.sessionId) : '');
+  const projects = useMemo(() => [...new Set((sessions ?? []).map((s) => s.project).filter((p): p is string => !!p))].sort(), [sessions]);
+  const shown = useMemo(() => orderLive((sessions ?? []).filter((s) => !project || s.project === project)), [sessions, project]);
+  const questions = useMemo(() => openQuestions(shown.map((r) => r.session)), [shown]);
+  const projectIds = useMemo(() => placesOf(tree).filter((p) => p.kind === 'project').map((p) => p.id), [tree]);
+  const names = useMemo(() => new Map((sessions ?? []).map((s) => [s.sessionId, nameOf(s)])), [sessions]);
 
   return (
-    <div className="cr-sessions" data-testid="sessions-view" style={{ padding: 'clamp(10px, 2.5vw, 22px)', minWidth: 0 }}>
-      <style>{`
-        .cr-sessions { min-width: 0; }
-        .cr-session-sub { margin-top: 2px; font-size: 12px; color: var(--cr-fg-3); max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-        .cr-session-msg { padding: 12px 14px; min-width: 0; }
-        .cr-session-msg + .cr-session-msg { border-top: 1px solid var(--cr-line-2); }
-        .cr-session-msg-h { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 12px; color: var(--cr-fg-3); }
-        .cr-session-msg-h strong { color: var(--cr-fg-1); font-weight: 600; }
-        .cr-session-msg-t { margin-left: auto; font-variant-numeric: tabular-nums; white-space: nowrap; }
-        .cr-session-msg-b { margin-top: 6px; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 14px; line-height: 1.55; color: var(--cr-fg-1); }
-        .cr-session-copy { min-height: 28px; padding: 0 10px; border: 1px solid var(--cr-line-2); background: transparent; color: var(--cr-fg-1); font: inherit; font-size: 12px; white-space: nowrap; cursor: pointer; }
-        .cr-session-copy:hover { border-color: var(--cr-fg-3); }
-        .cr-session-copy:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
-        .cr-session-empty { padding: 18px 14px; color: var(--cr-fg-3); font-size: 13px; }
-        @media (max-width: 768px) {
-          .cr-sessions { padding: 10px !important; }
-          .cr-session-msg { padding: 10px 12px; }
-        }
-      `}</style>
-
-      <div style={{ display: 'flex', flexDirection: 'column', gap: 'clamp(10px, 2vw, 16px)', minWidth: 0 }}>
-        {stopped.length > 0 && (
-          <Plate
-            data-testid="stopped-plate"
-            title="Stopped by a reboot"
-            tools={<Chip size="sm" kind="warn">{stopped.length}</Chip>}
-            flush
-          >
-            <div style={{ padding: '12px 14px' }}>
-              <Note cmd="chat-recall revive">
-                Run this on the computer that restarted. It opens the Zellij and tmux sessions below in their earlier panes. For a session of a plain terminal, copy its command.
-              </Note>
-            </div>
-            <Schedule
-              scroll
-              stack
-              cols={[
-                { key: 'session', head: 'Session', kind: 'pn' },
-                { key: 'tool', head: 'Tool' },
-                { key: 'pane', head: 'Ran in' },
-                { key: 'stopped', head: 'Stopped', kind: 'rt' },
-                { key: 'open', head: 'Open one', kind: 'rt' },
-              ]}
-              rows={stopped.map((s) => {
-                const tool = toolOfStopped(s);
-                const line = openLine(s);
-                return {
-                  id: s.sessionId,
-                  cells: {
-                    session: (
-                      <div data-testid="stopped-session-row" style={{ minWidth: 0 }}>
-                        <span style={{ fontWeight: 600, overflowWrap: 'anywhere' }}>{s.label ?? shortId(s.sessionId.replace(/^[a-z]+_/, ''))}</span>
-                        <div className="cr-session-sub">{s.doing ?? s.cwd ?? s.sessionId}</div>
-                      </div>
-                    ),
-                    tool: tool ? <ToolBadge tool={tool} size="sm" /> : <span style={{ color: 'var(--cr-fg-3)' }}>—</span>,
-                    pane: s.pane ?? <span style={{ color: 'var(--cr-fg-3)' }}>—</span>,
-                    stopped: <span title={s.stoppedAt ? new Date(s.stoppedAt).toLocaleString() : undefined}>{relTime(s.stoppedAt)}</span>,
-                    open: line
-                      ? <CopyButton className="cr-session-copy" text={line} title={line} label="Copy command" />
-                      : <span style={{ color: 'var(--cr-fg-3)' }}>—</span>,
-                  },
-                };
-              })}
-            />
-          </Plate>
-        )}
-
-        {/* Each plate is a figure of the marketing site on its own, so the
-            capture script names each of them on its own. */}
-        <Plate
-          className="cr-figure-sessions"
-          data-testid="sessions-plate"
-          title="Live sessions"
-          no="01"
-          flush
-          tools={
-            <>
-              <Button
-                size="sm"
-                variant={includeEnded ? 'primary' : 'secondary'}
-                icon="check"
-                onClick={() => setIncludeEnded((v) => !v)}
-                data-testid="sessions-ended-toggle"
-              >
-                Show ended
-              </Button>
-              <Button size="sm" icon="refresh" disabled={loading} onClick={() => void load()} data-testid="sessions-refresh">
-                Refresh
-              </Button>
-            </>
-          }
-        >
-          <Schedule
-            scroll
-            stack
-            caption="Sessions that are live now. Select one to read what it sent and received."
-            cols={[
-              { key: 'session', head: 'Session', kind: 'pn' },
-              { key: 'tool', head: 'Tool' },
-              { key: 'project', head: 'Project', optional: true },
-              { key: 'doing', head: 'Doing', wide: true },
-              { key: 'seen', head: 'Last seen', kind: 'rt', optional: true },
-              { key: 'unread', head: 'Unread', kind: 'no', width: '72px' },
-            ]}
-            rows={ordered.map((s) => ({
-              id: s.sessionId,
-              current: selected?.sessionId === s.sessionId,
-              onSelect: () => setSelected(s),
-              cells: {
-                session: (
-                  <div data-testid="live-session-row" style={{ minWidth: 0 }}>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
-                      <span style={{ fontWeight: 600, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                        {s.label ?? shortId(s.sessionId)}
-                      </span>
-                      <Chip size="sm" kind={stateKind(s.state)}>{s.state}</Chip>
-                    </div>
-                    <div className="cr-session-sub">{s.cwd ?? s.sessionId}</div>
-                  </div>
-                ),
-                tool: toolOf(s) ? <ToolBadge tool={toolOf(s) as ToolId} size="sm" /> : <span style={{ color: 'var(--cr-fg-3)' }}>—</span>,
-                project: <span style={{ display: 'inline-block', maxWidth: 220, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', verticalAlign: 'bottom' }} title={s.cwd ?? undefined}>{s.project ?? '—'}</span>,
-                doing: s.doing
-                  ? <span style={{ overflowWrap: 'anywhere' }}>{s.doing}</span>
-                  : <span style={{ color: 'var(--cr-fg-3)' }}>No line yet</span>,
-                seen: <span title={new Date(s.lastSeen ?? s.updatedAt).toLocaleString()}>{relTime(s.lastSeen ?? s.updatedAt)}</span>,
-                unread: s.unread > 0
-                  ? <Chip size="sm" kind="brand">{s.unread}</Chip>
-                  : <span style={{ color: 'var(--cr-fg-3)' }}>—</span>,
-              },
-            }))}
-            empty={
-              loading
-                ? 'Loading sessions…'
-                : includeEnded
-                  ? 'No session has reported to this account yet.'
-                  : 'No live sessions. Turn on “Show ended” to see finished ones.'
-            }
-          />
-          {error && <div className="cr-session-empty" role="status">{error}</div>}
-        </Plate>
-        <Plate
-          className="cr-figure-messages"
-          data-testid="messages-plate"
-          title={selected ? `Messages with ${selectedLabel}` : 'Messages'}
-          no="02"
-          flush
-          caption={
-            !selected
-              ? 'Pick a session above to read what it sent and received.'
-              : detailError
-                ? 'The messages did not load.'
-                : `${thread.length} message${thread.length === 1 ? '' : 's'}, oldest first.`
-          }
-        >
-          {!selected ? (
-            <div className="cr-session-empty" data-testid="sessions-empty">Select a session above to read its messages.</div>
-          ) : detailLoading ? (
-            <div className="cr-session-empty">Loading messages…</div>
-          ) : detailError ? (
-            <div className="cr-session-empty" role="status">
-              {detailError}
-              <div style={{ marginTop: 10 }}>
-                <Button size="sm" onClick={() => void loadDetail(selected.sessionId)}>Try again</Button>
+    <Page
+      title="Live sessions"
+      lead="What your AI sessions do now, and the messages between them."
+      data-testid="sessions-view"
+      tools={<SegmentedControl label="Which sessions" options={SHOWS} value={show} onChange={(v) => { setOpenId(''); setShow(v); }} />}
+    >
+      {(projects.length > 1 || project) && (
+        <div className="cr-find-filters">
+          <select className="cr-select" aria-label="Project" value={project} onChange={(e) => setProject(e.target.value)}>
+            <option value="">All projects</option>
+            {[...new Set([...projects, ...(project ? [project] : [])])].map((p) => <option key={p} value={p}>{p}</option>)}
+          </select>
+        </div>
+      )}
+      <div className="cr-cols cr-live" data-open={openId ? '' : undefined}>
+        <div>
+          {!ended && <Stopped rows={stopped.filter((s) => !project || s.project === project)} />}
+          <Plate className="cr-figure-sessions" data-testid="sessions-plate" title={sessions ? plural(shown.length, ended ? 'ended session' : 'running session') : 'Sessions'}>
+            {error && <p role="alert" className="cr-work-error">{error} <button type="button" className="cr-link" onClick={() => void load()}>Try again</button></p>}
+            {!sessions && !error && <p role="status" className="cr-cv-quiet">Loading…</p>}
+            {sessions && shown.length === 0 && (
+              <div className="cr-live-none" data-testid="sessions-empty">
+                <p className="cr-cv-quiet">{project ? 'No session of this project is here.' : ended ? 'No session has ended yet.' : 'Nothing runs now. Start Claude Code, Codex or another AI tool on a connected computer. Its session shows here after your first prompt.'}</p>
+                {!ended && !project && <Button onClick={onConnect}>Connect a computer</Button>}
               </div>
-            </div>
-          ) : thread.length === 0 ? (
-            <div className="cr-session-empty" data-testid="sessions-empty">No messages yet.</div>
-          ) : (
-            thread.map((m) => {
-              const senderTool = toolOfId(m.fromSession);
-              return (
-                <div className="cr-session-msg" data-testid="session-message" key={m.id}>
-                  <div className="cr-session-msg-h">
-                    <strong>{labelOf(m.fromSession)}</strong>
-                    <Icon name="arrowRight" size={13} />
-                    <span>{labelOf(m.toSession)}</span>
-                    {senderTool && <ToolBadge tool={senderTool} size="sm" />}
-                    {m.kind && m.kind !== 'fyi' && <Chip size="sm" kind={kindTone(m.kind)}>{m.kind}</Chip>}
-                    {m.replyTo && <Chip size="sm" kind="neutral">reply</Chip>}
-                    <span className="cr-session-msg-t" title={new Date(m.createdAt).toLocaleString()}>{relTime(m.createdAt)}</span>
-                  </div>
-                  <div className="cr-session-msg-b" data-testid="session-message-body">{m.body}</div>
-                </div>
-              );
-            })
-          )}
-        </Plate>
+            )}
+            <ul className="cr-rows">
+              {shown.map(({ session: s, child }) => (
+                <li key={s.sessionId} data-child={child || undefined}>
+                  <SessionLine s={s} current={s.sessionId === openId} onOpen={() => setOpenId(s.sessionId === openId ? '' : s.sessionId)} />
+                </li>
+              ))}
+            </ul>
+          </Plate>
+        </div>
+        <div>
+          {openId
+            ? <Detail key={openId} id={openId} listed={sessions?.find((s) => s.sessionId === openId)} names={names} projectIds={projectIds}
+                onClose={() => setOpenId('')} onSelect={setOpenId} onOpenSession={onOpenSession} onOpenProject={onOpenProject} onOpenTask={onOpenTask} />
+            : !ended && <Questions rows={questions} onSelect={setOpenId} />}
+        </div>
       </div>
-    </div>
+    </Page>
+  );
+}
+
+/** The sessions that a reboot stopped, each with the command that opens it again. */
+function Stopped({ rows }: { rows: LiveSession[] }) {
+  if (rows.length === 0) return null;
+  return (
+    <Plate title={`${plural(rows.length, 'session')} stopped by a reboot`} data-testid="stopped-plate">
+      <Note cmd="chat-recall revive">Run this on the computer that restarted. It opens the Zellij and tmux sessions in their earlier panes. For a session of a plain terminal, copy its command.</Note>
+      <ul className="cr-rows">
+        {rows.map((s) => {
+          const line = openLine(s);
+          return (
+            <li key={s.sessionId} className="cr-row" data-testid="stopped-session-row">
+              <b>{nameOf(s)}</b>
+              {line ? <CopyPrompt text={line} title={line} label="Copy command" variant="secondary" /> : <span />}
+              <span className="cr-live-doing">{s.doing ?? s.cwd ?? s.sessionId}</span>
+              <small className="cr-live-facts">
+                <ToolBadge tool={toolFromSessionId(s.sessionId)} size="sm" />
+                {s.pane && <span>{s.pane}</span>}
+                {s.stoppedAt && <span>Stopped {since(s.stoppedAt)}</span>}
+              </small>
+            </li>
+          );
+        })}
+      </ul>
+    </Plate>
+  );
+}
+
+function SessionLine({ s, current, onOpen }: { s: LiveSession; current: boolean; onOpen: () => void }) {
+  const state = STATE_WORD[s.state];
+  const waits = s.waitingFor?.[0];
+  const owes = s.owes?.length ?? 0;
+  return (
+    <button type="button" className="cr-row cr-live-row" data-testid="live-session-row" aria-pressed={current} onClick={onOpen}>
+      <b><span>{nameOf(s)}</span></b>
+      <Chip size="sm" kind={state.kind}>{state.label}</Chip>
+      <span className="cr-live-doing">{s.cards?.[0]?.title ?? s.doing ?? 'No description yet'}</span>
+      <small className="cr-live-facts">
+        <ToolBadge tool={toolOfLive(s)} size="sm" />
+        {s.project && <span>{shortProject(s.project)}</span>}
+        <span>{since(s.lastSeen ?? s.updatedAt)}</span>
+      </small>
+      {(waits || owes > 0 || s.unread > 0) && (
+        <small className="cr-live-facts cr-live-open">
+          {waits && <span>Waits for {nameOf({ label: waits.label, sessionId: waits.session })}</span>}
+          {owes > 0 && <span>{plural(owes, 'question')} to answer</span>}
+          {s.unread > 0 && <span>{s.unread} unread</span>}
+        </small>
+      )}
+    </button>
+  );
+}
+
+function Questions({ rows, onSelect }: { rows: OpenQuestion[]; onSelect: (id: string) => void }) {
+  return (
+    <>
+      <Plate title="Waiting for an answer" data-testid="sessions-questions">
+        {rows.length === 0 ? <p className="cr-cv-quiet">No session waits for another one.</p> : (
+          <ul className="cr-rows">
+            {rows.map((q) => (
+              <li key={q.ask.id}>
+                <button type="button" className="cr-row" onClick={() => onSelect(q.toId)}>
+                  <b>{q.from} asked {q.to}</b>
+                  {q.ask.kind === 'blocked' ? <Chip size="sm" kind="err">Blocked</Chip> : <span />}
+                  <small>{q.ask.topic ?? ''}</small>
+                  <small>{since(q.ask.createdAt)}</small>
+                </button>
+              </li>
+            ))}
+          </ul>
+        )}
+      </Plate>
+      <Plate title="Let two sessions work together">
+        <p className="cr-dec-note">Your sessions can ask each other questions and hand over work. Tell one of them in your own words, for example:</p>
+        <blockquote className="cr-live-say">{EXAMPLE}</blockquote>
+        <CopyPrompt text={EXAMPLE} variant="secondary" />
+      </Plate>
+    </>
+  );
+}
+
+interface DetailProps extends Pick<PageProps, 'onOpenSession' | 'onOpenProject' | 'onOpenTask'> {
+  id: string; listed?: LiveSession; names: Map<string, string>; projectIds: string[]; onClose: () => void; onSelect: (id: string) => void;
+}
+
+function Detail({ id, listed, names, projectIds, onClose, onSelect, onOpenSession, onOpenProject, onOpenTask }: DetailProps) {
+  const [data, setData] = useState<{ session: LiveSession; messages: SessionMessage[] } | null>(null);
+  const [error, setError] = useState('');
+  const load = useCallback(async () => {
+    try {
+      const d = await getLiveSession(id, MESSAGE_LIMIT);
+      setData({ session: d.session, messages: oldestFirst(d.messages) });
+      setError('');
+    } catch (e) {
+      setError(failure(e, 'The messages of this session did not load.'));
+    }
+  }, [id]);
+  useEffect(() => {
+    void load();
+    return pollWhileVisible(load, POLL_MS);
+  }, [load]);
+
+  const s = data?.session ?? listed;
+  const cards = listed?.cards ?? s?.cards ?? [];
+  const messages = data?.messages;
+  // `from` is empty for a message that no session sent: a person wrote it.
+  const nameFor = (sid: string | null) => (!sid ? 'You' : sid === id && s ? nameOf(s) : names.get(sid) ?? nameOf({ label: null, sessionId: sid }));
+  const projectId = projectIdOf(s?.project ?? null, projectIds);
+
+  return (
+    <>
+      <Plate title={s ? nameOf(s) : 'Session'} tools={<button type="button" className="cr-link" onClick={onClose}>Close</button>} data-testid="live-session-detail">
+        {s && (
+          <>
+            {s.doing && <p className="cr-live-now">{s.doing}</p>}
+            <dl className="cr-live-about">
+              <dt>State</dt><dd>{STATE_WORD[s.state].label}, seen {since(s.lastSeen ?? s.updatedAt)}</dd>
+              {s.project && <><dt>Project</dt><dd>{projectId ? <button type="button" className="cr-link" onClick={() => onOpenProject(projectId)}>{s.project}</button> : s.project}</dd></>}
+              {s.cwd && <><dt>Folder</dt><dd><code>{s.cwd}</code></dd></>}
+              {s.parentSession && <><dt>Started by</dt><dd><button type="button" className="cr-link" onClick={() => onSelect(s.parentSession!)}>{nameFor(s.parentSession)}</button></dd></>}
+              {cards.length > 0 && <><dt>{cards.length === 1 ? 'Task' : 'Tasks'}</dt><dd>{cards.map((c) => <button key={c.id} type="button" className="cr-link" onClick={() => onOpenTask(c.id)}>{c.title}</button>)}</dd></>}
+              <dt>Started</dt><dd>{since(s.startedAt)}</dd>
+            </dl>
+            <Button onClick={() => onOpenSession(id)}>Read the conversation</Button>
+          </>
+        )}
+      </Plate>
+      <Plate className="cr-figure-messages" data-testid="messages-plate" title="Messages">
+        {error && <p role="alert" className="cr-work-error">{error} <button type="button" className="cr-link" onClick={() => void load()}>Try again</button></p>}
+        {!messages && !error && <p role="status" className="cr-cv-quiet">Loading…</p>}
+        {messages?.length === 0 && <p className="cr-cv-quiet" data-testid="sessions-empty">This session has no messages yet.</p>}
+        {messages && messages.length > 0 && (
+          <ol className="cr-live-thread">
+            {messages.map((m) => {
+              const kind = KIND_WORD[m.kind];
+              const open = (m.kind === 'ask' || m.kind === 'blocked') && !m.answeredAt;
+              return (
+                <li key={m.id} data-testid="session-message" data-out={m.fromSession === id || undefined}>
+                  <div className="cr-live-who">
+                    <b>{nameFor(m.fromSession)}</b><Icon name="arrowRight" size={14} /><span>{nameFor(m.toSession)}</span>
+                    {kind && <Chip size="sm" kind={kind.kind}>{kind.label}</Chip>}
+                    <time dateTime={new Date(m.createdAt).toISOString()} title={new Date(m.createdAt).toLocaleString()}>{since(m.createdAt)}</time>
+                  </div>
+                  <p data-testid="session-message-body">{m.body}</p>
+                  {(m.topic || open || !m.deliveredAt) && <small>{[m.topic, open && 'No answer yet', !m.deliveredAt && 'Not read yet'].filter(Boolean).join('. ')}</small>}
+                </li>
+              );
+            })}
+          </ol>
+        )}
+        {messages?.length === MESSAGE_LIMIT && <p className="cr-dec-note">These are the latest {MESSAGE_LIMIT} messages.</p>}
+        {s && s.state !== 'ended' && <Write to={id} name={nameOf(s)} onSent={load} />}
+      </Plate>
+    </>
+  );
+}
+
+function Write({ to, name, onSent }: { to: string; name: string; onSent: () => Promise<void> }) {
+  const [text, setText] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const send = async () => {
+    setBusy(true);
+    setError('');
+    try {
+      await sendLiveMessage(to, text.trim());
+      setText('');
+      await onSent();
+    } catch (e) {
+      setError(failure(e, 'The message was not sent.'));
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <form className="cr-live-write" onSubmit={(e) => { e.preventDefault(); void send(); }}>
+      <label htmlFor="live-message">Write to {name}</label>
+      <textarea id="live-message" className="cr-textarea" rows={3} maxLength={16000} value={text} onChange={(e) => setText(e.target.value)} />
+      {error && <p role="alert" className="cr-work-error">{error}</p>}
+      <Button type="submit" variant="primary" disabled={busy || !text.trim()}>{busy ? 'Sending…' : 'Send message'}</Button>
+    </form>
   );
 }

@@ -53,7 +53,7 @@ import { shouldWalkFull } from '../src/walk-budget.js';
 import { reclaimCgroup, releaseMemory, rssMb, usedMb, shouldReclaim, hardMaxMb, shouldRestartForMemory, shouldPingWatchdog, DEFAULT_RECLAIM_FILE_MB, cgroupDir, memoryStatMb } from '../src/memory-guard.js';
 import { fetchWithTimeout } from '../src/http.js';
 import { drainSyncIntents } from '../src/intent-drain.js';
-import { loadAllCredentials } from '../src/sync-client.js';
+import { loadAllCredentials, serverExcludesKind } from '../src/sync-client.js';
 import { runAutoUpdate, stopAutoUpdates } from '../src/auto-update.js';
 import { readCursor, retryWaitMs, workspaceFingerprint } from '../src/code-index-cursor.js';
 import { runCodeIndexPass, indexWorkspace } from '../src/code-index-pass.js';
@@ -974,7 +974,11 @@ async function codeIndexTick(): Promise<void> {
   if (codeIndexInFlight) return;
   codeIndexInFlight = true;
   try {
-    const creds = loadAllCredentials();
+    const all = loadAllCredentials();
+    // A server that keeps the code scan off gets none. If its rules cannot be read, the scan waits.
+    // desk: allow Q-PERF-5 each item is another server, and each server gives its own rules
+    const off = await Promise.all(all.map((c) => serverExcludesKind(c, 'code').catch(() => true)));
+    const creds = all.filter((_, i) => !off[i]);
     if (creds.length === 0) return;
     const discovered = discoverWorkspaces();
     if (discovered.length === 0) return;

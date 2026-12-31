@@ -48,7 +48,7 @@ const start = rule.deriveFirstRun(empty);
 check('a new account sees four steps', start.length === 4, `got ${start.length}`);
 check(
   'the four steps are the ones the contract names, in order',
-  start.map((i) => i.title).join(' | ') === 'Machine connected | Sessions synced | AI tools connected | First search',
+  start.map((i) => i.title).join(' | ') === 'Computer connected | Conversations synced | AI tools connected | First search',
   start.map((i) => i.title).join(' | '),
 );
 check('every step of a new account is open', start.every((i) => i.state === 'open'));
@@ -139,9 +139,9 @@ if (inPlaywright) {
   test('a new account sees the 4 items open, and the plate goes after the first search', async ({ page }) => {
     await page.goto('/');
     // The plate is on Overview until the first search finds something.
-    const plateEl = page.getByText('Set up chat-recall', { exact: false });
+    const plateEl = page.getByText('Set up Chat Recall', { exact: false });
     await expect(plateEl).toBeVisible();
-    for (const title of ['Machine connected', 'Sessions synced', 'AI tools connected', 'First search']) {
+    for (const title of ['Computer connected', 'Conversations synced', 'AI tools connected', 'First search']) {
       await expect(page.getByText(title, { exact: false })).toBeVisible();
     }
     await expect(page.getByText('open', { exact: false }).first()).toBeVisible();

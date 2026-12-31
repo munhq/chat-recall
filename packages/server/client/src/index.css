@@ -1,1075 +1,509 @@
-/* Chat Recall — Design System Tokens */
-/* Self-hosted webfonts. This was an @import from fonts.googleapis.com, which
- * cost a CSP exception (a third party allowed to serve CSS to this origin can
- * restyle anything on the page), every visitor's IP, and two serial cross-origin
- * round trips before any text could paint in the right face. Regenerate with
- * `node scripts/sync-fonts.mjs`; licence in public/fonts/OFL.txt. */
+/* Chat Recall — design tokens and shared styles.
+ *
+ * The webfonts are self-hosted, so the Content-Security-Policy keeps style-src
+ * and font-src at 'self'. Regenerate with `node scripts/sync-fonts.mjs`; the
+ * licence is in public/fonts/OFL.txt. */
 @import './fonts.css';
 
 /* TOKENS:START — everything between these markers is read verbatim by an
  * EXTERNAL consumer: the marketing generator in munhq/chat-recall-site lifts
- * this block into chatrecall.dev's static pages. That is why the block is pure
- * custom properties with no rules: the site and the app must be the same colours
- * and the same type, and the only way to guarantee that is one definition rather
- * than two that agree today.
+ * this block into chatrecall.dev's static pages, so the site and the app share
+ * one definition of colour and type.
  *
- * The markers are therefore an API, not a comment. Renaming or removing them,
- * or putting a rule inside them, breaks that build — in another repository,
- * where this checkout's tests cannot see it. Keep declarations only; put
- * anything that needs a selector below TOKENS:END. */
+ * The markers are an API. Renaming or removing them, or putting a rule inside
+ * them, breaks that build in another repository, where this checkout's tests
+ * cannot see it. Keep declarations only; a selector goes below TOKENS:END. */
 /* ────────────────────── Dark (default) ────────────────────── */
 :root {
-  /* Typography — drawing lettering. Three registers, no overlap of duty:
-   *  display = Martian Mono (eyebrows, metrics, nav), body = Hanken Grotesk,
-   *  code/data = JetBrains Mono. */
-  /* Three registers, no overlap of duty. Archivo condensed is the display
-   * voice; Hanken Grotesk is every sentence and every name; Martian Mono is
-   * the annotation hand — numbers, tags, commands, dimensions. Mono standing
-   * in for "technical" is costume, and mono at display scale is the specific
-   * mistake this token block was rewritten to stop making. */
-  --cr-font-display: Archivo, ui-sans-serif, sans-serif;
-  --cr-font-annot: 'Martian Mono', ui-monospace, monospace;
-  --cr-font-sans: 'Hanken Grotesk', ui-sans-serif, system-ui, sans-serif;
-  /* Ink scale — deep charcoal with clear layering.
-   * ink-0 (page) → ink-1 (sidebar, cards) → ink-2 (hover) → ink-3 (active, sub-cards) → ink-4 (segmented-control active, code bg accent) */
-  /* CYANOTYPE. The dark theme is a blueprint: prussian stock, white line work,
-   * the same redline as the light theme. It is not a neutral charcoal with a
-   * hue applied — the ramp is one blue, and light is a different material
-   * rather than this inverted. See DESIGN.md in munhq/chat-recall-site. */
-  --cr-ink-0: #0C2843;
-  --cr-ink-1: #0F3153;
-  --cr-ink-2: #143A61;
-  --cr-ink-3: #1A4674;
-  --cr-ink-4: #235688;
+  /* One family for every sentence, name and number. Mono is for code. */
+  --cr-font-sans: Figtree, ui-sans-serif, system-ui, sans-serif;
+  --cr-font-mono: 'JetBrains Mono', 'SF Mono', ui-monospace, monospace;
 
-  /* Foreground — crisp white with diminishing secondary/tertiary.
-   * fg-2/fg-3 are tuned so even the smallest caption text (10–11px meta lines,
-   * counts, dividers) clears WCAG AA (4.5:1) on every ink surface it lands on,
-   * including active ink-3 rows. */
-  --cr-fg-1: #EAF3FC;
-  --cr-fg-2: #A9C6E2;
-  --cr-fg-3: #83A6C8;
+  /* Surfaces: ink-0 is the page, ink-1 a panel on it, ink-2 a track or a hover
+   * inside a panel, ink-3 a selected or pressed state, ink-4 a scrollbar. */
+  --cr-ink-0: #101116;
+  --cr-ink-1: #1A1C23;
+  --cr-ink-2: #262933;
+  --cr-ink-3: #323643;
+  --cr-ink-4: #434857;
 
-  /* Lines */
-  --cr-line-1: #1D4A73;
-  --cr-line-2: #2A5A88;
-  --cr-line-3: #3D6FA0;
+  /* Text. fg-3 clears 4.5:1 on ink-0 to ink-2. */
+  --cr-fg-1: #F3F4F8;
+  --cr-fg-2: #C0C4D0;
+  --cr-fg-3: #A3A8B8;
 
-  /* Brand — warm amber/orange */
-  --cr-brand-500: #F5A97F;
-  --cr-brand-600: #E08D5F;
-  --cr-brand-700: #C9734A;
-  /* SURFACES ARE SOLID, NOT TRANSLUCENT.
-   *
-   * These were rgba() tints, so a chip's effective background was whatever
-   * happened to be behind it, and its contrast changed with the panel it
-   * landed in. Measured: every tool chip and every semantic chip cleared
-   * 4.5:1 on the sheet and failed it on a raised ground — err at 4.31, the
-   * six tool inks at 3.27-3.63 on the whiteprint. A blend against the sheet
-   * ground fixes the pair, which is also the honest thing in a world with no
-   * depth: nothing here is see-through. */
-  --cr-brand-surf: color-mix(in srgb, var(--cr-brand-500) 10%, var(--cr-ink-0));
-  --cr-brand-line: rgba(245, 169, 127, 0.22);
-  /* Text/icons that sit ON a solid brand/danger fill (filled buttons). Dark
-   * theme fills are LIGHT (amber #F5A97F / red #F85149) so near-black ink reads
-   * best; the light-theme override flips these to white for the deep fills. */
-  --cr-on-brand: #1A0E06;
-  --cr-on-danger: #1A0709;
-  --cr-on-info: #04121F;
-  --cr-on-warn: #140F00;
+  /* line-1 divides rows, line-2 divides regions, line-3 outlines a field. */
+  --cr-line-1: #2A2D38;
+  --cr-line-2: #363A47;
+  --cr-line-3: #767C8E;
 
-  /* Semantic colors */
-  --cr-ok-500: #3FB950;
-  --cr-ok-surf: color-mix(in srgb, var(--cr-ok-500) 10%, var(--cr-ink-0));
-  --cr-ok-line: rgba(63, 185, 80, 0.22);
+  --cr-brand-500: #9AA5FF;
+  --cr-brand-600: #AEB7FF;
+  --cr-brand-700: #C2C9FF;
+  --cr-brand-surf: #282D52;
+  --cr-brand-line: #3E4680;
+  --cr-on-brand: #11142E;
+  --cr-on-danger: #2B0508;
 
-  --cr-warn-500: #D29922;
-  --cr-warn-surf: color-mix(in srgb, var(--cr-warn-500) 10%, var(--cr-ink-0));
-  --cr-warn-line: rgba(210, 153, 34, 0.22);
+  /* The selected pill: full ink on the page. */
+  --cr-pill: #F3F4F8;
+  --cr-on-pill: #14151A;
 
-  --cr-err-500: #FF7A70;
-  --cr-err-surf: color-mix(in srgb, var(--cr-err-500) 10%, var(--cr-ink-0));
-  --cr-err-line: rgba(248, 81, 73, 0.22);
+  /* A good state is the normal state and stays quiet. Amber and red ask for
+   * attention. */
+  --cr-ok-500: var(--cr-fg-2);
+  --cr-ok-surf: var(--cr-ink-2);
+  --cr-warn-500: #EDB458;
+  --cr-warn-surf: #372A12;
+  --cr-err-500: #FF8E88;
+  --cr-err-surf: #42191C;
+  --cr-info-500: var(--cr-brand-500);
+  --cr-info-surf: var(--cr-brand-surf);
 
-  --cr-info-500: #58A6FF;
-  --cr-info-surf: color-mix(in srgb, var(--cr-info-500) 10%, var(--cr-ink-0));
-  --cr-info-line: rgba(88, 166, 255, 0.22);
+  /* Categories in a chart, in this order: shades of the brand, then greys.
+   * cat-0 is "everything else". */
+  --cr-cat-1: #AEB7FF;
+  --cr-cat-2: #7683FF;
+  --cr-cat-3: #525FD0;
+  --cr-cat-4: #3E4794;
+  --cr-cat-5: #A3A8B8;
+  --cr-cat-6: #737888;
+  --cr-cat-0: #4A4F5E;
 
-  /* Tool colors */
-  --cr-tool-claude: #D4A5FF;
-  --cr-tool-claude-surf: color-mix(in srgb, var(--cr-tool-claude) 10%, var(--cr-ink-0));
-  --cr-tool-opencode: #79C0FF;
-  --cr-tool-opencode-surf: color-mix(in srgb, var(--cr-tool-opencode) 10%, var(--cr-ink-0));
-  --cr-tool-codex: #11AF88;
-  --cr-tool-codex-surf: color-mix(in srgb, var(--cr-tool-codex) 10%, var(--cr-ink-0));
+  --cr-tool-claude: var(--cr-fg-2);
+  --cr-tool-claude-surf: var(--cr-ink-2);
+  --cr-tool-opencode: var(--cr-fg-2);
+  --cr-tool-opencode-surf: var(--cr-ink-2);
+  --cr-tool-codex: var(--cr-fg-2);
+  --cr-tool-codex-surf: var(--cr-ink-2);
+  --cr-tool-agy: var(--cr-fg-2);
+  --cr-tool-agy-surf: var(--cr-ink-2);
+  --cr-tool-cursor: var(--cr-fg-2);
+  --cr-tool-cursor-surf: var(--cr-ink-2);
+  --cr-tool-hermes: var(--cr-fg-2);
+  --cr-tool-hermes-surf: var(--cr-ink-2);
+  --cr-tool-pi: var(--cr-fg-2);
+  --cr-tool-pi-surf: var(--cr-ink-2);
 
-  --cr-tool-agy: #E879B5;
-  --cr-tool-agy-surf: color-mix(in srgb, var(--cr-tool-agy) 10%, var(--cr-ink-0));
-  --cr-tool-cursor: #F0A868;
-  --cr-tool-cursor-surf: color-mix(in srgb, var(--cr-tool-cursor) 10%, var(--cr-ink-0));
-  --cr-tool-hermes: #E3C565;
-  --cr-tool-hermes-surf: color-mix(in srgb, var(--cr-tool-hermes) 10%, var(--cr-ink-0));
-  --cr-tool-pi: #6C8EBF;
-  --cr-tool-pi-surf: color-mix(in srgb, var(--cr-tool-pi) 10%, var(--cr-ink-0));
+  /* Shape. A panel is lg, a control is md, a tag is xs. */
+  --cr-radius-xs: 7px;
+  --cr-radius-sm: 10px;
+  --cr-radius-md: 12px;
+  --cr-radius-lg: 16px;
+  --cr-float: 0 12px 32px rgb(0 0 0 / .45), 0 2px 6px rgb(0 0 0 / .3);
+  --cr-seg: 0 1px 3px rgb(0 0 0 / .4);
 
-  /* Radii */
-  /* ZERO, everywhere. A drawing has square corners; the one circle in this
-   * world is a callout balloon, which is drawn as a circle on purpose. The
-   * token names stay so nothing has to be rewritten to adopt this. */
-  /* A drawing has no depth; it has line weight. Three weights carry the whole
-   * hierarchy: a 1.5px ink frame is a drawn object, a 1px rule divides one,
-   * and a hairline separates rows inside it. Nothing here casts a shadow. */
-  --cr-frame-w: 1.5px;
-  --cr-frame: var(--cr-fg-1);
+  --cr-dur-fast: 140ms;
+  --cr-ease: cubic-bezier(0.22, 1, 0.36, 1);
 
-  --cr-radius-xs: 0px;
-  --cr-radius-sm: 0px;
-  --cr-radius-md: 0px;
-  --cr-radius-lg: 0px;
-
-  /* Motion */
-  --cr-dur-fast: 120ms;
-  --cr-ease: cubic-bezier(0.4, 0, 0.2, 1);
-  --cr-focus-ring: 0 0 0 3px rgba(245, 169, 127, 0.22);
-
-  /* Layout */
-  --cr-header-h: 52px;
-  --cr-sidebar-w: 240px;
-  --cr-convos-w: 360px;
-  --cr-subbar-h: 48px;
-
-  /* Typography */
-  --cr-fw-medium: 500;
-  --cr-font-mono: 'JetBrains Mono', 'SF Mono', 'Courier New', monospace;
+  --cr-header-h: 68px;
+  --cr-sidebar-w: 232px;
+  --cr-convos-w: 380px;
 }
 
 /* ────────────────────── Light ────────────────────── */
 [data-theme="light"] {
-  /* WHITEPRINT. Drafting paper, print ink, a redline pencil. */
-  --cr-ink-0: #F3F0E9;
-  --cr-ink-1: #EAE6DC;
-  --cr-ink-2: #E1DCCF;
-  --cr-ink-3: #D6D0C0;
-  --cr-ink-4: #C8C1AE;
+  --cr-ink-0: #F1F2F6;
+  --cr-ink-1: #FFFFFF;
+  --cr-ink-2: #ECEDF3;
+  --cr-ink-3: #DFE1E9;
+  --cr-ink-4: #C6C9D4;
 
-  --cr-fg-1: #161A21;
-  --cr-fg-2: #4E5765;
-  /* fg-3 darkened from #7C8698 → clears AA for small caption text on the light
-   * ink-0/1/2 surfaces (was failing at ~3:1 everywhere). */
-  --cr-fg-3: #59616D;
+  --cr-fg-1: #14151A;
+  --cr-fg-2: #434753;
+  --cr-fg-3: #565A66;
 
-  --cr-line-1: #DCD7CB;
-  --cr-line-2: #C8C3B6;
-  --cr-line-3: #ADA593;
+  --cr-line-1: #E8E9EF;
+  --cr-line-2: #DADCE5;
+  --cr-line-3: #8B8F9C;
 
-  /* Brand — burnt amber. Deepened one step vs the old ramp: brand-500 is used
-   * as TEXT throughout the app (links, eyebrows, session ids, inline labels), so
-   * on light it must clear AA (4.5:1), not just read as a decorative accent. The
-   * old #D46830 sat at ~3.2:1 as text and was unreadable on cards. Ramp stays
-   * ordered 500 → 600 → 700 (increasing depth) for hover/active states. */
-  --cr-brand-500: #A8491D;
-  --cr-brand-600: #96421C;
-  --cr-brand-700: #7E3717;
-  --cr-brand-surf: color-mix(in srgb, var(--cr-brand-500) 8%, var(--cr-ink-0));
-  --cr-brand-line: rgba(168, 73, 29, 0.18);
-
-  --cr-focus-ring: 0 0 0 3px rgba(168, 73, 29, 0.18);
-
-  /* Deep light-theme fills need white text, not near-black ink. */
+  --cr-brand-500: #3F4EDC;
+  --cr-brand-600: #3341C4;
+  --cr-brand-700: #2B38B8;
+  --cr-brand-surf: #E8EAFD;
+  --cr-brand-line: #C6CBF8;
   --cr-on-brand: #FFFFFF;
   --cr-on-danger: #FFFFFF;
-  --cr-on-info: #FFFFFF;
-  --cr-on-warn: #FFFFFF;
 
-  /* Semantic 500s deepened one notch vs GitHub's light palette: these are used
-   * as chip TEXT on their own -surf tint (e.g. a green "96" health badge), where
-   * the tint costs ~0.5 contrast and left them at ~4.0–4.3 (just under AA). These
-   * values clear AA both on plain ink and on the tint. Same hues; dark theme
-   * (light-on-dark) is unaffected. */
-  --cr-ok-500: #157031;
-  --cr-ok-surf: color-mix(in srgb, var(--cr-ok-500) 8%, var(--cr-ink-0));
-  --cr-ok-line: rgba(26, 127, 55, 0.20);
+  --cr-pill: #14151A;
+  --cr-on-pill: #FFFFFF;
 
-  --cr-warn-500: #845700;
-  --cr-warn-surf: color-mix(in srgb, var(--cr-warn-500) 8%, var(--cr-ink-0));
-  --cr-warn-line: rgba(154, 103, 0, 0.20);
+  --cr-ok-500: var(--cr-fg-2);
+  --cr-ok-surf: var(--cr-ink-2);
+  --cr-warn-500: #865000;
+  --cr-warn-surf: #FCEFD8;
+  --cr-err-500: #B3202E;
+  --cr-err-surf: #FDE8E9;
+  --cr-info-500: var(--cr-brand-500);
+  --cr-info-surf: var(--cr-brand-surf);
 
-  --cr-err-500: #A5141E;
-  --cr-err-surf: color-mix(in srgb, var(--cr-err-500) 7%, var(--cr-ink-0));
-  --cr-err-line: rgba(207, 34, 46, 0.22);
+  --cr-cat-1: #2B38B8;
+  --cr-cat-2: #5865E8;
+  --cr-cat-3: #8F99F3;
+  --cr-cat-4: #BEC4F9;
+  --cr-cat-5: #5B6072;
+  --cr-cat-6: #8B90A0;
+  --cr-cat-0: #C6C9D4;
 
-  --cr-info-500: #0A5FBE;
-  --cr-info-surf: color-mix(in srgb, var(--cr-info-500) 7%, var(--cr-ink-0));
-  --cr-info-line: rgba(9, 105, 218, 0.20);
+  --cr-tool-claude: var(--cr-fg-2);
+  --cr-tool-claude-surf: var(--cr-ink-2);
+  --cr-tool-opencode: var(--cr-fg-2);
+  --cr-tool-opencode-surf: var(--cr-ink-2);
+  --cr-tool-codex: var(--cr-fg-2);
+  --cr-tool-codex-surf: var(--cr-ink-2);
+  --cr-tool-agy: var(--cr-fg-2);
+  --cr-tool-agy-surf: var(--cr-ink-2);
+  --cr-tool-cursor: var(--cr-fg-2);
+  --cr-tool-cursor-surf: var(--cr-ink-2);
+  --cr-tool-hermes: var(--cr-fg-2);
+  --cr-tool-hermes-surf: var(--cr-ink-2);
+  --cr-tool-pi: var(--cr-fg-2);
+  --cr-tool-pi-surf: var(--cr-ink-2);
 
-  --cr-tool-claude: #7740DC;
-  --cr-tool-claude-surf: color-mix(in srgb, var(--cr-tool-claude) 8%, var(--cr-ink-0));
-  --cr-tool-opencode: #0861C9;
-  --cr-tool-opencode-surf: color-mix(in srgb, var(--cr-tool-opencode) 8%, var(--cr-ink-0));
-  --cr-tool-codex: #047353;
-  --cr-tool-codex-surf: color-mix(in srgb, var(--cr-tool-codex) 8%, var(--cr-ink-0));
-
-  --cr-tool-agy: #AC22A5;
-  --cr-tool-agy-surf: color-mix(in srgb, var(--cr-tool-agy) 8%, var(--cr-ink-0));
-
-  --cr-tool-cursor: #A34B08;
-  --cr-tool-cursor-surf: color-mix(in srgb, var(--cr-tool-cursor) 8%, var(--cr-ink-0));
-
-  --cr-tool-hermes: #7A5E00;
-  --cr-tool-hermes-surf: color-mix(in srgb, var(--cr-tool-hermes) 8%, var(--cr-ink-0));
-
-  --cr-tool-pi: #3B5BA5;
-  --cr-tool-pi-surf: color-mix(in srgb, var(--cr-tool-pi) 8%, var(--cr-ink-0));
+  --cr-float: 0 12px 32px rgb(20 21 40 / .16), 0 2px 6px rgb(20 21 40 / .08);
+  --cr-seg: 0 1px 3px rgb(20 21 40 / .16);
 }
 /* TOKENS:END */
 
 /* ────────────────────── Base ────────────────────── */
-*,
-*::before,
-*::after { box-sizing: border-box; }
-
+*, *::before, *::after { box-sizing: border-box; }
 html, body, #root { height: 100%; margin: 0; padding: 0; }
-
 body {
-  font-family: var(--cr-font-sans);
+  font: 400 15px/1.45 var(--cr-font-sans);
   -webkit-font-smoothing: antialiased;
-  background: var(--cr-ink-0);
-  color: var(--cr-fg-1);
-  line-height: 1.5;
+  background: var(--cr-ink-0); color: var(--cr-fg-1);
   overflow: hidden;
-  transition: background var(--cr-dur-fast) var(--cr-ease), color var(--cr-dur-fast) var(--cr-ease);
 }
-
+html { color-scheme: dark; }
+html[data-theme="light"] { color-scheme: light; }
 code, pre, kbd { font-family: var(--cr-font-mono); }
+button, input, select, textarea { font-family: inherit; }
+button { -webkit-tap-highlight-color: transparent; }
+:focus-visible { outline: 2px solid var(--cr-brand-500); outline-offset: 2px; }
+::placeholder { color: var(--cr-fg-3); opacity: 1; }
+input:placeholder-shown { text-overflow: ellipsis; }
+::selection { background: var(--cr-brand-line); color: var(--cr-fg-1); }
 
-/* Scrollbars */
-::-webkit-scrollbar { width: 8px; height: 8px; }
+::-webkit-scrollbar { width: 10px; height: 10px; }
 ::-webkit-scrollbar-track { background: transparent; }
-::-webkit-scrollbar-thumb { background: var(--cr-ink-4); border-radius: 0; }
-::-webkit-scrollbar-thumb:hover { background: var(--cr-line-3); }
+::-webkit-scrollbar-thumb { background: var(--cr-ink-4); border-radius: 999px; border: 3px solid transparent; background-clip: content-box; }
+::-webkit-scrollbar-thumb:hover { background-color: var(--cr-line-3); }
 
-/* Typography */
-/* ── Type: three registers ──────────────────────────────────────────────────
- * Headings are Archivo, condensed and heavy, which is drawing lettering. They
- * are deliberately not monstrous: this is Operate, the data is the subject and
- * the heading is its caption.
- *
- * THE ANNOTATION FLOOR: nothing functional below 12px, anywhere, including
- * inside SVG. The first pass at this system set keys and table headers at
- * 8.5-11px with wide tracking; 161 instances landed under the legibility floor
- * and the result was, in the client's own words, "way too hard to read". */
-h1, h2, h3 {
-  font-family: var(--cr-font-display);
-  font-weight: 700; font-stretch: 88%;
-  letter-spacing: -0.022em; color: var(--cr-fg-1);
-  text-wrap: balance;
-}
-h1 { font-size: clamp(21px, 2.1vw, 27px); line-height: 1.08; }
-h2 { font-size: 20px; line-height: 1.12; }
-h3 { font-size: 15px; font-weight: 600; font-stretch: 92%; letter-spacing: -0.015em; }
-
-/* The annotation hand. Every uppercase label in the app is this class, at this
- * size, in this face — a schedule header, a key, a dimension, a tag. It is
- * NEVER a heading and never sits above one: an eyebrow says nothing the
- * heading does not. */
-.cr-annot {
-  font-family: var(--cr-font-annot);
-  font-size: 12px; font-weight: 500; letter-spacing: 0.06em;
-  text-transform: uppercase; color: var(--cr-fg-3);
-}
-.cr-annot-red { color: var(--cr-brand-500); }
-.cr-h4 { font-family: var(--cr-font-annot); font-size: 12px; font-weight: 500;
-  letter-spacing: 0.06em; text-transform: uppercase; color: var(--cr-fg-3); }
-/* Numbers are annotation too, and they line up. */
-.cr-num { font-family: var(--cr-font-annot); font-variant-numeric: tabular-nums; }
-a { color: var(--cr-brand-500); text-decoration: none; font-size: 13px; }
+h1, h2, h3, h4 { font-family: var(--cr-font-sans); color: var(--cr-fg-1); text-wrap: balance; }
+h1 { font-size: 22px; font-weight: 750; line-height: 1.15; letter-spacing: -0.02em; }
+h2 { font-size: 15.5px; font-weight: 700; line-height: 1.25; letter-spacing: -0.01em; }
+h3 { font-size: 14px; font-weight: 650; line-height: 1.3; letter-spacing: 0; }
+.cr-annot { font-size: 12px; font-weight: 500; color: var(--cr-fg-3); }
+a { color: var(--cr-brand-500); text-decoration: none; }
 a:hover { text-decoration: underline; }
 
-/* App shell */
-/* 100dvh tracks the *dynamic* viewport so the bottom (pagination footer,
- * drawers) isn't hidden under mobile Safari's address bar. 100vh fallback
- * for browsers without dvh. */
-/* ── DRAWING FURNITURE ───────────────────────────────────────────────────────
- *
- * The app and the public site are one world. The site is Persuade and this is
- * Operate, so the drawing metaphor ports as FURNITURE AND DISCIPLINE, not as
- * literal figures: framed plates, schedules, balloon-numbered references,
- * notes, and a dimension for a real boundary. Nobody draws an exploded view of
- * a dashboard.
- *
- *   plate       a framed panel with a caption strip. Replaces every card.
- *   schedule    the table. Replaces every list and every stat grid.
- *   balloon     a circled number. The join between a figure and its row.
- *   note        a boxed note. A command, or a limit stated beside its claim.
- *   dimension   a measured span with a label, for a boundary that matters.
- *
- * FOUR RULES A LATER EDIT MUST NOT UNDO:
- *
- *  1. NO CARDS. A bordered box with a heading and a paragraph, repeated in a
- *     gapped grid, is what this replaced. Frames here STACK FLUSH — `+ .cr-plate`
- *     drops the top border — so a column of panels reads as ONE drawn object
- *     rather than N boxes. A gapped grid of ink frames is the card grid in
- *     heavier ink, which is worse than where we started.
- *  2. ONE GROUND per theme. Separation is rule weight and the frame, never a
- *     second background colour and never an alternating band.
- *  3. NO EYEBROWS. `.cr-annot` is for numbers, tags, keys and commands. An
- *     uppercase label above a heading is banned outright.
- *  4. THE REFERENT RULE. A number refers to something: a balloon number is a
- *     row, a row cites a detail. A numbered block with no referent is a card
- *     wearing a number.
- */
+input[type="checkbox"], input[type="radio"] { accent-color: var(--cr-brand-500); }
+select, textarea, input:not([type="checkbox"]):not([type="radio"]):not(.cr-input-el) { border-radius: var(--cr-radius-md); }
 
-/* ── PLATE ─────────────────────────────────────────────────────────────────── */
-.cr-plate {
-  border: var(--cr-frame-w) solid var(--cr-frame);
-  background: var(--cr-ink-0);
+/* ────────────────────── Panels ──────────────────────
+ * A panel is a white (or raised) area with a 16px corner and no outline. A
+ * panel inside a panel gives up its ground: the outer one is the object. */
+.cr-plate, .cr-note, .cr-sched {
+  background: var(--cr-ink-1);
+  border-radius: var(--cr-radius-lg);
   min-width: 0;
 }
-.cr-plate-err { border-color: var(--cr-err-500); }
-/* Flush stacking. This one selector is what stops the vocabulary being cards. */
-.cr-plate + .cr-plate,
-.cr-plate + .cr-schedule,
-.cr-plate + .cr-note,
-.cr-plate + .cr-dimension,
-.cr-plate + .cr-plates,
-.cr-schedule + .cr-plate,
-.cr-schedule + .cr-schedule,
-.cr-schedule + .cr-note,
-.cr-schedule + .cr-dimension,
-.cr-schedule + .cr-plates,
-.cr-note + .cr-note,
-.cr-note + .cr-plate,
-.cr-note + .cr-schedule,
-.cr-plates + .cr-plate,
-.cr-plates + .cr-schedule,
-.cr-dimension + .cr-plate,
-.cr-dimension + .cr-schedule { border-top: 0; }
-
+.cr-plate { padding: 20px; }
+.cr-plate + *, .cr-sched + .cr-plate, .cr-sched + .cr-sched, .cr-sched + .cr-note, .cr-note + .cr-note, .cr-note + .cr-plate, .cr-note + .cr-sched { margin-top: 16px; }
+.cr-plate-err { background: var(--cr-err-surf); }
 .cr-plate-h {
   display: flex; align-items: center; justify-content: space-between;
-  gap: 14px; flex-wrap: wrap;
-  padding: 9px 14px;
-  border-bottom: 1px solid var(--cr-line-2);
+  gap: 10px 16px; flex-wrap: wrap; margin-bottom: 12px;
 }
+.cr-plate-h:last-child { margin-bottom: 0; }
 .cr-plate-h > h1, .cr-plate-h > h2, .cr-plate-h > h3 { margin: 0; }
-.cr-plate-t {
-  font-family: var(--cr-font-sans);
-  font-size: 14px; font-weight: 600; color: var(--cr-fg-1);
-  letter-spacing: -0.005em; min-width: 0;
-}
-.cr-plate-tools { display: flex; align-items: center; gap: 8px; flex-shrink: 0; }
-.cr-plate-b { padding: 16px 14px; min-width: 0; }
-.cr-plate-b-flush { padding: 0; min-width: 0; }
-/* The caption strip: raised ground, annotation ink. It says what the plate is
- * a view of, or states the limit of what it shows. */
-.cr-plate-cap {
-  padding: 9px 14px;
-  border-top: 1px solid var(--cr-line-2);
-  background: var(--cr-ink-1);
-  font-size: 12.5px; color: var(--cr-fg-3); line-height: 1.45;
-}
-.cr-plate-cap b, .cr-plate-cap strong { color: var(--cr-fg-1); font-weight: 600; }
+.cr-plate-t { font-size: 15.5px; font-weight: 700; line-height: 1.25; letter-spacing: -0.01em; color: var(--cr-fg-1); min-width: 0; margin: 0; }
+.cr-plate-tools { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.cr-plate-b, .cr-plate-b-flush { min-width: 0; }
+.cr-plate-cap { margin-top: 14px; font-size: 13px; line-height: 1.45; color: var(--cr-fg-3); max-width: 75ch; }
+.cr-plate-cap b, .cr-plate-cap strong { color: var(--cr-fg-1); font-weight: 650; }
 
-/* A flush grid of plates sharing one frame — the site's `.details`, which is
- * how you get several panels side by side WITHOUT a gapped card grid. */
-.cr-plates {
-  display: grid;
-  border: var(--cr-frame-w) solid var(--cr-frame);
-  min-width: 0;
+.cr-plate .cr-plate, .cr-plate .cr-sched, .cr-plate .cr-note {
+  background: none; border-radius: 0; padding: 0;
 }
-.cr-plates > * {
-  border-top: 1px solid var(--cr-line-2);
-  border-right: 1px solid var(--cr-line-2);
-  min-width: 0;
-}
-.cr-plates[data-cols="2"] { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-.cr-plates[data-cols="2"] > :nth-child(-n+2) { border-top: 0; }
-.cr-plates[data-cols="2"] > :nth-child(2n) { border-right: 0; }
-.cr-plates[data-cols="3"] { grid-template-columns: repeat(3, minmax(0, 1fr)); }
-.cr-plates[data-cols="3"] > :nth-child(-n+3) { border-top: 0; }
-.cr-plates[data-cols="3"] > :nth-child(3n) { border-right: 0; }
-.cr-plates[data-cols="4"] { grid-template-columns: repeat(4, minmax(0, 1fr)); }
-.cr-plates[data-cols="4"] > :nth-child(-n+4) { border-top: 0; }
-.cr-plates[data-cols="4"] > :nth-child(4n) { border-right: 0; }
+.cr-plate .cr-plate .cr-plate-t, .cr-plate .cr-sched-cap { font-size: 14px; font-weight: 650; }
 
-/* ── SCHEDULE ──────────────────────────────────────────────────────────────── */
-.cr-schedule {
-  width: 100%; border-collapse: collapse;
-  border: var(--cr-frame-w) solid var(--cr-frame);
-  font-size: 14px;
-}
-.cr-schedule caption {
-  caption-side: top; text-align: left;
-  padding: 9px 14px;
-  border: var(--cr-frame-w) solid var(--cr-frame);
-  border-bottom: 1px solid var(--cr-line-2);
-  background: var(--cr-ink-1);
-  font-family: var(--cr-font-sans); font-size: 14px; font-weight: 600;
-  color: var(--cr-fg-1);
-}
+/* ────────────────────── Rows in a panel ────────────────────── */
+.cr-sched { padding: 20px; }
+.cr-sched-cap { margin: 0 0 10px; font-size: 15.5px; font-weight: 700; line-height: 1.25; letter-spacing: -0.01em; color: var(--cr-fg-1); }
+.cr-schedule { width: 100%; border-collapse: collapse; font-size: 13.5px; }
 .cr-schedule th {
-  font-family: var(--cr-font-annot);
-  font-size: 12px; font-weight: 500; letter-spacing: 0.06em;
-  text-transform: uppercase; color: var(--cr-fg-3);
-  text-align: left; padding: 9px 14px;
-  border-bottom: 1px solid var(--cr-line-2);
-  background: var(--cr-ink-1);
-  white-space: nowrap;
+  font-size: 12.5px; font-weight: 500; color: var(--cr-fg-3);
+  text-align: left; padding: 0 16px 9px 0; white-space: nowrap; vertical-align: bottom;
 }
 .cr-schedule td {
-  padding: 9px 14px;
-  border-bottom: 1px solid var(--cr-line-1);
-  vertical-align: baseline;
-  color: var(--cr-fg-2); line-height: 1.45;
+  padding: 12px 16px 12px 0; border-top: 1px solid var(--cr-line-1);
+  vertical-align: baseline; color: var(--cr-fg-2); line-height: 1.4;
 }
-.cr-schedule tbody tr:last-child td { border-bottom: 0; }
-.cr-schedule tbody tr:hover td { background: var(--cr-brand-surf); }
-.cr-schedule tbody tr[aria-current="true"] td { background: var(--cr-brand-surf); }
+.cr-schedule th:last-child, .cr-schedule td:last-child { padding-right: 0; }
+.cr-schedule:not(:has(> thead)) > tbody > tr:first-child > td { border-top: 0; padding-top: 4px; }
+.cr-schedule > tbody > tr:last-child > td { padding-bottom: 2px; }
 .cr-schedule tbody tr[role="button"] { cursor: pointer; }
-.cr-schedule tbody tr:focus-visible { outline: none; box-shadow: var(--cr-focus-ring); }
-
-/* The balloon number as a table cell: the join to a figure or a detail. */
-.cr-schedule .no {
-  font-family: var(--cr-font-annot); font-size: 12px; font-weight: 700;
-  color: var(--cr-brand-500); width: 1%; white-space: nowrap;
-  font-variant-numeric: tabular-nums;
-}
-/* The part name. Grotesk, not mono — a name is not an annotation. */
-/* The part name shrinks to its content instead of wrapping. Without nowrap a
- * `width: 1%` cell still breaks at word boundaries, so "Critical findings"
- * became two lines with 600px of empty description column beside it. */
-.cr-schedule .pn {
-  color: var(--cr-fg-1); font-weight: 600; font-size: 14.5px;
-  padding-right: 24px; min-width: 0; white-space: nowrap;
-}
-/* `white-space: normal` breaks at spaces, and a path has none — so
- * "path:/home/user/code/example-app" stayed one ~230px token and pushed the
- * schedule 25px past a phone. A path is metadata, not a command: it may break
- * anywhere. (A command may NOT — "~/.claud e" reads as a rendering fault and,
- * worse, as something you could type — which is why `.cmd` stays nowrap.) */
-.cr-schedule .pn .pn-sub { white-space: normal; overflow-wrap: anywhere; }
-.cr-schedule .pn-sub { overflow-wrap: anywhere; }
-.cr-schedule .pn-sub { display: block; margin-top: 3px; font-size: 12.5px; font-weight: 400; color: var(--cr-fg-3); }
-/* A measured value. Right-aligned and tabular, so a column of them scans as a
- * column and not as text that happens to be numeric. */
-.cr-schedule .val {
-  font-family: var(--cr-font-annot); font-variant-numeric: tabular-nums;
-  font-size: 13px; font-weight: 600; color: var(--cr-fg-1);
-  text-align: right; white-space: nowrap; width: 1%;
-}
-.cr-schedule .val-q { color: var(--cr-fg-3); font-weight: 500; }
-/* nowrap, not break-anywhere: a command broken mid-token ("~/.claud e") reads
- * as a rendering fault and, worse, as a command you could type. */
-.cr-schedule .cmd {
-  font-family: var(--cr-font-annot); font-size: 12px; color: var(--cr-fg-3);
-  width: 1%; text-align: right; white-space: nowrap;
-}
+.cr-schedule tbody tr[role="button"]:hover .pn,
+.cr-schedule tbody tr[aria-current="true"] .pn { color: var(--cr-brand-500); }
+.cr-schedule tbody tr:focus-visible { outline: 2px solid var(--cr-brand-500); outline-offset: 2px; border-radius: var(--cr-radius-xs); }
+.cr-schedule .no { width: 1%; white-space: nowrap; font-weight: 650; color: var(--cr-brand-500); font-variant-numeric: tabular-nums; }
+.cr-schedule .pn { color: var(--cr-fg-1); font-weight: 650; font-size: 14px; min-width: 0; }
+/* A path has no space, so it may break at any character. A command stays whole. */
+.cr-schedule .val { font-variant-numeric: tabular-nums; font-size: 14px; font-weight: 650; color: var(--cr-fg-1); text-align: right; white-space: nowrap; width: 1%; }
+.cr-schedule .val-q { color: var(--cr-fg-3); font-weight: 450; }
+.cr-schedule .cmd { font-family: var(--cr-font-mono); font-size: 12px; color: var(--cr-fg-2); width: 1%; text-align: right; white-space: nowrap; }
 .cr-schedule .rt { text-align: right; }
-/* A group heading inside a schedule: a ruled band, not a second table. */
-.cr-schedule .grp td {
-  background: var(--cr-ink-1);
-  border-top: 1px solid var(--cr-line-2);
-  font-family: var(--cr-font-annot); font-size: 12px; font-weight: 500;
-  letter-spacing: 0.06em; text-transform: uppercase;
-  color: var(--cr-fg-3); padding: 8px 14px;
-}
-.cr-schedule .grp:hover td { background: var(--cr-ink-1); }
-.cr-schedule .empty td {
-  padding: 26px 14px; text-align: center; color: var(--cr-fg-3); font-size: 13px;
-}
-.cr-schedule .empty:hover td { background: none; }
-/* A SCHEDULE INSIDE A PLATE DROPS ITS OWN FRAME.
- *
- * Otherwise the plate draws a 1.5px ink frame and the schedule draws a second
- * one 16px inside it — a frame within a frame, which is the cards-inside-cards
- * smell in drawing costume. The plate is the drawn object; the schedule inside
- * it is that object's content, so it keeps its row rules and gives up its
- * boundary. Same for a plate stack. */
-/* DESCENDANT scope, not child scope: a component nested two or three divs
- * deep inside a plate still renders a schedule, and a child selector missed
- * every one of those. */
-.cr-plate .cr-schedule,
-.cr-plates .cr-schedule,
-.cr-secstack .cr-schedule { border: 0; }
-.cr-plate .cr-schedule > caption,
-.cr-plates .cr-schedule > caption,
-.cr-secstack .cr-schedule > caption { border: 0; border-bottom: 1px solid var(--cr-line-2); }
-
-/* Wide schedules scroll inside their own frame. You pan a drawing; you do not
- * shrink it until the labels are a smudge. */
-/* A wide schedule pans inside its own frame. NOT `min-width: max-content`:
- * a name column with no width cap makes max-content the widest unwrapped
- * string in the table, which pushed a 1440px schedule out to 12,443px and
- * parked every value column off-screen. 100% plus the nowrap cells is what
- * actually forces a scroll only when one is needed. */
+.cr-schedule .grp td { padding: 22px 0 8px; border-top: 0; font-size: 13.5px; font-weight: 650; color: var(--cr-fg-1); }
+.cr-schedule .empty td { padding: 20px 0; color: var(--cr-fg-3); font-size: 13.5px; }
 .cr-sched-scroll { overflow-x: auto; -webkit-overflow-scrolling: touch; overscroll-behavior-x: contain; }
-.cr-sched-scroll > .cr-schedule { min-width: 100%; }
 
-/* ── BALLOON ───────────────────────────────────────────────────────────────── */
-/* The one circle in a square world, because that is what a callout balloon is.
- * Filled with the ground so a leader line does not show through. Semantic hue
- * rides the RING and the NUMBER — never a bar on the edge of a box. */
+/* ────────────────────── Figures ──────────────────────
+ * A short list of measured values: label, value, what it is measured against. */
+.cr-figs { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 0 24px; margin: 0; }
+.cr-figs > div { padding: 12px 0; border-top: 1px solid var(--cr-line-1); min-width: 0; }
+.cr-figs dt { font-size: 13px; color: var(--cr-fg-3); display: flex; align-items: center; gap: 7px; }
+.cr-figs dd { margin: 1px 0 0; font-size: 18px; line-height: 1.25; font-weight: 700; letter-spacing: -0.02em; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.cr-figs small { display: block; font-size: 13px; font-weight: 450; letter-spacing: 0; color: var(--cr-fg-3); }
+
+/* The one value a page leads with. */
+.cr-big { margin: 0; font-size: 48px; font-weight: 750; line-height: 1; letter-spacing: -0.045em; font-variant-numeric: tabular-nums; }
+.cr-big-cap { margin: 8px 0 0; color: var(--cr-fg-3); font-size: 14px; }
+
+/* ────────────────────── Charts ────────────────────── */
+.cr-bars { display: flex; gap: 6px; margin-top: 22px; }
+.cr-bars[data-dense] { gap: 3px; }
+.cr-bars > * { flex: 1; min-width: 0; display: flex; flex-direction: column; justify-content: flex-end; gap: 5px; padding: 0; border: 0; background: none; text-align: center; font-size: 12.5px; color: var(--cr-fg-3); font-variant-numeric: tabular-nums; }
+.cr-bars > button { cursor: pointer; border-radius: var(--cr-radius-xs); }
+.cr-bars > button[aria-pressed="true"] { color: var(--cr-fg-1); font-weight: 700; }
+.cr-bars > [data-dim] .cr-bars-s { opacity: .3; }
+.cr-bars b { font-size: 12px; font-weight: 600; color: var(--cr-fg-1); }
+.cr-bars-s { display: flex; flex-direction: column-reverse; gap: 1px; border-radius: var(--cr-radius-xs) var(--cr-radius-xs) 0 0; overflow: hidden; background: var(--cr-ink-2); transition: opacity var(--cr-dur-fast) var(--cr-ease); }
+.cr-bars-s:has(i) { background: none; }
+.cr-bars-s i { min-height: 0; }
+.cr-bars-l { white-space: nowrap; }
+.cr-legend { margin-top: 14px; }
+.cr-legend > * { width: 100%; display: grid; grid-template-columns: 14px minmax(0, 1fr) auto; gap: 1px 10px; align-items: baseline; padding: 10px 0; border: 0; border-top: 1px solid var(--cr-line-1); background: none; color: inherit; font: inherit; text-align: left; }
+.cr-legend > button { cursor: pointer; }
+.cr-legend > button:hover b { color: var(--cr-brand-500); }
+.cr-legend > button[aria-pressed="true"] { background: var(--cr-ink-2); box-shadow: -10px 0 0 var(--cr-ink-2), 10px 0 0 var(--cr-ink-2); }
+.cr-legend i { width: 12px; height: 12px; border-radius: 3px; align-self: center; }
+.cr-legend b { font-size: 14px; font-weight: 600; overflow-wrap: anywhere; }
+.cr-legend em { font-style: normal; font-weight: 650; text-align: right; font-variant-numeric: tabular-nums; }
+.cr-legend small { grid-column: 2; font-size: 13px; color: var(--cr-fg-3); }
+.cr-legend small + small { grid-column: 3; text-align: right; }
+
 .cr-balloon {
-  display: inline-flex; align-items: center; justify-content: center;
-  width: 22px; height: 22px; flex-shrink: 0;
-  border-radius: 50%;
-  border: 1.6px solid var(--cr-bl, var(--cr-brand-500));
-  background: var(--cr-ink-0);
-  color: var(--cr-bl, var(--cr-brand-500));
-  font-family: var(--cr-font-annot); font-size: 12px; font-weight: 700;
-  line-height: 1; font-variant-numeric: tabular-nums;
+  display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0;
+  min-width: 26px; height: 26px; padding: 0 7px; border-radius: 999px;
+  background: var(--cr-bl-surf, var(--cr-brand-surf)); color: var(--cr-bl, var(--cr-brand-500));
+  font-size: 12.5px; font-weight: 700; line-height: 1; font-variant-numeric: tabular-nums;
 }
-.cr-balloon-lg { width: 28px; height: 28px; font-size: 13px; }
+.cr-balloon-lg { min-width: 32px; height: 32px; font-size: 13.5px; }
 
-/* ── NOTE ──────────────────────────────────────────────────────────────────── */
-.cr-note {
-  border: var(--cr-frame-w) solid var(--cr-frame);
-  background: var(--cr-ink-0); min-width: 0;
-}
-.cr-note-h {
-  padding: 8px 14px; border-bottom: 1px solid var(--cr-line-2);
-  background: var(--cr-ink-1);
-  display: flex; align-items: center; justify-content: space-between; gap: 12px;
-}
-.cr-note-b { display: flex; align-items: stretch; min-width: 0; }
-.cr-note-b code {
-  flex: 1; min-width: 0; padding: 12px 14px;
-  font-family: var(--cr-font-annot); font-size: 12.5px; color: var(--cr-fg-1);
-  white-space: nowrap; overflow-x: auto; overscroll-behavior-x: contain;
-  -webkit-overflow-scrolling: touch;
-}
-.cr-note-b code::before { content: '$ '; color: var(--cr-brand-500); }
-.cr-note-b button {
-  border: 0; border-left: 1px solid var(--cr-line-2);
-  background: var(--cr-ink-1); color: var(--cr-fg-2);
-  font-family: var(--cr-font-annot); font-size: 12px; letter-spacing: 0.06em;
-  text-transform: uppercase; padding: 0 14px; cursor: pointer; white-space: nowrap;
-  transition: color var(--cr-dur-fast) var(--cr-ease);
-}
-.cr-note-b button:hover { color: var(--cr-fg-1); }
-.cr-note-b button[data-copied] { color: var(--cr-ok-500); }
-/* A note used as prose: the limit stated beside the claim it limits. */
-.cr-note-p { padding: 12px 14px; font-size: 13.5px; color: var(--cr-fg-2); line-height: 1.5; }
-.cr-note-p b, .cr-note-p strong { color: var(--cr-fg-1); font-weight: 600; }
-.cr-note-f {
-  padding: 10px 14px; border-top: 1px solid var(--cr-line-2);
-  font-size: 12.5px; color: var(--cr-fg-3); line-height: 1.45;
-}
+/* ────────────────────── A command or a note ────────────────────── */
+.cr-note { padding: 18px 20px; }
+.cr-note-h { font-size: 14px; font-weight: 650; margin-bottom: 8px; color: var(--cr-fg-1); }
+.cr-note-h .cr-annot { font: inherit; color: inherit; }
+.cr-note-b { display: flex; align-items: center; min-width: 0; background: var(--cr-ink-2); border-radius: var(--cr-radius-md); padding: 4px; }
+.cr-note-b code { flex: 1; min-width: 0; padding: 10px 12px; font-size: 13px; color: var(--cr-fg-1); white-space: nowrap; overflow-x: auto; overscroll-behavior-x: contain; }
+.cr-note-b button { flex-shrink: 0; min-height: 40px; padding: 0 16px; border: 0; border-radius: var(--cr-radius-xs); background: var(--cr-pill); color: var(--cr-on-pill); font-size: 13px; font-weight: 600; cursor: pointer; }
+.cr-note-b button[data-copied] { background: var(--cr-ok-surf); color: var(--cr-ok-500); }
+.cr-note-p { font-size: 13.5px; color: var(--cr-fg-2); line-height: 1.5; max-width: 72ch; }
+.cr-note-p b, .cr-note-p strong { color: var(--cr-fg-1); font-weight: 650; }
+.cr-note-b + .cr-note-p, .cr-note-p + .cr-note-f, .cr-note-b + .cr-note-f { margin-top: 10px; }
+.cr-note-f { font-size: 13px; color: var(--cr-fg-3); line-height: 1.45; max-width: 72ch; }
 
-/* ── DIMENSION ─────────────────────────────────────────────────────────────── */
-/* A measured span with a label. Used sparingly, on a boundary that matters. */
-.cr-dimension {
-  display: flex; align-items: center; gap: 12px; flex-wrap: wrap;
-  padding: 10px 14px;
-  border: var(--cr-frame-w) solid var(--cr-frame);
-  background: var(--cr-brand-surf);
+/* ────────────────────── Buttons and fields ────────────────────── */
+.cr-btn {
+  display: inline-flex; align-items: center; justify-content: center; gap: 8px;
+  min-height: 44px; padding: 0 18px; border: 0; border-radius: var(--cr-radius-md);
+  font-size: 13.5px; font-weight: 600; line-height: 1.2; white-space: nowrap; cursor: pointer;
+  background: var(--cr-brand-surf); color: var(--cr-brand-700);
+  transition: background var(--cr-dur-fast) var(--cr-ease), color var(--cr-dur-fast) var(--cr-ease);
 }
-.cr-dimension > span {
-  font-family: var(--cr-font-annot); font-size: 12px; letter-spacing: 0.06em;
-  text-transform: uppercase; color: var(--cr-brand-500);
-}
-.cr-dimension > i { flex: 1; height: 1px; min-width: 20px; background: var(--cr-brand-500); opacity: 0.5; }
+.cr-btn:hover:not(:disabled) { background: var(--cr-brand-line); }
+.cr-btn[data-size="sm"] { min-height: 36px; padding: 0 14px; font-size: 13px; border-radius: var(--cr-radius-sm); }
+.cr-btn[data-size="lg"] { min-height: 48px; padding: 0 22px; font-size: 14px; }
+.cr-btn[data-variant="primary"] { background: var(--cr-brand-500); color: var(--cr-on-brand); }
+.cr-btn[data-variant="primary"]:hover:not(:disabled) { background: var(--cr-brand-600); }
+.cr-btn[data-variant="ghost"] { background: none; color: var(--cr-fg-2); }
+.cr-btn[data-variant="ghost"]:hover:not(:disabled) { background: var(--cr-ink-2); color: var(--cr-fg-1); }
+.cr-btn[data-variant="outline"] { background: var(--cr-ink-2); color: var(--cr-fg-1); }
+.cr-btn[data-variant="outline"]:hover:not(:disabled) { background: var(--cr-ink-3); }
+.cr-btn[data-variant="danger"] { background: var(--cr-err-500); color: var(--cr-on-danger); }
+.cr-btn[data-variant="danger"]:hover:not(:disabled) { filter: brightness(.92); }
+.cr-btn:disabled { cursor: not-allowed; background: var(--cr-ink-2); color: var(--cr-fg-3); }
 
-/* A run of sections that becomes a run of flush plates.
- *
- * Applied to the CONTAINER, so every direct child is framed and every child's
- * first element becomes that plate's header strip. This is how a screen with
- * seven captioned regions becomes seven plates without seven edits — and the
- * eighth region someone adds next month inherits it for free. */
-.cr-secstack { display: flex; flex-direction: column; }
-.cr-secstack > * {
-  border: var(--cr-frame-w) solid var(--cr-frame);
-  background: var(--cr-ink-0);
-  min-width: 0;
+.cr-iconbtn {
+  position: relative; display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0;
+  padding: 0; border: 0; border-radius: var(--cr-radius-md); background: none; color: var(--cr-fg-2); cursor: pointer;
+  transition: background var(--cr-dur-fast) var(--cr-ease), color var(--cr-dur-fast) var(--cr-ease);
 }
-.cr-secstack > * + * { border-top: 0; }
-/* The header strip. `> :first-child` is the caption every section already had. */
-.cr-secstack > * > :first-child {
-  padding: 9px 14px;
-  margin: 0;
-  border-bottom: 1px solid var(--cr-line-2);
-  font-family: var(--cr-font-sans);
-  font-size: 14px; font-weight: 600; color: var(--cr-fg-1);
-  letter-spacing: -0.005em;
-}
-/* Everything after the header is the body, inset once. */
-.cr-secstack > * > :first-child ~ * { margin-left: 14px; margin-right: 14px; }
-.cr-secstack > * > :first-child + * { margin-top: 14px; }
-.cr-secstack > * > :last-child:not(:first-child) { margin-bottom: 14px; }
+/* The target is 44px whatever the drawn size is. */
+.cr-iconbtn::after { content: ''; position: absolute; top: 50%; left: 50%; width: 44px; height: 44px; transform: translate(-50%, -50%); }
+.cr-iconbtn:hover { background: var(--cr-ink-3); color: var(--cr-fg-1); }
 
-/* ── Responsive: a plate grid becomes a plate stack ────────────────────────── */
-@media (max-width: 768px) {
-  /* Optional columns go, so the schedule fits instead of panning. A header
-   * may also take two lines: three nowrap headers plus their padding came to
-   * ~384px against 362px of usable width, so the schedule panned and parked
-   * its last column off-screen for the sake of keeping "SESSIONS" on one
-   * line. A wrapped header costs one row of height and nothing else. */
-  .cr-schedule .opt { display: none; }
-  .cr-schedule th { white-space: normal; }
-  /* Body cells may break a long unbroken token rather than pan the schedule.
-   * `.cmd` is exempt: a command broken mid-token is a lie. */
-  .cr-schedule td:not(.cmd) { overflow-wrap: anywhere; }
-  .cr-schedule .pn { padding-right: 12px; }
-  .cr-schedule th, .cr-schedule td { padding-left: 10px; padding-right: 10px; }
-  /* No keyboard, no keyboard hint. */
-  .cr-kbd-hint { display: none !important; }
-  .cr-plates[data-cols] { grid-template-columns: minmax(0, 1fr); }
-  .cr-plates[data-cols] > * { border-right: 0; border-top: 1px solid var(--cr-line-2); }
-  .cr-plates[data-cols] > :first-child { border-top: 0; }
-  .cr-dimension > i { display: none; }
-  .cr-plate-b { padding: 14px 12px; }
-  .cr-schedule th, .cr-schedule td { padding-left: 12px; padding-right: 12px; }
+.cr-segmented { display: inline-flex; gap: 2px; padding: 3px; border-radius: var(--cr-radius-md); background: var(--cr-ink-3); max-width: 100%; }
+.cr-segmented button {
+  display: inline-flex; align-items: center; justify-content: center; gap: 7px;
+  min-height: 38px; padding: 0 16px; border: 0; border-radius: 10px; background: none;
+  color: var(--cr-fg-2); font-size: 13.5px; font-weight: 600; white-space: nowrap; cursor: pointer;
 }
+.cr-segmented[data-size="sm"] button { min-height: 32px; padding: 0 13px; font-size: 13px; }
+.cr-segmented button:hover { color: var(--cr-fg-1); }
+.cr-segmented button[aria-pressed="true"] { background: var(--cr-ink-1); color: var(--cr-fg-1); box-shadow: var(--cr-seg); }
 
-/* ── Responsive: a stacked schedule ───────────────────────────────────────── */
-/* Six columns at 390px give the Doing cell about 60px, so a sentence becomes a
- * vertical strip of one word per line. A schedule that opts in with `stack`
- * gives each row the whole width below 640px: the name on its own line, the
- * doing text on the next, and the small values beside it. The table keeps its
- * frame, its caption and its row rules; only the column grid goes. */
-@media (max-width: 640px) {
-  .cr-schedule.cr-sched-stack,
-  .cr-schedule.cr-sched-stack > tbody,
-  .cr-schedule.cr-sched-stack > tbody > tr { display: block; }
-  .cr-schedule.cr-sched-stack > thead { display: none; }
-  /* A table caption shrinks to its longest word, which on a phone left the
-   * intro sentence in a column one or two words wide (82 px of a 368 px
-   * table). A block caption takes the table's width. */
-  .cr-schedule.cr-sched-stack > caption {
-    display: block; width: 100%; box-sizing: border-box; padding: 10px 12px;
-  }
-  .cr-schedule.cr-sched-stack > tbody > tr {
-    display: flex; flex-wrap: wrap; align-items: baseline;
-    gap: 3px 12px; padding: 12px;
-    border-bottom: 1px solid var(--cr-line-1);
-  }
-  .cr-schedule.cr-sched-stack > tbody > tr:last-child { border-bottom: 0; }
-  .cr-schedule.cr-sched-stack > tbody > tr > td {
-    display: block; flex: 0 1 auto; width: auto; max-width: 100%;
-    padding: 0; border: 0; text-align: left;
-    white-space: normal; overflow-wrap: anywhere;
-  }
-  .cr-schedule.cr-sched-stack > tbody > tr > td.pn,
-  .cr-schedule.cr-sched-stack > tbody > tr > td.wide { flex: 1 1 100%; padding-right: 0; }
-  .cr-schedule.cr-sched-stack > tbody > tr > td.cmd { flex: 1 1 100%; white-space: pre-wrap; }
-  .cr-schedule.cr-sched-stack > tbody > tr > td.rt { font-size: 12px; color: var(--cr-fg-3); }
-  .cr-schedule.cr-sched-stack > tbody > tr > td.rt::before,
-  .cr-schedule.cr-sched-stack > tbody > tr > td.val::before {
-    content: attr(data-label) " ";
-    font-family: var(--cr-font-annot); text-transform: uppercase;
-    letter-spacing: .06em; font-size: 11px; color: var(--cr-fg-3);
-  }
-  .cr-schedule.cr-sched-stack > tbody > tr > td.val { font-size: 12px; }
-  /* An empty schedule is one sentence, not a grid cell. */
-  .cr-schedule.cr-sched-stack > tbody > tr.empty { display: block; }
-  .cr-schedule.cr-sched-stack > tbody > tr.empty > td { display: block; padding: 14px 0; }
+.cr-tabs { display: flex; gap: 4px; overflow-x: auto; scrollbar-width: none; overscroll-behavior-x: contain; -webkit-overflow-scrolling: touch; padding: 3px; margin: -3px; }
+.cr-tabs::-webkit-scrollbar { display: none; }
+.cr-tabs button {
+  display: inline-flex; align-items: center; gap: 7px; flex-shrink: 0;
+  min-height: 44px; padding: 0 16px; border: 0; border-radius: 999px; background: none;
+  color: var(--cr-fg-3); font-size: 13.5px; font-weight: 600; white-space: nowrap; cursor: pointer;
 }
+.cr-tabs button:hover { background: var(--cr-ink-2); color: var(--cr-fg-1); }
+.cr-tabs button[aria-pressed="true"], .cr-tabs button[aria-selected="true"] { background: var(--cr-brand-surf); color: var(--cr-brand-700); }
 
-/* ── Responsive: a decision row becomes a stack ───────────────────────────── */
-/* A settled row is a 150px area, the decision text, and the date. At 390px the
- * fixed 150px area and the date left the text 74px of a 362px row, so a
- * two-sentence decision became a column of six short lines. Below 640px the
- * row gives each part its own line, and the area and the date share the first
- * one: the date is a stamp, and a stamp beside its row is where a reader looks. */
-.cr-dec-row {
-  display: grid; grid-template-columns: 150px 1fr auto; gap: 4px 16px;
-  align-items: baseline; width: 100%; text-align: left; font: inherit;
-  color: inherit; background: none; border: 0;
-  border-bottom: 1px solid var(--cr-line-1); padding: 12px; cursor: pointer;
+.cr-field {
+  position: relative; display: flex; align-items: center; flex: 1; min-width: 0; height: 48px;
+  background: var(--cr-ink-1); border: 1.5px solid var(--cr-line-3); border-radius: var(--cr-radius-md);
+  color: var(--cr-fg-3); transition: border-color var(--cr-dur-fast) var(--cr-ease);
 }
-.cr-dec-row.cr-dec-gap {
-  align-items: center;
-  background: var(--cr-warn-surf); border-bottom-color: var(--cr-warn-line);
-}
-@media (max-width: 640px) {
-  .cr-dec-row {
-    grid-template-columns: 1fr auto; gap: 6px 10px;
-  }
-  /* The area and the stamp share the first line; the decision text or the
-   * "Not decided" line takes the whole second line. */
-  .cr-dec-row > :nth-child(1) { grid-area: 1 / 1; }
-  .cr-dec-row > :nth-child(3) { grid-area: 1 / 2; justify-self: end; }
-  .cr-dec-row > :nth-child(2) { grid-area: 2 / 1 / 3 / 3; }
-}
+.cr-field[data-size="sm"] { height: 40px; border-radius: var(--cr-radius-sm); }
+.cr-field:focus-within { border-color: var(--cr-brand-500); box-shadow: 0 0 0 1px var(--cr-brand-500); }
+.cr-field > svg { position: absolute; left: 14px; pointer-events: none; }
+.cr-input-el { width: 100%; height: 100%; padding: 0 14px; background: none; border: 0; outline: none; font-size: 14px; color: var(--cr-fg-1); border-radius: inherit; }
+.cr-field[data-icon] .cr-input-el { padding-left: 42px; }
+.cr-field[data-tail] .cr-input-el { padding-right: 52px; }
+.cr-field > button { position: absolute; right: 6px; }
 
+.cr-chip {
+  display: inline-flex; align-items: center; gap: 6px; min-height: 26px; padding: 0 10px; border-radius: 999px;
+  background: var(--cr-ink-2); color: var(--cr-fg-2); font-size: 12.5px; font-weight: 600; white-space: nowrap;
+}
+.cr-chip[data-size="sm"], .cr-chip[data-size="xs"] { min-height: 24px; padding: 0 9px; font-size: 12px; }
+.cr-chip[data-kind="brand"] { background: var(--cr-brand-surf); color: var(--cr-brand-700); }
+.cr-chip[data-kind="ok"] { background: var(--cr-ok-surf); color: var(--cr-ok-500); }
+.cr-chip[data-kind="warn"] { background: var(--cr-warn-surf); color: var(--cr-warn-500); }
+.cr-chip[data-kind="err"] { background: var(--cr-err-surf); color: var(--cr-err-500); }
+.cr-chip[data-kind="info"] { background: var(--cr-info-surf); color: var(--cr-info-500); }
+
+.cr-empty { padding: 28px 4px; color: var(--cr-fg-2); font-size: 13.5px; max-width: 60ch; }
+.cr-empty h2, .cr-empty h3 { margin: 0 0 4px; }
+
+/* ────────────────────── Page frame ────────────────────── */
 .app { display: flex; flex-direction: column; height: 100vh; height: 100dvh; }
-.app-row { display: flex; flex: 1; overflow: hidden; }
+.app-row { display: flex; flex: 1; min-height: 0; overflow: hidden; }
+.cr-page { flex: 1; min-width: 0; min-height: 0; overflow-y: auto; }
+.cr-page-in { max-width: 1240px; margin: 0 auto; padding: 12px 28px 56px; display: grid; gap: 20px; grid-template-columns: minmax(0, 1fr); align-content: start; }
+.cr-page-in[data-narrow] { max-width: 860px; }
+.cr-page-top { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px 20px; }
+.cr-page-top h1 { margin: 0; }
+.cr-page-top p { margin: 4px 0 0; color: var(--cr-fg-2); max-width: 68ch; }
+.cr-cols { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 20px; align-items: start; }
+.cr-cols > * { display: grid; gap: 20px; min-width: 0; align-content: start; }
+.cr-cols .cr-plate, .cr-cols .cr-sched { margin-top: 0; }
 
-/* ────────────────────── Conversation list ────────────────────── */
-@keyframes cr-row-in {
-  from { opacity: 0; transform: translateY(4px); }
-  to   { opacity: 1; transform: none; }
-}
-@keyframes cr-shimmer {
-  0%   { background-position: -200% 0; }
-  100% { background-position: 200% 0; }
-}
-@keyframes cr-pulse {
-  0%, 100% { opacity: 1; }
-  50%      { opacity: 0.45; }
-}
-@keyframes cr-spin { to { transform: rotate(360deg); } }
-/* Spins the refresh icon while a manual refresh is in flight. */
-.cr-spin svg { animation: cr-spin 0.8s linear infinite; }
-@media (prefers-reduced-motion: reduce) {
-  .cr-spin svg { animation: none; }
-}
+/* A link in the head of a panel. */
+.cr-link { display: inline-flex; align-items: center; gap: 6px; min-height: 32px; padding: 0; border: 0; background: none; color: var(--cr-brand-500); font: inherit; font-size: 13.5px; font-weight: 600; cursor: pointer; }
+.cr-link:hover { text-decoration: underline; }
 
-.cr-conv-list { min-width: 0; }
+/* A list row: name and value on the first line, two quiet facts below it. */
+.cr-row {
+  width: 100%; display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 2px 14px; align-items: baseline;
+  padding: 12px 0; min-height: 52px; border: 0; border-top: 1px solid var(--cr-line-1);
+  background: none; color: inherit; font: inherit; text-align: left;
+}
+.cr-rows > :first-child, .cr-rows > li:first-child > .cr-row { border-top: 0; }
+.cr-rows { list-style: none; margin: 0; padding: 0; }
+button.cr-row { cursor: pointer; }
+button.cr-row:hover b { color: var(--cr-brand-500); }
+.cr-row b { font-size: 14.5px; font-weight: 650; overflow-wrap: anywhere; }
+.cr-row em { font-style: normal; font-size: 14.5px; font-weight: 650; text-align: right; font-variant-numeric: tabular-nums; }
+.cr-row small { font-size: 13px; color: var(--cr-fg-3); overflow-wrap: anywhere; }
+.cr-row small + small { text-align: right; }
+.cr-row u { grid-column: 1 / -1; height: 6px; margin-top: 6px; border-radius: 3px; background: var(--cr-ink-2); overflow: hidden; }
+.cr-row u i { display: block; height: 100%; border-radius: 3px; background: var(--cr-brand-500); }
+.cr-more { width: 100%; min-height: 46px; margin-top: 10px; border: 0; border-radius: var(--cr-radius-md); background: var(--cr-brand-surf); color: var(--cr-brand-700); font-size: 13.5px; font-weight: 650; cursor: pointer; }
+.cr-more:hover { background: var(--cr-brand-line); }
 
-.cr-conv-row {
-  display: grid;
-  grid-template-columns: 1fr auto;
-  column-gap: 14px;
-  padding: 13px 18px;
-  border-bottom: 1px solid var(--cr-line-1);
-  cursor: pointer;
-  transition: background var(--cr-dur-fast) var(--cr-ease);
-  animation: cr-row-in 320ms var(--cr-ease) both;
-  animation-delay: calc(var(--cr-row-i, 0) * 24ms);
-}
-.cr-conv-row:hover { background: var(--cr-ink-1); }
-.cr-conv-row[aria-current="true"] { background: var(--cr-brand-surf); }
+/* Full-width messages above the page. */
+.cr-bar { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 14px; margin: 0 16px 12px; padding: 10px 12px 10px 18px; border-radius: var(--cr-radius-lg); font-size: 13.5px; line-height: 1.4; min-width: 0; background: var(--cr-brand-surf); color: var(--cr-fg-1); }
+.cr-bar[data-tone="err"] { background: var(--cr-err-surf); color: var(--cr-err-500); }
+.cr-bar[data-tone="warn"] { background: var(--cr-warn-surf); }
+.cr-bar > :first-child { flex: 1 1 260px; min-width: 0; }
+.cr-bar strong { font-weight: 700; }
 
-.cr-conv-meta {
-  display: flex; align-items: center; gap: 8px;
-  font-family: var(--cr-font-mono); font-size: 12px; font-variant-numeric: tabular-nums;
-  color: var(--cr-fg-3); margin-bottom: 6px; min-width: 0;
-}
-.cr-conv-meta-tool {
-  color: var(--cr-row-tool, var(--cr-fg-3)); font-weight: 600;
-  text-transform: uppercase; letter-spacing: 0.05em; font-size: 12px; flex-shrink: 0;
-}
-/* Project leads the meta line — the clearest "where" signal. Brighter and
-   heavier than the rest of the caption, with a folder icon. */
-.cr-conv-meta-path {
-  flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
-  display: inline-flex; align-items: center; gap: 5px;
-  color: var(--cr-fg-1); font-weight: 600; letter-spacing: 0.01em;
-}
-.cr-conv-meta-path svg { flex-shrink: 0; opacity: 0.55; }
-.cr-conv-meta-time { flex-shrink: 0; margin-left: auto; color: var(--cr-fg-3); }
+/* ────────────────────── Top bar ────────────────────── */
+.cr-topbar { height: var(--cr-header-h); flex-shrink: 0; display: flex; align-items: center; gap: 16px; padding: 0 16px; z-index: 50; }
+.cr-topbar-brand { display: flex; align-items: center; gap: 10px; width: calc(var(--cr-sidebar-w) - 16px); min-height: 44px; padding: 0 12px; border: 0; background: none; border-radius: var(--cr-radius-md); font: inherit; text-align: left; cursor: pointer; flex-shrink: 0; }
+.cr-topbar-brand-text { font-size: 15px; font-weight: 750; letter-spacing: -0.02em; color: var(--cr-fg-1); }
+.cr-topbar-search { flex: 1; min-width: 0; max-width: 640px; display: flex; }
+.cr-topbar .cr-field { height: 46px; border-color: transparent; }
+.cr-topbar .cr-field:focus-within { border-color: var(--cr-brand-500); }
+.cr-topbar-actions { display: flex; align-items: center; gap: 6px; margin-left: auto; }
 
-.cr-conv-title {
-  font-size: 14.5px; font-weight: 450; line-height: 1.45; color: var(--cr-fg-1);
-  letter-spacing: -0.005em;
-  display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical;
-  overflow: hidden; word-break: break-word;
-}
-.cr-conv-title-faded {
-  font-style: italic; color: var(--cr-fg-2);
-}
-/* Tiny source badge on the title line — "AI summary" or "raw" */
-.cr-conv-source {
-  margin-left: 10px; font-size: 12px; font-weight: 500; white-space: nowrap;
-  padding: 1px 5px; border-radius: 0; vertical-align: 1px; letter-spacing: 0;
-}
-
-.cr-conv-markers {
-  display: flex; align-items: center; gap: 6px; flex-shrink: 0;
-  margin-top: 20px;
-}
-
-/* Status prefix dot+word */
-.cr-conv-status {
-  display: inline-flex; align-items: center; gap: 6px;
-  font-size: 12px; font-weight: 500; letter-spacing: 0.02em;
-  text-transform: lowercase; color: var(--cr-row-status, var(--cr-fg-3));
-  margin-right: 8px; vertical-align: 1px; white-space: nowrap;
-}
-.cr-conv-status-dot {
-  width: 6px; height: 6px; border-radius: 50%;
-  background: var(--cr-row-status, var(--cr-fg-3)); flex-shrink: 0;
-}
-.cr-conv-status[data-status="in_progress"] .cr-conv-status-dot {
-  animation: cr-pulse 2.4s ease-in-out infinite;
-  box-shadow: none;
-}
-[data-theme="light"] .cr-conv-status[data-status="in_progress"] .cr-conv-status-dot {
-  box-shadow: none;
-}
-
-/* Date divider */
-.cr-conv-divider {
-  display: grid; grid-template-columns: 1fr auto 1fr; align-items: center;
-  column-gap: 14px; padding: 28px 18px 14px;
-  font-family: var(--cr-font-mono); font-size: 12px; letter-spacing: 0.18em;
-  text-transform: uppercase; color: var(--cr-fg-3);
-}
-.cr-conv-divider::before, .cr-conv-divider::after {
-  content: ''; height: 1px; background: var(--cr-line-1);
-}
-.cr-conv-divider:first-child { padding-top: 16px; }
-
-/* Skeleton */
-.cr-conv-skeleton {
-  display: grid; grid-template-columns: 1fr; column-gap: 14px;
-  padding: 13px 18px; border-bottom: 1px solid var(--cr-line-1);
-}
-.cr-conv-skeleton-bar {
-  height: 10px; border-radius: 0;
-  background: linear-gradient(90deg, var(--cr-ink-1) 0%, var(--cr-ink-2) 50%, var(--cr-ink-1) 100%);
-  background-size: 200% 100%;
-  animation: cr-shimmer 1.6s ease-in-out infinite;
-}
-[data-theme="light"] .cr-conv-skeleton-bar {
-  background: linear-gradient(90deg, var(--cr-ink-1) 0%, var(--cr-ink-3) 50%, var(--cr-ink-1) 100%);
-  background-size: 200% 100%;
-}
-[data-theme="light"] .cr-topbar .cr-conv-skeleton-bar {
-  /* dark topbar gradient on light-theme skeleton */
-  background: linear-gradient(90deg, var(--cr-ink-2) 0%, var(--cr-ink-3) 50%, var(--cr-ink-2) 100%);
-  background-size: 200% 100%;
-}
-
-/* Pagination footer */
-.cr-conv-footer {
-  position: sticky; bottom: 0;
-  display: flex; align-items: center; justify-content: space-between; gap: 12px;
-  padding: 10px 18px;
-  border-top: 1px solid var(--cr-line-1);
-  background: linear-gradient(to bottom, transparent, var(--cr-ink-0) 30%);
-  backdrop-filter: blur(8px);
-  font-family: var(--cr-font-mono); font-size: 12px; font-variant-numeric: tabular-nums;
-  color: var(--cr-fg-3); z-index: 1;
-}
-[data-theme="light"] .cr-conv-footer {
-  background: linear-gradient(to bottom, rgba(250,251,252,0), var(--cr-ink-0) 30%);
-}
-.cr-conv-footer-progress {
-  flex: 1; height: 2px; background: var(--cr-line-1); border-radius: 0; overflow: hidden;
-}
-.cr-conv-footer-progress-fill {
-  /* scaleX, not width: animating width relayouts the bar every frame. */
-  height: 100%; width: 100%; background: var(--cr-brand-500);
-  transform-origin: left center;
-  transition: transform 320ms var(--cr-ease);
-}
-
-
-/* ────────────────────── Sidebar ────────────────────── */
-.cr-sidebar {}
-
-/* Tool rail — the sidebar's signature element. A horizontal ribbon of
- * brand-colored pills (one per AI tool) instead of a flat vertical list.
- * Each pill carries the tool's color as a 2px bottom border — the same
- * visual language as the conversation row's tool rail — so the color
- * identity is consistent from filter to row. Active pill fills with the
- * tool's surface tint + brightens the border to 3px; inactive pills are
- * quiet (transparent + thin border). Wraps to 2 rows inside the 240px
- * sidebar, saving ~60px vs the old 6-row vertical list. */
-/* Source filter. Six sources laid out as a uniform 2-column grid so the
- * chips align to a clean rectangle instead of ragged-wrapping. Colour lives
- * in ONE place — a small tool-coloured dot — so the control stays calm; the
- * loud tool colours belong on the conversation rows, not smeared across the
- * filter. Selection is shown by a solid fill + a matching left accent, the
- * same "you are here" language the project rows use. */
-.cr-tool-rail {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 3px;
-  padding: 2px 12px 4px;
-}
-.cr-tool-pill {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  min-width: 0;
-  padding: 6px 9px;
-  font-family: var(--cr-font-sans);
-  font-size: 12px;
-  font-weight: 450;
-  letter-spacing: 0;
-  line-height: 1.2;
-  color: var(--cr-fg-2);
-  background: transparent;
-  border: none;
-  border-radius: 0;
-  cursor: pointer;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  transition: background var(--cr-dur-fast) var(--cr-ease), color var(--cr-dur-fast) var(--cr-ease);
-}
-.cr-tool-pill:hover {
-  background: var(--cr-ink-2);
-  color: var(--cr-fg-1);
-}
-.cr-tool-pill.active {
-  /* Filtering signal = the tool's own colour (surface wash + accent bar +
-   * solid dot). Distinct on purpose from the amber "you are here" of the nav
-   * rail: here the colour answers "which tool", not "where am I". */
-  background: var(--cr-pill-surf, var(--cr-ink-3));
-  color: var(--cr-fg-1);
-  font-weight: 600;
-  box-shadow: inset 2px 0 0 var(--cr-pill-color, var(--cr-brand-500));
-}
-.cr-tool-pill .cr-tool-pill-dot {
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  background: var(--cr-pill-color, var(--cr-fg-3));
-  flex-shrink: 0;
-}
-.cr-tool-pill .cr-tool-pill-label { overflow: hidden; text-overflow: ellipsis; }
-/* No halo. The active pill already carries a fill and an inset rail; a
- * zero-offset coloured glow on top of that is decoration, and this world has
- * no shadows at all. */
-/* "All" pill — neutral (no tool color), uses the brand accent instead */
-.cr-tool-pill.cr-tool-pill-all {
-  --cr-pill-color: var(--cr-brand-500);
-  --cr-pill-surf: var(--cr-brand-surf);
-}
-
-/* Eyebrow labels (SOURCE / RECENT / PROJECTS) — set in the display face
- * (Martian Mono) so the sidebar wears the "intelligence console" identity the
- * tokens promise, instead of a generic uppercase gray. */
-.cr-sidebar-section-label {
-  font-family: var(--cr-font-annot);
-  font-size: 12px; font-weight: 500; color: var(--cr-fg-3);
-  letter-spacing: 0.06em; text-transform: uppercase;
-  padding-left: 8px; margin-bottom: 8px;
-}
-
-/* Divider between rail zones — line-2 (not line-1) so the structure is
- * actually visible against the ink-1 sidebar. */
-.cr-sidebar-divider { height: 1px; background: var(--cr-line-2); margin: 8px 12px 0; }
-
-.cr-sidebar-row {
-  display: flex; align-items: center; gap: 8px;
-  padding: 6px 8px; height: 32px; border-radius: 0; cursor: pointer;
-  color: var(--cr-fg-2); transition: background var(--cr-dur-fast), color var(--cr-dur-fast);
-}
-.cr-sidebar-row:hover { background: var(--cr-ink-2); color: var(--cr-fg-1); }
-.cr-sidebar-row.active {
-  /* The single "you are here" language, shared with .cr-nav-item: amber
-   * left accent + amber surface wash + amber icon. */
-  background: var(--cr-brand-surf);
-  color: var(--cr-fg-1);
-  font-weight: 500;
-  box-shadow: inset 3px 0 0 var(--cr-brand-500);
-}
-.cr-sidebar-row.active .cr-sidebar-row-icon { color: var(--cr-brand-500); }
-.cr-sidebar-row.active .cr-sidebar-row-count { color: var(--cr-fg-1); opacity: 1; }
-
-.cr-sidebar-row-icon { flex-shrink: 0; display: flex; align-items: center; justify-content: center; color: var(--cr-fg-3); }
-.cr-sidebar-row-label { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; }
-.cr-sidebar-row-count { font-size: 12px; color: var(--cr-fg-3); font-variant-numeric: tabular-nums; }
-
-/* Indented sub-row */
-.cr-sidebar-row.indent { height: 28px; padding-top: 4px; padding-bottom: 4px; }
-
-/* ────────────────────── Primary nav rail ──────────────────────
- * The left bar's spine — every destination visible, nothing hidden behind an
- * overflow. Shares its active vocabulary exactly with .cr-sidebar-row so the
- * whole console speaks one "you are here" language: amber left accent bar +
- * brand-surface wash + amber icon. Roomier than a filter row (36px, icon at
- * 18px) because navigation is the primary action, not a detail. */
-.cr-nav { display: flex; flex-direction: column; gap: 2px; padding: 10px 8px 4px; }
-.cr-nav-item {
-  display: flex; align-items: center; gap: 11px; width: 100%;
-  height: 36px; padding: 0 10px; border-radius: 0;
-  background: transparent; border: none;
-  font-family: var(--cr-font-sans); font-size: 13.5px; font-weight: 500;
-  color: var(--cr-fg-2); cursor: pointer; text-align: left;
-  transition: background var(--cr-dur-fast) var(--cr-ease), color var(--cr-dur-fast) var(--cr-ease);
-}
-.cr-nav-item-icon { flex-shrink: 0; display: flex; align-items: center; color: var(--cr-fg-3); transition: color var(--cr-dur-fast) var(--cr-ease); }
-.cr-nav-item-label { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* ────────────────────── Navigation ────────────────────── */
+.cr-sidebar { flex: 0 0 var(--cr-sidebar-w); display: flex; flex-direction: column; overflow: hidden; background: var(--cr-ink-0); }
+.cr-sidebar-scroll { flex: 1; min-height: 0; overflow-y: auto; padding: 0 8px 16px 16px; scrollbar-width: thin; }
+.cr-nav { display: grid; gap: 18px; padding: 4px 0 8px; }
+.cr-nav-group { display: grid; gap: 2px; }
+.cr-nav-item { display: flex; align-items: center; gap: 12px; width: 100%; min-height: 42px; padding: 0 12px; border: 0; border-radius: var(--cr-radius-md); background: none; color: var(--cr-fg-2); font-size: 14px; font-weight: 550; text-align: left; cursor: pointer; transition: background var(--cr-dur-fast) var(--cr-ease), color var(--cr-dur-fast) var(--cr-ease); }
+.cr-nav-item-icon { display: flex; flex-shrink: 0; color: var(--cr-fg-3); }
 .cr-nav-item:hover { background: var(--cr-ink-2); color: var(--cr-fg-1); }
-.cr-nav-item:hover .cr-nav-item-icon { color: var(--cr-fg-2); }
-.cr-nav-item.active {
-  background: var(--cr-brand-surf);
-  color: var(--cr-fg-1);
-  font-weight: 600;
-  box-shadow: inset 3px 0 0 var(--cr-brand-500);
-}
+.cr-nav-item.active { background: var(--cr-ink-1); color: var(--cr-fg-1); font-weight: 700; }
 .cr-nav-item.active .cr-nav-item-icon { color: var(--cr-brand-500); }
-.cr-nav-item:focus-visible { outline: none; box-shadow: var(--cr-focus-ring); }
-.cr-nav-item.active:focus-visible { box-shadow: inset 3px 0 0 var(--cr-brand-500), var(--cr-focus-ring); }
+.cr-sidebar-section { padding: 20px 0 0; }
+.cr-sidebar-section-label { padding: 0 12px; margin: 0 0 4px; font-size: 12.5px; font-weight: 600; color: var(--cr-fg-3); }
+.cr-sidebar-row { display: flex; align-items: center; gap: 9px; width: 100%; min-height: 34px; padding: 0 12px; border-radius: var(--cr-radius-sm); color: var(--cr-fg-2); font-size: 13px; cursor: pointer; transition: background var(--cr-dur-fast) var(--cr-ease); }
+.cr-sidebar-row:hover { background: var(--cr-ink-2); color: var(--cr-fg-1); }
+.cr-sidebar-row.active { background: var(--cr-brand-surf); color: var(--cr-brand-700); font-weight: 650; }
+.cr-sidebar-row-icon { display: flex; align-items: center; justify-content: center; flex-shrink: 0; width: 14px; }
+.cr-sidebar-row-label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cr-sidebar-row-count { font-size: 12.5px; color: var(--cr-fg-3); font-variant-numeric: tabular-nums; }
+.cr-sidebar-row.active .cr-sidebar-row-count { color: inherit; }
+.cr-sidebar-btn { background: none; border: 0; font: inherit; font-size: 13px; color: inherit; text-align: left; cursor: pointer; }
+.cr-sidebar-foot { padding: 6px 8px 14px 16px; }
+.cr-sync { display: flex; align-items: center; gap: 10px; width: 100%; min-height: 42px; padding: 0 14px; border: 0; border-radius: var(--cr-radius-md); background: none; color: var(--cr-fg-3); font-size: 13px; text-align: left; cursor: pointer; }
+.cr-sync:hover { background: var(--cr-ink-2); color: var(--cr-fg-1); }
+.cr-dot { width: 9px; height: 9px; border-radius: 50%; flex-shrink: 0; background: var(--cr-dot, var(--cr-fg-3)); }
 
+.cr-tabbar { display: none; }
 
-/* ────────────────────── Topbar ────────────────────── */
-.cr-topbar {
-  height: var(--cr-header-h); flex-shrink: 0;
-  display: flex; align-items: center;
-  background: var(--cr-ink-0);
-  border-bottom: var(--cr-frame-w) solid var(--cr-frame);
-  padding: 0 16px; gap: 16px; z-index: 50;
-}
-.cr-topbar-brand {
-  display: flex; align-items: center; gap: 8px;
-  min-width: var(--cr-sidebar-w); padding-left: 4px;
-  border-radius: 0;
-  transition: background var(--cr-dur-fast) var(--cr-ease);
-}
-.cr-topbar-brand:hover { background: var(--cr-ink-2); }
-.cr-topbar-brand-text { font-weight: 700; font-size: 14px; color: var(--cr-fg-1); }
-.cr-topbar-search {
-  flex: 1; max-width: 420px; margin: 0 auto;
-  display: flex; align-items: center; gap: 0;
-}
-.cr-topbar-actions { display: flex; align-items: center; gap: 4px; }
+/* ────────────────────── Conversations ────────────────────── */
+@keyframes cr-shimmer { 0% { background-position: -200% 0; } 100% { background-position: 200% 0; } }
+@keyframes cr-pulse { 0%, 100% { opacity: 1; } 50% { opacity: .45; } }
+@keyframes cr-spin { to { transform: rotate(360deg); } }
+.cr-spin svg { animation: cr-spin .8s linear infinite; }
 
-/* Subbar (above conv list) */
-.cr-subbar {
-  height: var(--cr-subbar-h); flex-shrink: 0;
-  display: flex; align-items: center; justify-content: space-between;
-  padding: 0 18px; border-bottom: 1px solid var(--cr-line-2);
-}
+/* The list and the open conversation are two panels side by side. */
+.cr-conv-list { min-width: 0; background: var(--cr-ink-1); border-radius: var(--cr-radius-lg) var(--cr-radius-lg) 0 0; margin: 0 0 0 8px; }
+.conversation-column { background: var(--cr-ink-1); border-radius: var(--cr-radius-lg) var(--cr-radius-lg) 0 0; margin: 0 16px; }
+.cr-split-list > .cr-conv-list, .cr-split-detail .conversation-column { margin: 0; }
+.cr-conv-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; column-gap: 12px; margin: 0 8px; padding: 12px; border-radius: var(--cr-radius-md); cursor: pointer; }
+.cr-conv-row:hover { background: var(--cr-ink-2); }
+.cr-conv-row[aria-current="true"] { background: var(--cr-brand-surf); }
+.cr-conv-meta { display: flex; align-items: center; gap: 8px; min-width: 0; margin-top: 4px; font-size: 13px; color: var(--cr-fg-3); font-variant-numeric: tabular-nums; }
+.cr-conv-meta-tool { flex-shrink: 0; display: inline-flex; align-items: center; gap: 6px; }
+.cr-conv-meta-path { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cr-conv-title { font-size: 14px; font-weight: 600; line-height: 1.35; color: var(--cr-fg-1); display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; word-break: break-word; }
+.cr-conv-title-faded { font-weight: 450; color: var(--cr-fg-2); }
+.cr-conv-status { display: inline-flex; align-items: center; gap: 6px; margin-right: 8px; font-size: 12.5px; font-weight: 600; color: var(--cr-row-status, var(--cr-fg-3)); white-space: nowrap; }
+.cr-conv-divider { padding: 20px 20px 6px; font-size: 13px; font-weight: 650; color: var(--cr-fg-3); }
+.cr-conv-divider:first-child { padding-top: 8px; }
+.cr-conv-skeleton { padding: 14px 20px; }
+.cr-conv-skeleton-bar { height: 12px; border-radius: var(--cr-radius-xs); background: linear-gradient(90deg, var(--cr-ink-2) 0%, var(--cr-ink-3) 50%, var(--cr-ink-2) 100%); background-size: 200% 100%; animation: cr-shimmer 1.6s ease-in-out infinite; }
+.cr-conv-footer { position: sticky; bottom: 0; z-index: 1; display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 20px; background: var(--cr-ink-1); border-top: 1px solid var(--cr-line-1); font-size: 13px; color: var(--cr-fg-3); font-variant-numeric: tabular-nums; }
 
-/* Project-workspace lens bar: scroll horizontally instead of clipping when the
-   5 lenses (Overview/Code/Conversations/Activity/Knowledge) don't fit a phone.
-   Scrollbar hidden — it's a swipe affordance, not a visible track. */
-.cr-lens-bar { -webkit-overflow-scrolling: touch; scrollbar-width: none; overscroll-behavior-x: contain; }
-.cr-lens-bar::-webkit-scrollbar { height: 0; display: none; }
+/* ────────────────────── List and detail ────────────────────── */
+.cr-split { display: flex; flex: 1; gap: 16px; min-height: 0; overflow: hidden; }
+.cr-split-list { flex-shrink: 0; overflow-y: auto; background: var(--cr-ink-1); border-radius: var(--cr-radius-lg) var(--cr-radius-lg) 0 0; }
+.cr-split-detail { flex: 1; min-width: 0; overflow-y: auto; background: var(--cr-ink-1); border-radius: var(--cr-radius-lg) var(--cr-radius-lg) 0 0; }
+/* The list sizes itself for a row layout; in this column wrapper it fills the height. */
+.cr-split-list > .cr-conv-list { flex: 1 1 auto !important; min-height: 0; width: 100% !important; }
+.cr-split-back { display: flex; align-items: center; gap: 8px; width: 100%; min-height: 48px; margin-bottom: 12px; padding: 0 14px; border: 0; background: none; color: var(--cr-brand-500); font: inherit; font-weight: 600; cursor: pointer; }
 
-/* ────────────────────── Split panes (Toolkit / Memory) ────────────────────── */
-.cr-split { display: flex; flex: 1; overflow: hidden; }
-.cr-split-list { flex-shrink: 0; overflow-y: auto; border-right: 1px solid var(--cr-line-2); }
-.cr-split-detail { flex: 1; overflow-y: auto; }
-
-/* Conversations lens (project workspace) reuses <ConversationList>, whose root
-   sizes itself for the row-flex search view with `flex: 0 0 var(--cr-convos-w)`.
-   Inside the *column*-flex .cr-split-list wrapper that same shorthand governs the
-   MAIN axis (height), pinning the whole list to 360px tall — so only ~2 rows show
-   before it scrolls. Reset it to fill the wrapper's height on every viewport; the
-   width still comes from the wrapper (column cross-axis stretch). !important beats
-   the component's inline flex (same shared-in-two-layouts pattern as the viewer
-   override below). On mobile --cr-convos-w is 100%, so this is a no-op there. */
-.cr-split-list > .cr-conv-list { flex: 1 1 auto !important; min-height: 0; }
-.cr-split-back {
-  display: flex; align-items: center; gap: 6px;
-  margin-bottom: 16px; padding: 10px 14px;
-  background: var(--cr-ink-1); border: none; border-bottom: 1px solid var(--cr-line-1);
-  color: var(--cr-fg-1); font: inherit; font-size: 13px; font-weight: 500; cursor: pointer; width: 100%;
-}
-.cr-split-back:active { background: var(--cr-ink-2); }
-
-/* ────────────────────── Page header ────────────────────── */
-.cr-page-header { padding: 24px 20px 20px; border-bottom: 1px solid var(--cr-line-1); }
-.cr-page-header-row { display: flex; align-items: center; gap: 14px; margin-bottom: 6px; }
-.cr-page-header-lead { font-size: 13px; color: var(--cr-fg-2); }
-.cr-page-header-spacer { flex: 1; }
-.cr-page-pad { padding: 20px; }
-
-/* ────────────────────── Dashboard ────────────────────── */
-.cr-dashboard-inner { padding: 40px 20px 64px; max-width: 1024px; margin: 0 auto; }
-.cr-stat-grid-4 { display: grid; grid-template-columns: repeat(4, 1fr); gap: 20px; }
-.cr-stat-grid-2 { display: grid; grid-template-columns: repeat(2, 1fr); gap: 20px; }
-
-/* ────────────────────── Conversation viewer extras ────────────────────── */
-.cr-viewer-tokens {}
-.cr-chip-tools { white-space: nowrap; height: 22px; }
-/* overscroll-behavior-x matters here: without it, swiping the tab strip past
- * its last tab hands the gesture to the browser and navigates back. */
-.cr-segmented-scroll { overflow-x: auto; -webkit-overflow-scrolling: touch; scrollbar-width: none; overscroll-behavior-x: contain; margin-bottom: 20px; }
-.cr-segmented-scroll::-webkit-scrollbar { display: none; }
-
-/* ────────────────────── Conversation message content ──────────────────────
- * Long code/JSON/URLs in rendered messages must never force the whole pane to
- * grow horizontally. Constrain code blocks to scroll within their own box and
- * let prose/inline-code break. Applies on every viewport, not just mobile. */
+/* Long code, JSON and addresses scroll or break inside a message. */
 .message { min-width: 0; }
 .message pre { max-width: 100%; overflow-x: auto; -webkit-overflow-scrolling: touch; overscroll-behavior-x: contain; }
 .message pre code { white-space: pre; }
@@ -1078,353 +512,891 @@ a:hover { text-decoration: underline; }
 .message table { display: block; max-width: 100%; overflow-x: auto; -webkit-overflow-scrolling: touch; overscroll-behavior-x: contain; }
 .message img { max-width: 100%; height: auto; }
 
-/* ────────────────────── Reduced motion ────────────────────── */
-@media (prefers-reduced-motion: reduce) {
-  .cr-conv-row, .cr-conv-skeleton-bar,
-  .cr-conv-status[data-status="in_progress"] .cr-conv-status-dot,
-  .cr-sidebar, .cr-mobile-backdrop, .conversation-column, .cr-split-detail {
-    animation: none !important; transition: none !important;
-  }
-}
+/* ────────────────────── History ────────────────────── */
+.cr-history { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; }
+.cr-history-top { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px 20px; padding: 12px 24px 16px 20px; }
+.cr-history-top h1 { margin: 0; }
+.cr-history-body { flex: 1; min-height: 0; display: flex; }
+.cr-history-item { flex: 1; min-width: 0; overflow-y: auto; }
+.cr-conv-list { flex: 0 0 var(--cr-convos-w); display: flex; flex-direction: column; overflow: hidden; }
+.cr-conv-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 16px 16px 10px 20px; }
+.cr-conv-head h2 { margin: 0; white-space: nowrap; }
+.cr-conv-head h2 small { margin-left: 8px; font-size: 13px; font-weight: 500; letter-spacing: 0; color: var(--cr-fg-3); }
+.cr-conv-scroll { flex: 1; min-height: 0; overflow-y: auto; padding-bottom: 12px; }
+.cr-conv-row { row-gap: 5px; }
+.cr-conv-row > .cr-conv-meta, .cr-conv-snippets, .cr-notes-text { grid-column: 1 / -1; }
+.cr-conv-row > .cr-conv-meta { margin-top: 0; flex-wrap: wrap; row-gap: 4px; }
+.cr-conv-meta-tool .cr-dot { width: 8px; height: 8px; }
+.cr-conv-time { font-size: 13px; line-height: 21px; color: var(--cr-fg-3); white-space: nowrap; font-variant-numeric: tabular-nums; }
+.cr-conv-status { margin: 0; }
+.cr-conv-note { margin: 4px 20px 10px; font-size: 13px; color: var(--cr-fg-3); }
+.cr-conv-note .cr-link { font-size: 13px; min-height: 24px; }
+.cr-conv-empty { padding: 28px 20px; }
+.cr-conv-snippets { display: grid; gap: 6px; margin-top: 4px; }
+.cr-conv-snippets p { margin: 0; padding: 8px 10px; border-radius: var(--cr-radius-sm); background: var(--cr-ink-0); font-size: 13px; line-height: 1.45; color: var(--cr-fg-2); overflow-wrap: anywhere; }
+.cr-conv-snippets small { color: var(--cr-fg-3); font-size: 12.5px; }
+.cr-conv-snippets mark { padding: 0 2px; border-radius: 3px; background: var(--cr-warn-surf); color: var(--cr-fg-1); font-weight: 600; }
+.cr-conv-skeleton { display: grid; gap: 8px; }
+.cr-pick { margin: 0; padding: 25vh 24px 0; text-align: center; color: var(--cr-fg-3); font-size: 14px; }
 
-/* ────────────────────── Mobile (≤ 768px) ────────────────────── */
-@media (min-width: 769px) and (min-height: 501px) {
-  .cr-mobile-only { display: none !important; }
-}
-
+.cr-notes { margin: 0 16px 0 8px; }
+.cr-notes > .cr-split-list { width: 440px; }
+.cr-notes-search { display: flex; gap: 8px; padding: 16px 16px 8px; }
+.cr-notes-search .cr-field { flex: 1; min-width: 0; }
+.cr-notes-types { padding: 0 16px 6px; }
+.cr-notes-text { margin: 0; font-size: 13px; line-height: 1.45; color: var(--cr-fg-2); display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }
+.cr-note-item { max-width: 800px; margin: 0 auto; padding: 28px 32px 80px; }
+.cr-note-item > h2 { margin: 0 0 8px; font-size: 19px; line-height: 1.2; overflow-wrap: anywhere; }
+.cr-note-facts { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 16px; margin: 0 0 24px; font-size: 13px; color: var(--cr-fg-3); }
+.cr-prose { font-size: 14px; line-height: 1.6; overflow-wrap: anywhere; }
+.cr-prose > :first-child { margin-top: 0; }
+.cr-prose h3 { margin: 1.6em 0 .4em; font-size: 15px; }
+.cr-prose blockquote { margin: 1em 0; padding: 12px 16px; border-radius: var(--cr-radius-sm); background: var(--cr-ink-0); color: var(--cr-fg-2); }
 @media (max-width: 768px), (max-height: 500px) {
-  :root { --cr-sidebar-w: 280px; --cr-convos-w: 100%; --cr-header-h: 56px; }
-  .cr-desktop-only { display: none !important; }
-  .app-row { position: relative; }
-  /* Flexbox min-width gotcha: in-flow view panes default to min-width:auto and
-   * refuse to shrink below their content's min-content width, forcing horizontal
-   * overflow that .app-row then clips (cutting off content). Allow them to shrink
-   * to the viewport. The off-canvas sidebar/conversation-column are position:absolute
-   * so they're unaffected. */
+  .cr-history-top { padding: 6px 16px 10px; }
+  .cr-history-top .cr-segmented { width: 100%; }
+  .cr-history-top .cr-segmented button { flex: 1; }
+  .cr-notes { margin: 0; }
+  .cr-note-item { padding: 16px 16px 40px; }
+}
+/* end: History */
+
+/* ────────────────────── One conversation ────────────────────── */
+.cr-cv { flex: 1; min-width: 0; overflow-y: auto; background: none; }
+.cr-cv[data-empty] { background: var(--cr-ink-1); }
+.cr-cv-in { max-width: 1040px; margin: 0 auto; padding: 0 4px 64px; container-type: inline-size; }
+.cr-cv-bar { display: flex; align-items: center; gap: 4px; margin-bottom: 14px; }
+.cr-cv-bar > span { flex: 1; }
+.cr-cv-bar > :first-child { margin-left: -10px; }
+.cr-cv-bar .cr-btn[data-variant="primary"] { margin-left: 6px; }
+.cr-cv-title { margin: 0 0 8px; font-size: 20px; font-weight: 750; line-height: 1.2; letter-spacing: -0.02em; overflow-wrap: anywhere; text-wrap: balance; }
+.cr-cv-where { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 16px; margin-bottom: 16px; font-size: 13px; color: var(--cr-fg-2); }
+.cr-cv-path { overflow-wrap: anywhere; }
+.cr-cv-in > .cr-tabs { margin-bottom: 16px; }
+.cr-cv-command, .cr-cv-confirm { margin: 0 0 16px; padding: 12px 16px; border-radius: var(--cr-radius-md); background: var(--cr-brand-surf); font-size: 13px; overflow-wrap: anywhere; }
+.cr-cv-confirm { background: var(--cr-err-surf); }
+.cr-cv-confirm p { margin: 0 0 8px; max-width: 65ch; }
+.cr-cv-rename { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; }
+.cr-cv-rename input { flex: 1 1 260px; }
+.cr-cv-rename p { flex: 1 0 100%; margin: 0; color: var(--cr-err-500); font-size: 13px; }
+.cr-cv-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+
+.cr-cv-stack { display: grid; gap: 16px; grid-template-columns: minmax(0, 1fr); }
+.cr-cv-stack > * { margin-top: 0 !important; min-width: 0; }
+.cr-cv-grid { display: grid; gap: 16px; align-items: start; grid-template-columns: minmax(0, 1fr); }
+.cr-cv-grid > * { margin-top: 0 !important; }
+@container (min-width: 700px) { .cr-cv-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+.cr-cv-quiet { margin: 0; color: var(--cr-fg-3); font-size: 13.5px; }
+.cr-cv-failed { color: var(--cr-err-500) !important; }
+
+.cr-cv-status { margin: 0; font-size: 22px; font-weight: 750; line-height: 1.15; letter-spacing: -0.025em; }
+.cr-cv-status[data-tone="ok"] { color: var(--cr-ok-500); }
+.cr-cv-status[data-tone="warn"] { color: var(--cr-warn-500); }
+.cr-cv-status[data-tone="err"] { color: var(--cr-err-500); }
+.cr-cv-status[data-tone="info"] { color: var(--cr-info-500); }
+.cr-cv-reason { margin: 4px 0 0; color: var(--cr-fg-2); max-width: 70ch; }
+.cr-cv-reason + .cr-cv-actions { margin: 14px 0 10px; }
+.cr-cv-summary { margin-top: 14px; }
+.cr-cv-summary p { margin: 0; max-width: 72ch; line-height: 1.5; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+.cr-cv-facts { display: grid; grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); gap: 14px 20px; margin-top: 20px; }
+.cr-cv-facts > * { display: flex; flex-direction: column; align-items: flex-start; padding: 0; border: 0; background: none; color: inherit; font: inherit; text-align: left; }
+.cr-cv-facts span { font-size: 13px; color: var(--cr-fg-3); }
+.cr-cv-facts b { font-size: 18px; font-weight: 700; letter-spacing: -0.02em; font-variant-numeric: tabular-nums; }
+.cr-cv-facts small { font-size: 13px; }
+.cr-cv-facts button { cursor: pointer; }
+.cr-cv-facts button b { color: var(--cr-brand-500); }
+.cr-cv-facts button:hover b { text-decoration: underline; text-underline-offset: 4px; }
+.cr-lines { font-variant-numeric: tabular-nums; white-space: nowrap; font-size: 13px; font-weight: 600; }
+.cr-lines ins { color: var(--cr-ok-500); text-decoration: none; }
+.cr-lines del { color: var(--cr-err-500); text-decoration: none; }
+
+.cr-cv-prompts .cr-bars { margin-top: 4px; gap: 3px; }
+.cr-cv-prompts .cr-bars > * { max-width: 34px; }
+.cr-pill { display: inline-flex; align-items: center; gap: 7px; min-height: 36px; padding: 0 13px; border: 0; border-radius: 999px; background: var(--cr-ink-2); color: var(--cr-fg-2); font: inherit; font-size: 13px; font-weight: 550; cursor: pointer; }
+.cr-pill:hover { color: var(--cr-fg-1); }
+.cr-pill i { width: 11px; height: 11px; border-radius: 3px; }
+.cr-pill b { font-weight: 650; font-variant-numeric: tabular-nums; color: var(--cr-fg-1); }
+.cr-pill[aria-pressed="true"] { background: var(--cr-brand-surf); color: var(--cr-brand-700); }
+.cr-pill[aria-pressed="true"] b { color: inherit; }
+.cr-cv-moods, .cr-cv-filters { display: flex; flex-wrap: wrap; gap: 8px; }
+.cr-cv-moods { margin: 14px 0 6px; }
+.cr-cv-filters .cr-pill { background: var(--cr-ink-1); }
+.cr-cv-filters .cr-pill[aria-pressed="true"] { background: var(--cr-brand-line); }
+
+.cr-cv-line { display: block; width: 100%; padding: 11px 0; border: 0; border-top: 1px solid var(--cr-line-1); background: none; color: inherit; font: inherit; text-align: left; }
+.cr-rows > li:first-child > .cr-cv-line { border-top: 0; }
+.cr-cv-line span { display: block; font-size: 14px; line-height: 1.45; overflow-wrap: anywhere; }
+.cr-cv-line small { display: block; margin-top: 2px; font-size: 13px; color: var(--cr-fg-3); overflow-wrap: anywhere; }
+.cr-cv-line .cr-lines { display: inline; font-size: 13px; margin-left: 6px; }
+button.cr-cv-line { cursor: pointer; }
+.cr-cv .cr-plate .cr-rows > li:last-child > * { padding-bottom: 0; }
+.cr-cv .cr-plate .cr-rows > li:last-child > .cr-row { min-height: 0; }
+button.cr-cv-line:hover > span { color: var(--cr-brand-500); }
+
+.cr-cv-kinds { display: flex; gap: 2px; height: 26px; border-radius: var(--cr-radius-xs); overflow: hidden; }
+.cr-cv-kinds i { min-width: 2px; }
+.cr-cv-grid .cr-legend b { font-weight: 550; }
+.cr-cv-pairs { margin: 0; }
+.cr-cv-pairs > div { display: flex; justify-content: space-between; gap: 16px; padding: 10px 0; border-top: 1px solid var(--cr-line-1); }
+.cr-cv-pairs dt { color: var(--cr-fg-2); }
+.cr-cv-pairs dd { margin: 0; font-weight: 650; text-align: right; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+
+.cr-cv-partial { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 16px; padding: 10px 14px; border-radius: var(--cr-radius-md); background: var(--cr-warn-surf); font-size: 13px; }
+.cr-plate .cr-cv-partial { margin-bottom: 10px; }
+.cr-cv-file b { display: flex; align-items: center; gap: 6px; }
+.cr-cv-file b + .cr-lines { text-align: right; }
+.cr-cv-file > small { padding-left: 22px; }
+.cr-cv-file u { display: flex; gap: 1px; }
+.cr-cv-filebody { margin-bottom: 14px; }
+.cr-cv-edits { list-style: none; margin: 10px 0 0; padding: 0; font-size: 13px; }
+.cr-cv-edits button, .cr-cv-edits div { display: flex; gap: 12px; width: 100%; min-height: 32px; align-items: center; padding: 0; border: 0; background: none; color: var(--cr-fg-2); font: inherit; text-align: left; cursor: default; }
+.cr-cv-edits button { cursor: pointer; }
+.cr-cv-edits button:hover b { color: var(--cr-brand-500); }
+.cr-cv-edits b { font-weight: 600; color: var(--cr-fg-1); }
+.cr-cv-edits em { font-style: normal; color: var(--cr-err-500); overflow-wrap: anywhere; }
+.cr-diff { margin: 0; padding: 12px 0; border-radius: var(--cr-radius-md); background: var(--cr-ink-0); font-size: 12px; line-height: 1.6; overflow: auto; max-height: 520px; overscroll-behavior-x: contain; }
+.cr-diff code { display: inline-block; min-width: 100%; }
+.cr-diff span { display: block; padding: 0 14px; white-space: pre; color: var(--cr-fg-2); }
+.cr-diff [data-k="add"] { background: var(--cr-ok-surf); color: var(--cr-ok-500); }
+.cr-diff [data-k="del"] { background: var(--cr-err-surf); color: var(--cr-err-500); }
+.cr-diff [data-k="at"] { color: var(--cr-fg-3); }
+
+.cr-cv-messages { padding: 8px 20px 12px; border-radius: var(--cr-radius-lg); background: var(--cr-ink-1); }
+.cr-cv-messages > .cr-cv-quiet { padding: 16px 0; }
+.message { padding: 16px 0; scroll-margin: 90px; }
+.message-user .cr-msg-in { margin: 0 -10px; padding: 14px 16px; border-radius: var(--cr-radius-md); background: var(--cr-ink-2); }
+.message[data-jumped] .cr-msg-in { outline: 2px solid var(--cr-brand-500); outline-offset: 6px; border-radius: var(--cr-radius-md); }
+.cr-msg-who { display: flex; gap: 10px; align-items: baseline; margin-bottom: 4px; font-size: 13px; }
+.cr-msg-who b { font-weight: 700; }
+.cr-msg-who time { color: var(--cr-fg-3); font-variant-numeric: tabular-nums; }
+.cr-msg-text { font-size: 14px; line-height: 1.6; max-width: 78ch; }
+.cr-msg-text > :first-child { margin-top: 0; }
+.cr-msg-text > :last-child { margin-bottom: 0; }
+.cr-msg-text mark { padding: 0 2px; border-radius: 3px; background: var(--cr-warn-surf); color: var(--cr-warn-500); }
+.cr-msg-think { margin: 4px 0 10px; }
+.cr-msg-think summary { min-height: 32px; display: inline-flex; align-items: center; color: var(--cr-brand-500); font-size: 13px; font-weight: 600; cursor: pointer; }
+.cr-msg-think div { padding: 12px 16px; border-radius: var(--cr-radius-md); background: var(--cr-ink-0); color: var(--cr-fg-2); font-size: 13px; line-height: 1.6; white-space: pre-wrap; overflow-wrap: anywhere; max-width: 78ch; }
+.cr-msg-tools { display: grid; gap: 6px; margin-top: 12px; grid-template-columns: minmax(0, 1fr); }
+.cr-msg-tool { border-radius: var(--cr-radius-md); background: var(--cr-ink-0); overflow: hidden; }
+.cr-msg-tool summary { display: flex; align-items: center; gap: 9px; min-height: 40px; padding: 0 12px; font-size: 13px; cursor: pointer; list-style: none; }
+.cr-msg-tool summary svg { color: var(--cr-fg-3); }
+.cr-msg-tool summary b { font-weight: 650; flex-shrink: 0; }
+.cr-msg-tool summary span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--cr-fg-3); }
+.cr-msg-tool summary em { margin-left: auto; font-style: normal; font-weight: 600; color: var(--cr-err-500); }
+.cr-msg-tool > div { padding: 0 12px 12px; }
+.cr-msg-tool p { margin: 10px 0 4px; font-size: 13px; color: var(--cr-fg-3); }
+.cr-msg-tool .cr-diff { background: none; padding: 0; margin: 0 -12px; border-radius: 0; width: calc(100% + 24px); max-width: none; }
+.message pre .token.punctuation { color: #9D9D9D !important; }
+.cr-row > .cr-lines, .cr-row > .cr-link { justify-self: end; }
+.cr-cv-sub { border-top: 1px solid var(--cr-line-1); }
+.cr-cv-sub summary { padding: 12px 0; cursor: pointer; }
+.cr-cv-sub summary small { display: block; color: var(--cr-fg-3); font-size: 13px; }
+.cr-cv-plan { background: var(--cr-ink-1); border-radius: var(--cr-radius-lg); padding: 14px; }
+.cr-conv-divider { margin: 0; }
+@media (max-width: 768px), (max-height: 500px) {
+  .cr-cv { background: var(--cr-ink-0) !important; }
+  .cr-cv-title { font-size: 18px; }
+  .cr-bar > :first-child { flex-basis: 150px; }
+  .cr-cv-facts { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .cr-cv-prompts .cr-bars { gap: 2px; }
+  .cr-cv-messages { padding: 4px 16px 8px; }
+}
+/* end: One conversation */
+
+/* ────────────────────── Projects ────────────────────── */
+.cr-work-body { padding: 2px 0 18px 22px; }
+.cr-work-body > p { margin: 0 0 12px; max-width: 72ch; color: var(--cr-fg-2); }
+.cr-work-body h3 { margin: 18px 0 4px; }
+.cr-work-body blockquote { margin: 0 0 14px; padding: 12px 16px; border-radius: var(--cr-radius-md); background: var(--cr-ink-2); max-width: 72ch; line-height: 1.5; }
+.cr-work-body .cr-cv-actions { align-items: center; margin-bottom: 10px; }
+.cr-work-prompt summary { min-height: 32px; display: inline-flex; align-items: center; color: var(--cr-brand-500); font-size: 13.5px; font-weight: 600; cursor: pointer; }
+.cr-work-prompt pre, .cr-find-code { margin: 6px 0 10px; padding: 12px 14px; border-radius: var(--cr-radius-md); background: var(--cr-ink-2); font-family: var(--cr-font-mono); font-size: 12.5px; line-height: 1.55; white-space: pre-wrap; overflow-wrap: anywhere; }
+.cr-work-error { color: var(--cr-err-500); font-size: 13px; }
+.cr-work-ok { color: var(--cr-fg-2); font-size: 13px; }
+.cr-work-session small:nth-of-type(1) { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; }
+.cr-work-session > small:last-of-type { text-align: right; }
+.cr-work-session [data-tone="ok"] { color: var(--cr-ok-500); }
+.cr-work-session [data-tone="warn"] { color: var(--cr-warn-500); }
+.cr-work-session [data-tone="err"] { color: var(--cr-err-500); }
+.cr-work-session [data-tone="info"] { color: var(--cr-info-500); }
+
+.cr-find-filters { display: grid; gap: 12px; margin-bottom: 12px; }
+.cr-find-filters .cr-cv-moods { margin: 0; }
+.cr-find-filters .cr-pill:disabled { opacity: .55; cursor: default; }
+.cr-find-more { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+.cr-find-more > .cr-field { flex: 1 1 240px; }
+.cr-select { min-height: 44px; max-width: 100%; padding: 0 34px 0 14px; border: 0; border-radius: var(--cr-radius-md); background: var(--cr-ink-2); color: var(--cr-fg-1); font: inherit; font-size: 13.5px; font-weight: 550; cursor: pointer; appearance: none; background-image: linear-gradient(45deg, transparent 50%, var(--cr-fg-3) 50%), linear-gradient(-45deg, transparent 50%, var(--cr-fg-3) 50%); background-position: right 19px center, right 14px center; background-size: 5px 5px; background-repeat: no-repeat; }
+.cr-find-row { align-items: center; }
+.cr-find-row b, .cr-cv-file b { display: flex; align-items: flex-start; gap: 6px; }
+.cr-find-row b svg, .cr-cv-file b svg { flex-shrink: 0; margin-top: 4px; }
+.cr-find-row > small:first-of-type { padding-left: 22px; }
+.cr-find-row > .cr-chip { justify-self: end; }
+.cr-find-places { list-style: none; margin: 0 0 12px; padding: 0; display: grid; gap: 2px; }
+.cr-find-places button { min-height: 32px; padding: 0; border: 0; background: none; color: var(--cr-brand-500); font: inherit; font-size: 13.5px; font-weight: 550; text-align: left; overflow-wrap: anywhere; cursor: pointer; }
+.cr-find-places button:hover { text-decoration: underline; }
+.cr-find-places code { display: block; color: var(--cr-fg-3); font-size: 12.5px; overflow-wrap: anywhere; }
+
+.cr-proj-tools { margin-bottom: 8px; }
+.cr-proj { grid-template-columns: minmax(0, 1fr) 150px 110px 80px 90px; gap: 4px 20px; align-items: center; min-height: 66px; }
+.cr-proj > span { min-width: 0; }
+.cr-proj > span + span { display: grid; justify-items: end; gap: 2px; }
+.cr-proj-name { display: grid; grid-template-columns: auto minmax(0, 1fr); justify-items: start; align-items: center; gap: 2px 10px; }
+.cr-proj-name small { grid-column: 1 / -1; }
+.cr-proj em { font-size: 14px; line-height: 1.3; }
+.cr-proj-head { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 4px 24px; align-items: end; }
+.cr-proj-head > .cr-btn { grid-column: 1 / -1; justify-self: start; margin-left: -14px; }
+.cr-proj-head h1 { margin: 0; overflow-wrap: anywhere; }
+.cr-proj-head p { margin: 2px 0 0; color: var(--cr-fg-3); overflow-wrap: anywhere; }
+.cr-proj-kind { display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: 4px 12px; max-width: 470px; font-size: 13.5px; color: var(--cr-fg-2); }
+.cr-proj-kind .cr-select { background-color: var(--cr-ink-1); }
+.cr-proj-kind small { flex: 1 0 100%; text-align: right; color: var(--cr-fg-3); font-size: 13px; }
+
+.cr-over { grid-template-columns: minmax(0, 1.45fr) minmax(0, 1fr); }
+.cr-over-foot { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 14px; margin-top: 10px; font-size: 13px; color: var(--cr-fg-2); }
+.cr-over-foot .cr-rows { flex: 1 0 100%; }
+.cr-over-evidence { margin: -4px 0 14px; padding-left: 18px; color: var(--cr-fg-2); font-size: 13px; }
+.cr-over-bar { height: 14px; margin: 16px 0 10px; }
+.cr-over-counts { display: flex; flex-wrap: wrap; gap: 4px 16px; margin: 0 0 14px; font-size: 13px; color: var(--cr-fg-2); }
+.cr-over-counts span { display: inline-flex; align-items: center; gap: 6px; }
+.cr-over-counts i { width: 11px; height: 11px; border-radius: 3px; }
+.cr-over-counts b { color: var(--cr-fg-1); }
+.cr-over-lang { min-height: 0; padding: 9px 0; }
+.cr-over-lang b { font-weight: 550; }
+.cr-over-decided { margin: 0; }
+.cr-over-decided > div { padding: 10px 0; border-top: 1px solid var(--cr-line-1); }
+.cr-over-decided > div:first-child { border-top: 0; padding-top: 0; }
+.cr-over-decided dt { font-size: 13px; color: var(--cr-fg-3); }
+.cr-over-decided dt::first-letter { text-transform: uppercase; }
+.cr-over-decided dd { margin: 0; font-weight: 600; overflow-wrap: anywhere; }
+
+.cr-act { grid-template-columns: minmax(0, 1.45fr) minmax(0, 1fr); }
+.cr-page-in > .cr-segmented { justify-self: start; }
+.cr-act-figs { margin-top: 18px; }
+.cr-act-figs .cr-lines { font-size: 15px; }
+.cr-act-day + .cr-act-day { margin-top: 18px; }
+.cr-act-day h3 { display: flex; justify-content: space-between; gap: 12px; margin: 0; padding-bottom: 4px; }
+.cr-act-day h3 small { font-size: 13px; font-weight: 450; color: var(--cr-fg-3); }
+.cr-act-day .cr-work-session > small:nth-of-type(1) { display: block; text-align: right; }
+.cr-act-day .cr-work-session > small:nth-of-type(2) { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; text-align: left; grid-column: 1 / -1; }
+.cr-act-files { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: 4px 12px; font-size: 13px; color: var(--cr-fg-2); }
+.cr-act-files code { font-size: 12.5px; }
+
+.cr-code-structure { grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr); }
+.cr-code-structure .cr-cv-moods { margin: 0 0 14px; }
+.cr-tabs { position: relative; }
+.cr-graph { position: relative; }
+.cr-graph svg { display: block; }
+.cr-graph-ctl { display: flex; justify-content: flex-end; gap: 6px; }
+.cr-graph-ctl button { min-width: 40px; min-height: 36px; padding: 0 12px; border: 0; border-radius: var(--cr-radius-sm); background: var(--cr-ink-2); color: var(--cr-fg-2); font: inherit; font-size: 13px; font-weight: 600; cursor: pointer; }
+.cr-graph-ctl button:hover { color: var(--cr-fg-1); }
+.cr-code-cycle { margin: 0 0 10px; padding-left: 22px; font-size: 13px; overflow-wrap: anywhere; }
+
+@media (max-width: 900px) {
+  .cr-over, .cr-act, .cr-code-structure { grid-template-columns: minmax(0, 1fr); }
+}
+@media (max-width: 768px) {
+  .cr-proj { grid-template-columns: minmax(0, 1fr) auto; }
+  .cr-proj > span + span { display: flex; align-items: center; gap: 6px; }
+  .cr-proj-health { grid-column: 1; }
+  .cr-proj > .cr-proj-health { justify-content: flex-start; }
+  .cr-proj > .cr-proj-files { display: none; }
+  .cr-proj > .cr-proj-when { grid-column: 2; grid-row: 1; align-self: start; justify-self: end; }
+  .cr-proj > span:nth-child(3) { justify-content: flex-end; }
+  .cr-proj em { font-size: 13px; }
+  .cr-proj-head { grid-template-columns: minmax(0, 1fr); }
+  .cr-proj-kind { justify-content: start; margin-top: 8px; }
+  .cr-proj-kind small { text-align: left; }
+  .cr-work-body { padding-left: 0; }
+  .cr-find-more > .cr-select { flex: 1 1 130px; }
+}
+/* end: Projects */
+
+/* ────────────────────── Tasks ────────────────────── */
+.cr-auto { display: grid; gap: 14px; }
+.cr-page-in > .cr-auto { margin: 0; }
+.cr-auto-bar { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 8px 28px; align-items: center; }
+.cr-auto-bar p { margin: 0; display: grid; }
+.cr-auto-bar p b { font-weight: 650; }
+.cr-auto-bar p small { color: var(--cr-fg-2); font-size: 13px; }
+.cr-switch { display: inline-flex; align-items: center; gap: 12px; min-height: 44px; font-size: 14px; font-weight: 600; cursor: pointer; }
+.cr-switch input { position: absolute; opacity: 0; width: 1px; height: 1px; }
+.cr-switch i { flex-shrink: 0; position: relative; width: 44px; height: 26px; border-radius: 999px; background: var(--cr-fg-3); transition: background .15s; }
+.cr-switch i::after { content: ""; position: absolute; top: 3px; left: 3px; width: 20px; height: 20px; border-radius: 50%; background: var(--cr-ink-1); transition: transform .15s; }
+.cr-switch input:checked + i { background: var(--cr-brand-500); }
+.cr-switch input:checked + i::after { transform: translateX(18px); }
+.cr-switch input:focus-visible + i { outline: 2px solid var(--cr-brand-500); outline-offset: 3px; }
+.cr-switch input:disabled + i { opacity: .5; }
+.cr-auto-form { display: grid; gap: 22px; padding-top: 18px; border-top: 1px solid var(--cr-line-1); }
+.cr-auto-form fieldset { min-width: 0; margin: 0; padding: 0; border: 0; }
+.cr-auto-form legend { padding: 0; font-size: 14px; font-weight: 650; }
+.cr-auto-form .cr-cv-moods { margin: 10px 0 0; }
+.cr-auto-limit { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 16px; font-size: 14px; font-weight: 650; }
+.cr-auto-project { align-items: center; }
+.cr-auto-project > .cr-select { grid-row: 1 / span 2; grid-column: 2; }
+
+.cr-task-new { padding: 8px; border-radius: var(--cr-radius-lg); background: var(--cr-ink-1); }
+.cr-task-new > .cr-field { border-color: transparent; }
+.cr-task-new > .cr-work-error { flex: 1 0 100%; margin: 0; padding: 0 8px 4px; }
+.cr-task-filters .cr-select { background-color: var(--cr-ink-1); }
+.cr-task-under { margin: 8px 4px 0; color: var(--cr-fg-2); font-size: 13px; }
+.cr-task-steps { display: none; }
+
+.cr-board { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 14px; align-items: start; }
+.cr-board-col { min-width: 0; padding: 14px 10px 10px; border-radius: var(--cr-radius-lg); background: var(--cr-ink-2); }
+.cr-board-col[data-over] { background: var(--cr-brand-surf); }
+.cr-board-h { display: flex; justify-content: space-between; margin: 0 6px 10px; font-size: 14px; font-weight: 700; }
+.cr-board-h span { color: var(--cr-fg-2); font-weight: 600; font-variant-numeric: tabular-nums; }
+.cr-board-col > .cr-cv-quiet { margin: 0 6px 6px; color: var(--cr-fg-2); font-size: 13px; }
+.cr-board-cards { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
+.cr-task { width: 100%; display: grid; gap: 8px; justify-items: start; padding: 13px 14px; border: 0; border-radius: var(--cr-radius-md); background: var(--cr-ink-1); color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.cr-task b { font-size: 14px; font-weight: 600; line-height: 1.35; overflow-wrap: anywhere; }
+.cr-task:hover b, .cr-task-row:hover b { color: var(--cr-brand-500); }
+.cr-task-chips { display: inline-flex; gap: 6px; }
+.cr-task-chips:empty { display: none; }
+.cr-task-story { color: var(--cr-fg-2); font-size: 13px; line-height: 1.4; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }
+.cr-task small, .cr-task-row small { display: flex; flex-wrap: wrap; gap: 2px 12px; color: var(--cr-fg-3); font-size: 13px; overflow-wrap: anywhere; }
+.cr-board-list { display: grid; gap: 20px; }
+.cr-board-list > .cr-plate { margin-top: 0; }
+.cr-board-list .cr-board-h { margin: 0 0 4px; font-size: 15.5px; }
+.cr-task-row > .cr-task-story { grid-column: 1 / -1; }
+.cr-task-row > small { grid-column: 1 / -1; }
+
+.cr-task-head > .cr-btn { margin-left: -14px; }
+.cr-task-head h1 { margin: 6px 0 8px; overflow-wrap: anywhere; text-wrap: balance; }
+.cr-task-head .cr-cv-where { margin-bottom: 0; }
+.cr-task-head [data-late] { color: var(--cr-err-500); font-weight: 600; }
+.cr-task-cols { grid-template-columns: minmax(0, 1.7fr) minmax(0, 1fr); }
+.cr-task-text { margin: 0; max-width: 72ch; line-height: 1.55; white-space: pre-wrap; overflow-wrap: anywhere; }
+.cr-task-text + .cr-rows { margin-top: 10px; }
+.cr-task-set { display: grid; gap: 14px; }
+.cr-task-set > p { margin: 0; color: var(--cr-fg-2); }
+.cr-task-set label { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 14px; }
+.cr-task-reason { display: grid; gap: 10px; padding: 14px; border-radius: var(--cr-radius-md); background: var(--cr-ink-2); }
+.cr-task-reason > label { font-weight: 600; }
+.cr-task-reason small { color: var(--cr-fg-2); font-size: 13px; }
+.cr-task-ai .cr-cv-actions { margin: 14px 0 8px; }
+.cr-task-file { border-top: 1px solid var(--cr-line-1); }
+.cr-task-file summary { display: flex; justify-content: space-between; gap: 14px; padding: 13px 0; cursor: pointer; }
+.cr-task-file summary b { font-weight: 600; overflow-wrap: anywhere; }
+.cr-task-files { list-style: none; margin: 10px 0 0; padding: 0; display: grid; gap: 6px; }
+.cr-task-files code, .cr-task-diff h3 { overflow-wrap: anywhere; }
+.cr-task-diff { margin-top: 14px; }
+.cr-task-diff h3 { margin: 0 0 6px; font-size: 13.5px; font-weight: 600; }
+.cr-task-comments { list-style: none; margin: 0 0 14px; padding: 0; display: grid; gap: 14px; }
+.cr-task-comments p { margin: 2px 0 0; max-width: 72ch; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; }
+.cr-task-comments small { color: var(--cr-fg-3); font-size: 13px; }
+.cr-task-add { display: flex; gap: 8px; }
+.cr-task-add > .cr-field { flex: 1; min-width: 0; }
+@media (max-width: 1080px) { .cr-board { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@media (max-width: 900px) { .cr-task-cols { grid-template-columns: minmax(0, 1fr); } }
+@media (max-width: 768px) {
+  .cr-auto-bar { grid-template-columns: minmax(0, 1fr) auto; gap: 2px 12px; }
+  .cr-auto-bar .cr-switch { grid-column: 1 / -1; }
+  .cr-auto:not(:has(.cr-auto-form)) .cr-auto-bar small, .cr-auto:not(:has(.cr-auto-form)) .cr-auto-bar .cr-cv-actions > :not(:last-child) { display: none; }
+  .cr-task-new { flex-wrap: nowrap; }
+  .cr-task-new:has(.cr-select, .cr-work-error) { flex-wrap: wrap; }
+  .cr-task-new > .cr-field { flex: 1 1 160px; min-width: 0; }
+  .cr-auto-bar .cr-switch { flex-direction: row-reverse; justify-content: space-between; }
+  .cr-auto-limit .cr-select, .cr-auto-project > .cr-select { max-width: 170px; }
+  [data-testid="tasks-page"] .cr-page-top .cr-segmented { display: none; }
+  .cr-task-steps { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+  .cr-task-steps .cr-pill { justify-content: space-between; background: var(--cr-ink-1); }
+  .cr-task-steps .cr-pill[aria-pressed="true"] { background: var(--cr-brand-surf); }
+  .cr-board, .cr-board-list { grid-template-columns: minmax(0, 1fr); }
+  .cr-board > section:not([data-current]), .cr-board-list > section:not([data-current]) { display: none; }
+  .cr-board-col { padding: 0; background: none; }
+  .cr-board-h { display: none; }
+  .cr-task-filters > .cr-select { flex: 1 1 130px; }
+  .cr-task-filters > .cr-btn { flex: 1 0 100%; }
+}
+/* end: Tasks */
+
+/* ────────────────────── Decisions ────────────────────── */
+.cr-dec-for { display: flex; align-items: center; gap: 10px; font-size: 13.5px; font-weight: 600; min-width: 0; }
+.cr-dec-for .cr-select { background-color: var(--cr-ink-1); min-width: 190px; }
+.cr-dec { grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr); }
+.cr-dec-row {
+  display: grid; grid-template-columns: 120px 1fr auto; gap: 4px 16px;
+  align-items: baseline; width: 100%; min-height: 52px; padding: 13px 0; text-align: left;
+  font: inherit; color: inherit; background: none; border: 0; border-top: 1px solid var(--cr-line-1); cursor: pointer;
+}
+.cr-rows > li:first-child > .cr-dec-row { border-top: 0; }
+.cr-dec-row > span { color: var(--cr-fg-2); font-size: 13.5px; }
+.cr-dec-row > b { font-size: 14.5px; font-weight: 650; overflow-wrap: anywhere; }
+.cr-dec-row > small { color: var(--cr-fg-3); font-size: 13px; }
+.cr-dec-row:hover > b { color: var(--cr-brand-500); }
+.cr-dec-row > .cr-dec-from { grid-column: 2 / -1; display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; }
+.cr-dec-body { padding-left: 136px; }
+.cr-dec-past { list-style: none; margin: 0 0 14px; padding: 0; display: grid; gap: 6px; }
+.cr-dec-past b { font-weight: 600; }
+.cr-dec-past s { color: var(--cr-fg-2); }
+.cr-dec-past small { color: var(--cr-fg-3); font-size: 13px; }
+.cr-dec-note { margin: 0 0 12px; max-width: 62ch; color: var(--cr-fg-2); }
+.cr-dec-note + .cr-cv-actions { margin-bottom: 8px; }
+.cr-dec-gap > .cr-link { justify-self: end; min-width: 44px; justify-content: flex-end; }
+.cr-dec-gap > small { grid-column: 1 / -1; }
+.cr-dec-form { display: grid; gap: 12px; margin: 4px 0 16px; padding: 14px; border-radius: var(--cr-radius-md); background: var(--cr-ink-2); }
+.cr-dec-form > p { margin: 0; }
+.cr-dec-form label, .cr-fact-add label { display: grid; gap: 5px; font-size: 13px; font-weight: 600; min-width: 0; }
+.cr-dec-form > small { color: var(--cr-fg-2); font-size: 13px; }
+.cr-dec-found { grid-template-columns: minmax(0, 1fr); padding: 14px 0; }
+.cr-dec-found > .cr-cv-actions { margin-top: 6px; }
+.cr-dec-found .cr-select { flex: 0 1 170px; min-width: 0; }
+
+.cr-fact { grid-template-columns: minmax(0, 1fr) auto 150px; gap: 2px 18px; }
+.cr-fact .cr-link { display: inline; min-height: 0; text-align: left; overflow-wrap: anywhere; }
+.cr-fact i { font-style: normal; color: var(--cr-fg-2); }
+.cr-fact [data-ended] { opacity: .75; }
+.cr-fact .cr-fact-act { display: flex; justify-content: flex-end; gap: 16px; }
+.cr-fact > .cr-work-error { grid-column: 1 / -1; margin: 0; }
+.cr-fact-add { display: grid; grid-template-columns: 1fr 1fr 1fr auto; gap: 12px; align-items: end; }
+@media (max-width: 900px) {
+  .cr-dec { grid-template-columns: minmax(0, 1fr); }
+  .cr-fact-add { grid-template-columns: minmax(0, 1fr); }
+}
+@media (max-width: 768px) {
+  .cr-dec-for { width: 100%; }
+  .cr-dec-for .cr-select { flex: 1; }
+  .cr-dec-body { padding-left: 0; }
+  .cr-fact { grid-template-columns: minmax(0, 1fr) auto; padding: 14px 0; }
+  .cr-fact > span:first-child { grid-column: 1 / -1; }
+}
+/* end: Decisions */
+
+/* ────────────────────── Security ────────────────────── */
+.cr-sec { grid-template-columns: minmax(0, 1.6fr) minmax(0, 1fr); }
+.cr-sec code { font-family: var(--cr-font-mono); font-size: 12.5px; }
+.cr-sec-from, .cr-sec-note { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px 16px; margin: 0; }
+.cr-sec-from { color: var(--cr-fg-2); }
+.cr-sec-from b { color: var(--cr-fg-1); }
+.cr-sec-note { margin-bottom: 12px; padding: 4px 14px; min-height: 44px; border-radius: var(--cr-radius-md); background: var(--cr-ink-2); }
+.cr-sec-all { margin-bottom: 6px; }
+.cr-sec-none { display: grid; gap: 12px; justify-items: start; padding: 8px 0; }
+.cr-sec .cr-btn svg { flex-shrink: 0; }
+.cr-sec-warn { color: var(--cr-err-500) !important; font-weight: 600; }
+.cr-sec-live { color: var(--cr-err-500) !important; font-weight: 600; }
+.cr-sec-places { list-style: none; margin: 0 0 10px; padding: 0; display: grid; gap: 12px; }
+.cr-sec-places li { display: grid; gap: 0; }
+.cr-sec-places b { font-weight: 600; overflow-wrap: anywhere; }
+.cr-sec-places small { color: var(--cr-fg-3); font-size: 13px; }
+.cr-sec-places span { display: flex; flex-wrap: wrap; align-items: center; gap: 0 18px; }
+.cr-sec-file { padding: 2px 0 14px; }
+.cr-sec-file p { margin: 0 0 10px; color: var(--cr-fg-2); }
+.cr-sec-file p[role] { margin: 10px 0 0; }
+.cr-sec-rule > small { grid-column: 1 / -1; display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; }
+.cr-sec-rule > code { grid-column: 1 / -1; color: var(--cr-fg-2); overflow-wrap: anywhere; }
+.cr-sec-rule > .cr-link { justify-self: end; }
+.cr-sec-pack { list-style: none; margin: 0; padding: 0; columns: 2; column-gap: 24px; }
+.cr-sec-pack li { padding: 6px 0; break-inside: avoid; overflow-wrap: anywhere; }
+.cr-dec-form .cr-select { background-color: var(--cr-ink-1); }
+.cr-sec-try { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; }
+.cr-sec-try code { margin-right: 8px; padding: 2px 6px; border-radius: var(--cr-radius-xs); background: var(--cr-ink-1); overflow-wrap: anywhere; }
+.cr-textarea { width: 100%; padding: 10px 14px; border: 1px solid var(--cr-line-2); border-radius: var(--cr-radius-sm); background: var(--cr-ink-1); color: var(--cr-fg-1); font: inherit; font-weight: 400; resize: vertical; }
+.cr-dec-form .cr-switch { display: inline-flex; gap: 12px; }
+@media (max-width: 1000px) { .cr-sec { grid-template-columns: minmax(0, 1fr); } }
+@media (max-width: 768px) { .cr-sec-pack { columns: 1; } .cr-textarea { font-size: 14px; } }
+/* end: Security */
+
+/* ────────────────────── Skills and tools ────────────────────── */
+.cr-kit.cr-cols { grid-template-columns: minmax(0, 2.3fr) minmax(0, 1fr); }
+.cr-kit-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
+.cr-kit-head, .cr-kit-row { display: grid; grid-template-columns: minmax(0, 1fr) repeat(var(--cr-kit-n), 82px); align-items: center; }
+.cr-kit-head { padding: 4px 0 8px; border-bottom: 1px solid var(--cr-line-1); color: var(--cr-fg-2); font-size: 13px; font-weight: 600; text-align: center; }
+.cr-kit-row { min-height: 60px; border-top: 1px solid var(--cr-line-1); }
+.cr-rows > li:first-child > .cr-kit-row { border-top: 0; }
+.cr-kit-name { display: grid; gap: 2px; min-width: 0; min-height: 60px; align-content: center; padding: 10px 16px 10px 0; border: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.cr-kit-name b { display: flex; align-items: flex-start; gap: 6px; font-size: 14px; font-weight: 650; overflow-wrap: anywhere; }
+.cr-kit-name b svg { flex-shrink: 0; margin-top: 4px; }
+.cr-kit-name:hover b { color: var(--cr-brand-500); }
+.cr-kit-name small { padding-left: 22px; color: var(--cr-fg-3); font-size: 13px; }
+.cr-kit-about { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cr-kit-about:empty { display: none; }
+.cr-kit-short { display: none; }
+.cr-kit-cell { display: grid; place-items: center; width: 100%; height: 44px; padding: 0; border: 0; background: none; color: var(--cr-fg-3); }
+button.cr-kit-cell { cursor: pointer; }
+.cr-kit-cell > span { display: grid; place-items: center; width: 32px; height: 32px; border-radius: 10px; }
+.cr-kit-cell[data-is="here"] > span { background: var(--cr-ok-surf); color: var(--cr-ok-500); }
+.cr-kit-cell[data-is="absent"] > span { background: var(--cr-ink-2); }
+.cr-kit-cell[data-is="adding"] > span, .cr-kit-cell[data-is="removing"] > span { background: var(--cr-brand-surf); color: var(--cr-brand-700); }
+.cr-kit-cell[data-is="failed"] > span { background: var(--cr-err-surf); color: var(--cr-err-500); }
+button.cr-kit-cell:hover > span { background: var(--cr-brand-500); color: var(--cr-on-brand); }
+.cr-kit-body pre { margin: 0 0 12px; padding: 12px 14px; border-radius: var(--cr-radius-md); background: var(--cr-ink-2); font-family: var(--cr-font-mono); font-size: 12.5px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.cr-kit-places { list-style: none; margin: 0; padding: 0; }
+.cr-kit-places li { display: grid; grid-template-columns: 110px minmax(0, 1fr) auto; gap: 4px 14px; align-items: center; min-height: 44px; }
+.cr-kit-places li > .cr-chip { justify-self: start; }
+.cr-kit-places li > span:nth-child(2) { color: var(--cr-fg-2); font-size: 13px; overflow-wrap: anywhere; }
+.cr-kit-places em { font-style: normal; color: var(--cr-err-500); }
+.cr-kit code { font-family: var(--cr-font-mono); font-size: 12px; color: var(--cr-fg-3); overflow-wrap: anywhere; }
+.cr-kit-ask { grid-column: 1 / -1; }
+.cr-kit-own > small, .cr-kit-own > code { grid-column: 1 / -1; }
+.cr-kit-own > .cr-chip { justify-self: end; }
+.cr-kit-computer > :nth-child(3), .cr-kit-computer > .cr-kit-off { grid-column: 1 / -1; text-align: left; }
+.cr-kit-computer > .cr-kit-off { color: var(--cr-warn-500); }
+.cr-kit-computer > .cr-btn { grid-column: 1 / -1; justify-self: start; margin-top: 8px; min-height: 44px; }
+.cr-kit-change > b { font-size: 13.5px; font-weight: 600; }
+.cr-kit-change > .cr-chip { justify-self: end; }
+@media (max-width: 1160px) { .cr-kit.cr-cols { grid-template-columns: minmax(0, 1fr); } }
+@media (max-width: 768px) {
+  .cr-kit-head, .cr-kit-row > .cr-kit-cell, .cr-kit-about { display: none; }
+  .cr-kit-row { grid-template-columns: minmax(0, 1fr); }
+  .cr-kit-short { display: block; }
+  .cr-kit-name { padding-right: 0; }
+  .cr-kit-places li { grid-template-columns: 100px minmax(0, 1fr) auto; padding: 4px 0; }
+}
+/* end: Skills and tools */
+
+/* ────────────────────── Live sessions ────────────────────── */
+.cr-live li[data-child] { padding-left: 22px; }
+.cr-live-row[aria-pressed="true"] { margin: 0 -12px; padding: 12px; width: calc(100% + 24px); border-radius: var(--cr-radius-md); background: var(--cr-brand-surf); }
+.cr-live-row > .cr-chip { justify-self: end; }
+.cr-live-doing { grid-column: 1 / -1; font-size: 13.5px; color: var(--cr-fg-2); overflow-wrap: anywhere; }
+.cr-row small.cr-live-facts { grid-column: 1 / -1; display: flex; flex-wrap: wrap; align-items: center; gap: 4px 14px; text-align: left; }
+.cr-row small.cr-live-open { color: var(--cr-brand-700); font-weight: 600; }
+.cr-live-none { display: grid; gap: 12px; justify-items: start; }
+.cr-live-say { margin: 0 0 14px; padding: 12px 14px; border-radius: var(--cr-radius-md); background: var(--cr-ink-2); }
+.cr-live-now { margin: 0 0 12px; font-size: 14px; overflow-wrap: anywhere; }
+.cr-live-about { display: grid; grid-template-columns: 90px minmax(0, 1fr); gap: 8px 14px; margin: 0 0 16px; }
+.cr-live-about dt { color: var(--cr-fg-3); }
+.cr-live-about dd { margin: 0; overflow-wrap: anywhere; }
+.cr-live-about .cr-link { min-height: 24px; text-align: left; }
+.cr-live-about dd .cr-link + .cr-link { display: flex; margin-top: 6px; }
+.cr-live-about code { font-family: var(--cr-font-mono); font-size: 12.5px; }
+.cr-live-thread { list-style: none; margin: 0; padding: 0; display: grid; gap: 10px; }
+.cr-live-thread li { padding: 12px 14px; border-radius: var(--cr-radius-md); background: var(--cr-ink-2); }
+.cr-live-thread li[data-out] { background: var(--cr-brand-surf); }
+.cr-live-thread p { margin: 6px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.cr-live-thread small { display: block; margin-top: 6px; color: var(--cr-fg-2); font-size: 13px; }
+.cr-live-who { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; font-size: 13px; overflow-wrap: anywhere; }
+.cr-live-who time { margin-left: auto; color: var(--cr-fg-2); }
+.cr-live-write { display: grid; gap: 8px; justify-items: start; margin-top: 18px; }
+.cr-live-write label { font-weight: 600; }
+.cr-live-write p { margin: 0; }
+@media (max-width: 768px) {
+  .cr-live[data-open] > :first-child { display: none; }
+  .cr-live-about .cr-link { min-height: 44px; }
+}
+/* end: Live sessions */
+
+/* ────────────────────── Team ────────────────────── */
+.cr-team.cr-cols { grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr); }
+.cr-team-who { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; margin-bottom: 8px; }
+.cr-team-who h2 { margin: 0; font-size: 15px; font-weight: 700; overflow-wrap: anywhere; min-width: 0; }
+.cr-team-who > span:last-child { margin-left: auto; color: var(--cr-fg-2); font-size: 13px; }
+.cr-team-now { list-style: none; margin: 0 0 8px; padding: 10px 14px; border-radius: var(--cr-radius-md); background: var(--cr-ink-2); }
+.cr-team-now span { color: var(--cr-fg-2); font-size: 13px; }
+.cr-team-now .cr-link, .cr-team .cr-row b .cr-link { display: inline; text-align: left; overflow-wrap: anywhere; }
+.cr-team .cr-row b .cr-link { font-size: inherit; font-weight: inherit; min-height: 32px; }
+.cr-team-form { display: flex; gap: 8px; margin-top: 14px; }
+.cr-team-form .cr-select { flex: 1; min-width: 0; }
+.cr-team-link { margin: 0 0 12px; padding: 10px 14px; border-radius: var(--cr-radius-md); background: var(--cr-ink-2); }
+.cr-team-link code { font-family: var(--cr-font-mono); font-size: 12.5px; overflow-wrap: anywhere; }
+.cr-team-until { margin: 12px 0 0; color: var(--cr-fg-2); font-size: 13px; }
+@media (max-width: 1000px) { .cr-team.cr-cols { grid-template-columns: minmax(0, 1fr); } }
+@media (max-width: 768px) { .cr-team-now .cr-link, .cr-team .cr-row .cr-link { min-height: 44px; } }
+/* end: Team */
+
+/* ────────────────────── Settings ────────────────────── */
+.cr-set-save { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px 12px; }
+.cr-set-save [role="status"], .cr-set-done { color: var(--cr-ok-500); font-size: 13px; font-weight: 600; }
+.cr-set-done { margin: 12px 0 0; }
+.cr-switch.cr-set-switch { display: flex; justify-content: space-between; padding: 8px 0; border-top: 1px solid var(--cr-line-1); position: relative; }
+.cr-set-switch > span { min-width: 0; overflow-wrap: anywhere; }
+.cr-set-switch small { display: block; margin-top: 2px; color: var(--cr-fg-3); font-size: 13px; font-weight: 400; }
+.cr-plate-b > .cr-set-switch:first-child, .cr-set-group > .cr-set-switch:first-of-type { border-top: 0; }
+.cr-set-group + .cr-set-group { margin-top: 18px; }
+.cr-set-group h3 { margin: 0 0 4px; }
+.cr-set-bar {
+  position: sticky; bottom: 16px; z-index: 5; display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px;
+  margin-top: 16px; padding: 12px 12px 12px 20px; border-radius: var(--cr-radius-lg); background: var(--cr-brand-surf); color: var(--cr-fg-1); font-weight: 600;
+}
+.cr-set-bar span { flex: 1; }
+[data-testid="settings-page"] .cr-plate-b > .cr-set-pick:last-child { margin-bottom: 0; }
+[data-testid="settings-page"] .cr-rows > li:last-child { padding-bottom: 0; }
+.cr-set-row { align-items: center; }
+.cr-set-row b { font-size: 14px; font-weight: 600; }
+.cr-set-row small { grid-column: 1 / -1; }
+.cr-set-ask > * { grid-column: 1 / -1; }
+.cr-set-ask .cr-cv-actions { margin-top: 8px; }
+.cr-set-add { margin-top: 18px; }
+.cr-set-cmd { display: flex; align-items: center; gap: 10px; padding: 8px 8px 8px 14px; border-radius: var(--cr-radius-md); background: var(--cr-ink-2); }
+.cr-set-cmd code { flex: 1; min-width: 0; }
+[data-testid="settings-page"] code { font-family: var(--cr-font-mono); font-size: 12.5px; overflow-wrap: anywhere; }
+.cr-set-pick { width: 100%; margin: 12px 0; }
+.cr-set-warn { margin-top: 12px; padding: 14px 16px; border-radius: var(--cr-radius-md); background: var(--cr-err-surf); }
+.cr-set-warn p { margin: 0 0 12px; }
+.cr-set-agree { display: inline-flex; align-items: center; gap: 10px; min-height: 44px; font-weight: 600; }
+.cr-set-agree input { width: 20px; height: 20px; accent-color: var(--cr-err-500); }
+.cr-set-days { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px; }
+.cr-set-days .cr-field { width: 96px; }
+.cr-set-alert { display: grid; gap: 8px; max-width: 620px; }
+.cr-set-alert label { font-weight: 600; }
+.cr-set-alert .cr-cv-actions { margin-top: 6px; }
+@media (max-width: 768px) {
+  .cr-set-bar { bottom: calc(var(--cr-tabbar-h) + 8px); }
+  .cr-set-bar .cr-btn { min-height: 44px; }
+  .cr-set-save { justify-content: stretch; }
+  .cr-set-save .cr-btn { flex: 1; min-height: 44px; }
+  .cr-set-save [role="status"] { flex: 1 0 100%; }
+}
+/* end: Settings */
+
+/* ────────────────────── Account and computers ────────────────────── */
+.cr-acc-who { display: flex; align-items: center; gap: 14px; }
+.cr-acc-who b, .cr-acc-who span { overflow-wrap: anywhere; }
+.cr-acc-who div > b { display: block; font-size: 15px; }
+.cr-acc-who div > span { color: var(--cr-fg-3); }
+.cr-acc-form { display: grid; gap: 8px; margin-top: 16px; }
+.cr-acc-form > label:not(.cr-set-agree) { font-weight: 600; }
+.cr-acc-form h3 { margin: 10px 0 0; }
+.cr-acc-form .cr-cv-actions { margin-top: 8px; }
+.cr-acc-line { display: flex; gap: 8px; }
+.cr-acc-line > :first-child { flex: 1; min-width: 0; }
+.cr-acc-codes { display: grid; grid-template-columns: repeat(auto-fill, minmax(130px, 1fr)); gap: 6px 16px; margin: 0; padding: 14px; list-style: none; border-radius: var(--cr-radius-md); background: var(--cr-ink-2); }
+.cr-acc-actions { margin-top: 14px; }
+.cr-set-row > span { text-align: right; color: var(--cr-fg-2); }
+.cr-acc-erase { margin-top: 12px; border-top: 1px solid var(--cr-line-1); }
+.cr-acc-more { display: flex; align-items: center; justify-content: space-between; width: 100%; min-height: 48px; padding: 0; border: 0; background: none; color: var(--cr-err-500); font: inherit; font-weight: 600; text-align: left; cursor: pointer; }
+.cr-acc-more::after { content: ''; width: 8px; height: 8px; margin-right: 6px; border: solid currentColor; border-width: 0 2px 2px 0; transform: rotate(45deg); transition: transform 160ms var(--cr-ease); }
+.cr-acc-more[aria-expanded="true"]::after { transform: rotate(-135deg); }
+.cr-acc-erase .cr-acc-form { margin: 0 0 14px; }
+.cr-plans { display: grid; gap: 14px; }
+.cr-plans > .cr-segmented { justify-self: start; }
+.cr-acc-form .cr-acc-line + .cr-dec-note, .cr-acc-line + .cr-dec-note { margin-top: 8px; }
+.cr-plans-grid > :only-child { max-width: 380px; }
+.cr-plans h3 { margin: 8px 0 0; }
+.cr-plans-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 250px), 1fr)); gap: 12px; }
+.cr-plan { display: flex; flex-direction: column; align-items: flex-start; gap: 10px; padding: 18px; border-radius: var(--cr-radius-md); background: var(--cr-ink-0); }
+.cr-plan h4 { margin: 0; font-size: 15px; font-weight: 700; }
+.cr-plan p { margin: 0; color: var(--cr-fg-2); }
+.cr-plan-price b { font-size: 22px; font-weight: 750; letter-spacing: -0.02em; color: var(--cr-fg-1); font-variant-numeric: tabular-nums; }
+.cr-plan .cr-plan-save { color: var(--cr-ok-500); font-size: 13px; font-weight: 600; }
+.cr-plan > .cr-btn { margin-top: auto; width: 100%; }
+.cr-plan-seats { display: flex; align-items: center; gap: 6px; width: 100%; }
+.cr-plan-seats label { flex: 1; font-weight: 600; }
+.cr-plan-seats button { width: 44px; height: 44px; border: 0; border-radius: var(--cr-radius-sm); background: var(--cr-ink-2); color: var(--cr-fg-1); font-size: 16px; cursor: pointer; }
+.cr-plan-seats button:disabled { color: var(--cr-fg-3); cursor: default; }
+.cr-plan-seats input { width: 52px; height: 44px; border: 1px solid var(--cr-line-3, var(--cr-fg-3)); border-radius: var(--cr-radius-sm); background: var(--cr-ink-1); color: var(--cr-fg-1); font: inherit; font-weight: 600; text-align: center; }
+.cr-comp-bad { margin: 0 0 14px; padding: 12px 14px 12px 32px; border-radius: var(--cr-radius-md); background: var(--cr-warn-surf); }
+.cr-comp-bad li + li { margin-top: 6px; }
+.cr-comp-facts { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 14px 24px; margin: 0 0 16px; }
+.cr-comp-facts dt { color: var(--cr-fg-3); font-size: 13px; }
+.cr-comp-facts dd { margin: 2px 0 0; font-weight: 600; overflow-wrap: anywhere; }
+.cr-comp-progress u { display: block; height: 8px; margin-top: 10px; border-radius: var(--cr-radius-xs); background: var(--cr-ink-2); overflow: hidden; }
+.cr-comp-progress i { display: block; height: 100%; border-radius: var(--cr-radius-xs); background: var(--cr-brand-500); }
+.cr-comp-filter { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 16px; margin-bottom: 8px; }
+.cr-steps { display: grid; gap: 18px; margin: 0 0 16px; padding: 0; list-style: none; counter-reset: step; }
+.cr-steps li { position: relative; padding-left: 40px; counter-increment: step; }
+.cr-steps li::before { content: counter(step); position: absolute; left: 0; top: -2px; width: 28px; height: 28px; border-radius: 50%; background: var(--cr-brand-surf); color: var(--cr-brand-500); font-weight: 700; line-height: 28px; text-align: center; }
+.cr-steps b { display: block; }
+.cr-steps p { margin: 4px 0 0; color: var(--cr-fg-2); }
+.cr-steps .cr-set-cmd { margin-top: 8px; }
+.cr-set-cmd code, .cr-connect-token code, .cr-hall code { font-family: var(--cr-font-mono); font-size: 12.5px; overflow-wrap: anywhere; }
+.cr-connect-token { margin-top: 10px; }
+.cr-connect-token p { margin: 0 0 8px; }
+.cr-hall { min-height: 100dvh; box-sizing: border-box; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 22px; padding: 32px 16px; background: var(--cr-ink-0); color: var(--cr-fg-1); }
+.cr-hall-brand { display: inline-flex; align-items: center; gap: 10px; min-height: 44px; color: var(--cr-fg-1); font-size: 15px; font-weight: 700; text-decoration: none; }
+.cr-hall-in { width: 100%; max-width: 440px; box-sizing: border-box; padding: 28px; border-radius: var(--cr-radius-lg); background: var(--cr-ink-1); }
+.cr-hall[data-wide] .cr-hall-in { max-width: 900px; }
+.cr-hall h1 { margin: 0 0 8px; font-size: 20px; font-weight: 750; letter-spacing: -0.02em; line-height: 1.2; text-wrap: balance; }
+.cr-hall-lead { margin: 0 0 20px; color: var(--cr-fg-2); font-size: 14px; line-height: 1.5; }
+.cr-hall .cr-btn[data-size="lg"] { width: 100%; }
+.cr-hall-foot { display: flex; flex-wrap: wrap; justify-content: center; gap: 4px 20px; }
+.cr-code-input input, input.cr-code-input { font-size: 18px; font-weight: 650; letter-spacing: 0.12em; font-variant-numeric: tabular-nums; }
+@media (max-width: 768px) { .cr-hall { justify-content: flex-start; } .cr-hall-in { padding: 22px 18px; } .cr-acc-more { min-height: 52px; } .cr-comp-facts { grid-template-columns: 1fr 1fr; gap: 12px 16px; } }
+@media (prefers-reduced-motion: reduce) { .cr-acc-more::after { transition: none; } }
+/* end: Account and computers */
+
+button.cr-sr-only { color: inherit; }
+/* ────────────────────── Admin and the pages in front of the app ────────────────────── */
+.cr-admin-tools { display: flex; gap: 10px; margin-bottom: 8px; }
+.cr-admin-tools > :first-child { flex: 1; min-width: 0; }
+.cr-admin-rows { margin: 0; padding: 0; list-style: none; }
+.cr-admin-rows li { display: grid; grid-template-columns: minmax(0, 1.1fr) minmax(0, 2fr) auto; align-items: center; gap: 4px 20px; padding: 12px 0; }
+.cr-admin-rows li + li { border-top: 1px solid var(--cr-line-1); }
+.cr-admin-rows b { font-weight: 650; overflow-wrap: anywhere; }
+.cr-admin-rows em { grid-column: 3; font-style: normal; font-weight: 600; font-variant-numeric: tabular-nums; text-align: right; }
+.cr-admin-rows u { grid-column: 2; grid-row: 1; height: 8px; border-radius: var(--cr-radius-xs); background: var(--cr-ink-2); overflow: hidden; }
+.cr-admin-rows i { display: block; height: 100%; border-radius: var(--cr-radius-xs); background: var(--cr-brand-500); }
+.cr-admin-rows small { grid-column: 1 / -1; color: var(--cr-fg-3); font-size: 13px; }
+.cr-admin-rows strong { color: var(--cr-err-500); font-weight: 600; }
+.cr-hall-two { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin: 18px 0 12px; }
+.cr-hall-code { margin: 0; padding: 18px 12px; border-radius: var(--cr-radius-md); background: var(--cr-ink-2); font-size: 22px; font-weight: 750; letter-spacing: 0.08em; line-height: 1.2; text-align: center; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.cr-hall-list { margin: 8px 0 12px; padding-left: 22px; line-height: 1.6; }
+.cr-hall-social { display: grid; gap: 10px; }
+.cr-hall-social > p { margin: 6px 0 0; color: var(--cr-fg-3); text-align: center; }
+.cr-hall-label { display: flex; align-items: center; justify-content: space-between; margin-top: 6px; }
+.cr-hall-label label { font-weight: 600; }
+.cr-hall-more { margin: 14px 0 0; color: var(--cr-fg-2); }
+.cr-hall .cr-acc-form { margin-top: 0; }
+.cr-hall .cr-hall-social + .cr-acc-form { margin-top: 4px; }
+.cr-hall .cr-acc-form > .cr-btn { margin-top: 10px; }
+.cr-hall .cr-acc-form + .cr-dec-note { margin-top: 14px; }
+.cr-hall a.cr-btn, .cr-bar a.cr-btn { display: inline-flex; align-items: center; justify-content: center; box-sizing: border-box; text-decoration: none; }
+.cr-hall .cr-set-cmd { margin-bottom: 14px; }
+.cr-demobar code { font-family: var(--cr-font-mono); font-size: 12.5px; white-space: nowrap; }
+.cr-lic-serial { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px 16px; margin: 0 0 18px; padding: 16px; border-radius: var(--cr-radius-md); background: var(--cr-ink-2); }
+.cr-lic-serial code { font-family: var(--cr-font-mono); font-size: 15.5px; font-weight: 600; overflow-wrap: anywhere; user-select: all; }
+.cr-error-text { margin: 16px 0 0; padding: 12px 14px; border-radius: var(--cr-radius-md); background: var(--cr-ink-2); color: var(--cr-fg-2); font-family: var(--cr-font-mono); font-size: 12.5px; white-space: pre-wrap; overflow-wrap: anywhere; }
+@media (max-width: 768px) {
+  .cr-admin-tools { flex-wrap: wrap; }
+  .cr-admin-tools > :first-child { flex: 1 0 100%; }
+  .cr-admin-tools .cr-select { flex: 1; }
+  .cr-admin-rows li { grid-template-columns: minmax(0, 1fr) auto; }
+  .cr-admin-rows em { grid-column: 2; }
+  .cr-admin-rows u { grid-column: 1 / -1; grid-row: 2; }
+}
+/* end: Admin and the pages in front of the app */
+
+/* ────────────────────── Phone schedules ────────────────────── */
+@media (max-width: 768px) {
+  .cr-schedule .opt { display: none; }
+  .cr-schedule th { white-space: normal; }
+  .cr-schedule td:not(.cmd) { overflow-wrap: anywhere; }
+  .cr-schedule th, .cr-schedule td { padding-right: 12px; }
+  .cr-kbd-hint { display: none !important; }
+  .cr-cols { grid-template-columns: minmax(0, 1fr); }
+}
+/* Below 640px a row that opts in takes the whole width: the name on its own
+ * line, the long text on the next, and the small values beside each other. */
+@media (max-width: 640px) {
+  .cr-schedule.cr-sched-stack,
+  .cr-schedule.cr-sched-stack > tbody { display: block; }
+  .cr-schedule.cr-sched-stack > thead { display: none; }
+  .cr-schedule.cr-sched-stack > caption {
+    display: block; width: 100%; box-sizing: border-box;
+  }
+  .cr-schedule.cr-sched-stack > tbody > tr {
+    display: flex; flex-wrap: wrap; align-items: baseline;
+    gap: 3px 14px; padding: 14px 0; border-top: 1px solid var(--cr-line-1);
+  }
+  .cr-schedule.cr-sched-stack > tbody > tr:first-child { border-top: 0; padding-top: 0; }
+  .cr-schedule.cr-sched-stack > tbody > tr > td {
+    display: block; flex: 0 1 auto; width: auto; max-width: 100%;
+    padding: 0; border: 0; text-align: left;
+    white-space: normal; overflow-wrap: anywhere;
+  }
+  .cr-schedule.cr-sched-stack > tbody > tr > td.pn,
+  .cr-schedule.cr-sched-stack > tbody > tr > td.wide { flex: 1 1 100%; padding-right: 0; }
+  .cr-schedule.cr-sched-stack > tbody > tr > td.cmd { flex: 1 1 100%; white-space: pre-wrap; }
+  .cr-schedule.cr-sched-stack > tbody > tr > td.rt { font-size: 13px; color: var(--cr-fg-3); }
+  .cr-schedule.cr-sched-stack > tbody > tr > td.rt::before,
+  .cr-schedule.cr-sched-stack > tbody > tr > td.val::before {
+    content: attr(data-label) " "; font-size: 13px; font-weight: 400; color: var(--cr-fg-3);
+  }
+  .cr-schedule.cr-sched-stack > tbody > tr > td.val { font-size: 13px; }
+  .cr-schedule.cr-sched-stack > tbody > tr.empty { display: block; }
+}
+/* On a phone the area and the date share the first line of a decision. */
+@media (max-width: 640px) {
+  .cr-dec-row { grid-template-columns: 1fr auto; gap: 4px 10px; }
+  .cr-dec-row > :nth-child(1) { grid-area: 1 / 1; }
+  .cr-dec-row > :nth-child(3) { grid-area: 1 / 2; justify-self: end; }
+  .cr-dec-row > :nth-child(2) { grid-area: 2 / 1 / 3 / 3; }
+  .cr-dec-row > :nth-child(4) { grid-area: 3 / 1 / 4 / 3; }
+}
+
+@media (min-width: 769px) and (min-height: 501px) { .cr-mobile-only { display: none !important; } }
+
+/* ────────────────────── Phone (≤ 768px, or a short landscape) ────────────────────── */
+@media (max-width: 768px), (max-height: 500px) {
+  :root { --cr-sidebar-w: 300px; --cr-convos-w: 100%; --cr-header-h: 62px; --cr-tabbar-h: calc(62px + env(safe-area-inset-bottom)); }
+  h1 { font-size: 20px; }
+  .cr-big { font-size: 40px; }
+  .cr-bars { gap: 4px; }
+  .app { padding-bottom: var(--cr-tabbar-h); }
+  .app:not(:has(.cr-tabbar)) { padding-bottom: 0; }
+  .app-row { position: relative; flex-direction: column; }
+  /* A pane may shrink to the screen; the drawer is positioned and stays out of it. */
   .app-row > * { min-width: 0 !important; }
 
-  .cr-topbar {
-    padding: 0 12px !important; gap: 8px !important;
-    /* keep the topbar clear of the notch in landscape */
-    padding-left: max(12px, env(safe-area-inset-left)) !important;
-    padding-right: max(12px, env(safe-area-inset-right)) !important;
-  }
-  /* lens bar: tighter gutters + clear the notch in landscape */
-  .cr-lens-bar {
-    padding-left: max(12px, env(safe-area-inset-left)) !important;
-    padding-right: max(12px, env(safe-area-inset-right)) !important;
-  }
-  /* keep fixed footers/lists clear of the home indicator */
-  .cr-conv-footer { padding-bottom: max(10px, env(safe-area-inset-bottom)) !important; }
-  .conversation-column > div:first-child { padding-bottom: max(96px, calc(96px + env(safe-area-inset-bottom))) !important; }
-  .cr-topbar-brand-text { display: none !important; }
-  .cr-topbar-search { flex: 1 !important; margin: 0 !important; max-width: none !important; }
-  .cr-topbar-search-btn { display: none !important; }
-  .cr-topbar-actions .cr-topbar-action-refresh,
-  .cr-topbar-actions .cr-topbar-action-theme { display: none !important; }
+  .cr-topbar { gap: 8px; padding: 0 max(16px, env(safe-area-inset-right)) 0 max(16px, env(safe-area-inset-left)); }
+  .cr-topbar-brand, .cr-topbar-plan, .cr-topbar-action-refresh { display: none !important; }
+  .cr-topbar-search { max-width: none; }
 
-  /* The plan chip and the sync chip leave the phone top bar.
-   *
-   * "Enterprise" and "synced 3h ago" are ~200px of the 390 available, so the
-   * avatar was pushed past the right edge and clipped on every single view —
-   * the one control that opens the account menu. Neither fact is lost: the
-   * plan is on the Account page and the sync time sits in the sidebar footer,
-   * a tap away in the drawer. */
-  .cr-topbar-plan,
-  .cr-topbar-sync { display: none !important; }
-  /* Whatever remains must not be the thing that shrinks. */
-  .cr-topbar-actions { flex: 0 0 auto !important; }
-  .cr-topbar-actions > * { flex: 0 0 auto !important; }
-  .cr-topbar-brand { min-width: 0 !important; padding: 0 !important; margin: 0 !important; gap: 0 !important; }
-  .cr-topbar-brand-logo { display: none !important; }
-
-  /* The Sessions / Notes toggle lies ACROSS the top, not beside the list.
-   *
-   * It is a direct flex child of .app-row, so on a phone it became a 156px
-   * column next to a 234px list: 40% of the viewport for one control, the
-   * label clipped to "Notes &", and every row of the list wrapped to three
-   * lines. Wrapping the row lets it take a line of its own and gives the list
-   * the full width back. */
-  /* Stack them in a COLUMN. Wrapping the row put the facet on its own line and
-   * gave the list the full width, but it also made the list overflow .app-row —
-   * which is overflow:hidden. The list stopped being its own scroll container,
-   * so 9,723px of conversations sat in a 532px box with no way down: four rows
-   * visible and a finger that does nothing. (scrollTop still moves on an
-   * overflow:hidden element, which is why a programmatic scroll check passed.)
-   *
-   * A column gives the same result the wrap was after — toggle above, list
-   * below, both full width — while leaving the list a flex child that can
-   * shrink and scroll inside the row. */
-  .app-row { flex-direction: column; }
-  .cr-conv-facet { flex: 0 0 auto !important; width: 100% !important; }
-  .cr-conv-list { flex: 1 1 auto !important; min-height: 0 !important; width: 100% !important; }
+  .cr-tabbar {
+    position: fixed; inset: auto 0 0 0; z-index: 60; display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr);
+    height: var(--cr-tabbar-h); padding: 4px max(6px, env(safe-area-inset-right)) env(safe-area-inset-bottom) max(6px, env(safe-area-inset-left));
+    background: var(--cr-ink-1); border-top: 1px solid var(--cr-line-1);
+  }
+  .cr-tabbar button { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px; min-width: 0; padding: 0; border: 0; background: none; color: var(--cr-fg-3); font-size: 12px; font-weight: 600; cursor: pointer; border-radius: var(--cr-radius-md); }
+  .cr-tabbar button[aria-current="page"], .cr-tabbar button[aria-expanded="true"] { color: var(--cr-brand-500); }
 
   .cr-sidebar {
-    position: absolute !important; top: 0; left: 0; bottom: 0;
-    z-index: 40; width: var(--cr-sidebar-w); max-width: 86vw;
-    transform: translateX(-100%); transition: transform 220ms var(--cr-ease);
-    background: var(--cr-ink-0);
-    border-right: var(--cr-frame-w) solid var(--cr-frame);
+    position: fixed !important; inset: 0 auto var(--cr-tabbar-h) 0; z-index: 56; width: var(--cr-sidebar-w); max-width: 86vw;
+    padding-top: 14px; visibility: hidden; transform: translateX(-100%);
+    transition: transform 240ms var(--cr-ease), visibility 0s 240ms;
   }
-  .app[data-mobile-sidebar-open="true"] .cr-sidebar { transform: translateX(0); }
-
-  .cr-mobile-backdrop {
-    display: block; position: absolute; inset: 0;
-    background: rgba(0,0,0,0.5); z-index: 35; opacity: 0; pointer-events: none;
-    transition: opacity 220ms var(--cr-ease);
-  }
+  .cr-nav-item { min-height: 48px; }
+  .app[data-mobile-sidebar-open="true"] .cr-sidebar { transform: none; visibility: visible; transition: transform 240ms var(--cr-ease); }
+  .cr-mobile-backdrop { position: fixed; inset: 0 0 var(--cr-tabbar-h) 0; z-index: 55; background: rgb(10 11 16 / .5); opacity: 0; pointer-events: none; transition: opacity 200ms var(--cr-ease); }
   .app[data-mobile-sidebar-open="true"] .cr-mobile-backdrop { opacity: 1; pointer-events: auto; }
-  [data-theme="light"] .cr-mobile-backdrop { background: rgba(20,24,30,0.4); }
 
-  .cr-conv-list, .conversation-column { flex: 1 1 100% !important; width: 100% !important; min-width: 0; border-right: none !important; }
+  .cr-bar { margin: 0 12px 10px; padding-left: 16px; }
+  .cr-page-in { padding: 6px 12px 32px !important; gap: 14px; }
+  .cr-cols, .cr-cols > * { gap: 14px; }
+  .cr-page-in > .cr-page-top { padding-left: 6px; padding-right: 6px; }
+  .cr-page-top .cr-segmented { width: 100%; }
+  .cr-page-top .cr-segmented button { flex: 1; padding: 0 6px; }
+  .cr-plate, .cr-sched { padding: 18px 16px; }
+  .cr-conv-list { flex: 1 1 auto !important; min-height: 0 !important; width: 100% !important; margin: 0; }
   .conversation-column {
-    position: absolute !important; inset: 0; z-index: 20;
+    position: absolute !important; inset: 0; z-index: 20; margin: 0; border-radius: 0; width: 100% !important;
     transform: translateX(100%); transition: transform 240ms var(--cr-ease);
   }
-  .app[data-has-selection="true"] .conversation-column { transform: translateX(0); }
+  .app[data-has-selection="true"] .conversation-column { transform: none; }
   .app:not([data-has-selection="true"]) .conversation-column { display: none !important; }
-
-  .conversation-column > div:first-child { padding: 12px 14px 96px !important; }
-  .conversation-column h1 { font-size: 16px !important; line-height: 1.3 !important; margin-bottom: 6px !important; -webkit-line-clamp: 3; display: -webkit-box; -webkit-box-orient: vertical; overflow: hidden; }
-  .conversation-column > div:first-child > div:first-child { margin-bottom: 8px !important; }
-  .conversation-column h1 + div { margin-bottom: 12px !important; }
-  .cr-viewer-tokens { display: none !important; }
-  .cr-chip-tools { white-space: normal !important; height: auto !important; min-height: 22px; padding: 4px 8px !important; line-height: 1.5 !important; word-break: break-word; max-width: 100%; }
-
-  .cr-conv-row { padding: 12px 14px !important; column-gap: 12px !important; }
-  .cr-conv-meta { font-size: 12px !important; gap: 8px !important; }
-  .cr-conv-meta-time { margin-left: auto; }
-  .cr-conv-title { font-size: 14px !important; -webkit-line-clamp: 3 !important; }
-  .cr-conv-divider { padding: 20px 14px 10px !important; }
-  .cr-conv-footer { padding: 10px 14px !important; }
-  .cr-subbar { padding: 0 12px !important; }
-
-  .cr-page-header { padding: 16px 14px 10px !important; }
-  .cr-page-header-row { flex-direction: column !important; align-items: stretch !important; gap: 8px !important; }
-  .cr-page-header-row > h1, .cr-page-header-row > h2 { font-size: 18px !important; }
-  .cr-page-header-lead { font-size: 12px !important; }
-  .cr-page-header-spacer { display: none !important; }
-  .cr-page-pad { padding: 16px 14px !important; }
+  .conversation-column > div:first-child { padding: 12px 16px 40px !important; }
+  .conversation-column h1 { font-size: 18px !important; line-height: 1.25 !important; -webkit-line-clamp: 3; display: -webkit-box; -webkit-box-orient: vertical; overflow: hidden; }
+  .cr-conv-title { -webkit-line-clamp: 3; }
 
   .cr-split { position: relative; }
-  .cr-split-list { width: 100% !important; flex: 1 1 auto !important; border-right: none !important; }
+  .cr-split-list { width: 100% !important; flex: 1 1 auto !important; }
   .cr-split-detail {
-    /* height from dvh rather than bottom:0. A fixed bottom:0 resolves against
-     * the LARGE visual viewport in iOS Safari, so the foot of the pane sits
-     * behind the URL bar; .app is sized in dvh, and these must agree. */
-    position: fixed; top: var(--cr-header-h); left: 0; right: 0;
-    height: calc(100dvh - var(--cr-header-h));
-    z-index: 30; overflow-y: auto; -webkit-overflow-scrolling: touch;
-    background: var(--cr-ink-0);
-    transform: translateX(100%); transition: transform 220ms var(--cr-ease);
+    position: fixed; inset: var(--cr-header-h) 0 var(--cr-tabbar-h) 0; z-index: 30; border-radius: 0;
+    -webkit-overflow-scrolling: touch; visibility: hidden;
+    transform: translateX(100%); transition: transform 240ms var(--cr-ease), visibility 0s 240ms;
   }
-  .cr-split[data-has-selection="true"] .cr-split-detail { transform: translateX(0); }
+  .cr-split[data-has-selection="true"] .cr-split-detail { transform: none; visibility: visible; transition: transform 240ms var(--cr-ease); }
   .cr-split[data-has-selection="true"] .cr-split-list { pointer-events: none; visibility: hidden; }
-
-  /* ConversationViewer reused inside a master/detail split (project workspace
-     Conversations lens): the global .conversation-column off-canvas rules are
-     scoped to the top-level search view via .app[data-has-selection], which the
-     workspace never sets — so the viewer was display:none'd and conversations
-     vanished on mobile. Inside .cr-split the .cr-split-detail does the sliding,
-     so reset the viewer to simply fill the detail pane. Selector carries the
-     leading .app to outrank the global rules' specificity. */
+  /* Inside a split the detail pane slides, so the viewer fills it. */
   .app .cr-split-detail .conversation-column {
-    position: static !important; inset: auto !important; z-index: auto !important;
-    transform: none !important; display: flex !important; flex-direction: column !important;
-    flex: 1 1 auto !important; min-height: 0; width: 100% !important;
+    position: static !important; inset: auto !important; transform: none !important;
+    display: flex !important; flex-direction: column !important; flex: 1 1 auto !important; min-height: 0; width: 100% !important;
   }
-
-  .cr-dashboard-inner { padding: 20px 14px 64px !important; }
-  .cr-stat-grid-4 { grid-template-columns: repeat(2, 1fr) !important; gap: 16px !important; }
-  .cr-stat-grid-2 { grid-template-columns: 1fr !important; }
-
-  /* Responsive grid utilities — these win over inline `gridTemplateColumns`
-   * because inline styles lose to author `!important`. Tag any fixed
-   * multi-column grid with one of these so it reflows on phones. */
-  .cr-stack-mobile { grid-template-columns: 1fr !important; }
-  .cr-cols2-mobile { grid-template-columns: repeat(2, 1fr) !important; }
-  /* Let dense flex header/toolbar rows wrap instead of crushing their children. */
-  .cr-wrap-mobile { flex-wrap: wrap !important; }
-  .cr-wrap-mobile > * { min-width: 0; }
-  /* Stat-card groups: flex-wrap alone leaves a ragged last row, so lay them
-   * out 2-up. See .cr-statwrap below for why this is display:contents on
-   * desktop. */
-  .cr-statwrap { display: grid !important; grid-template-columns: 1fr 1fr; gap: 10px; width: 100%; }
-  .cr-statwrap > * { min-width: 0 !important; }
-  /* In a wrapped action row, the title claims the whole first line so the
-   * action buttons drop below it instead of starving it to an ellipsis. */
-  .cr-donext-title {
-    flex: 1 0 100% !important; white-space: normal !important;
-    overflow: visible !important; text-overflow: clip !important; margin-bottom: 2px;
-  }
-  /* Desktop gutters are set as inline styles all over the app, which no plain
-   * rule can override — but !important beats an inline declaration. Tag any
-   * scrolling page container with this and it stops spending 64-80px of a
-   * 375px screen on empty margin. Only the horizontal sides are touched, so
-   * each view keeps its own vertical rhythm. */
-  /* max(…, env(…)) like the other gutter rules in this file: the enclosing
-   * query matches landscape phones too, where the notch is at the side. */
-  .cr-pad-mobile {
-    padding-left: max(14px, env(safe-area-inset-left)) !important;
-    padding-right: max(14px, env(safe-area-inset-right)) !important;
-  }
-
-  /* Generic guard: nothing inside the app may force horizontal scroll.
-   * Tables are excluded on purpose — see .cr-tablescroll. */
   img, svg, canvas, video, table, pre { max-width: 100%; }
-
-  h1 { font-size: 20px; }
-  h2 { font-size: 18px; }
-
-  .cr-conv-list, .conversation-column, .cr-sidebar > div { -webkit-overflow-scrolling: touch; }
 }
 
-/* ── Mobile-safe utilities, all viewports ───────────────────────────────── */
+/* ────────────────────── Utilities ────────────────────── */
+.cr-hscroll { overflow-x: auto; -webkit-overflow-scrolling: touch; overscroll-behavior-x: contain; }
+/* The first column of a wide table stays in view; its ground hides the columns
+ * that scroll under it. */
 
-/* Data tables must scroll, not crush. The generic `table { max-width: 100% }`
- * guard in the mobile block is correct for prose but wrong for data grids: it
- * forces columns below their min-content instead of letting the table scroll,
- * so a 6-column table becomes a column of shredded 2-character words. Wrap
- * data tables in this and they keep their natural width and scroll inside it. */
-.cr-tablescroll {
-  overflow-x: auto; -webkit-overflow-scrolling: touch; overscroll-behavior-x: contain;
-}
-.cr-tablescroll > table { max-width: none; }
-
-/* Transparent on desktop — the children stay direct flex items of the row
- * above, so nothing about the desktop layout changes — and a real grid
- * container on mobile (see the mobile block). */
-.cr-statwrap { display: contents; }
-
-/* Any horizontal scroller: momentum on iOS, and never let an overscroll at the
- * end of the strip turn into a browser back-navigation. */
-.cr-hscroll {
-  overflow-x: auto; -webkit-overflow-scrolling: touch; overscroll-behavior-x: contain;
-}
-
-/* Row-label column that survives a sideways scroll in a wide data table.
- *
- * z-index 1, not 2: a sticky <thead> sits at z-index 1 in the same stacking
- * context, and at 2 the body's row labels painted OVER the header as soon as
- * the matrix was tall enough to scroll vertically. The header is lifted to 3 at
- * its own site; this only has to beat the ordinary cells, which are auto.
- *
- * The background is required — a sticky cell scrolls over its neighbours, so
- * without one the columns underneath show through it. It is a variable so the
- * cell can match whatever surface hosts the table; the default suits a panel on
- * --cr-ink-1. */
-.cr-sticky-col {
-  position: sticky; left: 0; z-index: 1;
-  background: var(--cr-sticky-col-bg, var(--cr-ink-1));
-}
-
-@media (max-width: 480px) {
-  :root { --cr-header-h: 52px; }
-  .cr-topbar { padding: 0 8px !important; }
-  .cr-conv-row { padding: 11px 12px !important; }
-  .cr-conv-title { font-size: 13.5px !important; }
-  .cr-topbar-search input::placeholder { font-size: 13px; }
-}
-
-/* Touch targets — 44px is the iOS/Material minimum for reliable tapping. */
 @media (pointer: coarse) {
-  .cr-sidebar-row, .cr-sidebar [role="button"], .cr-sidebar a,
-  .cr-conv-row, .cr-split-back, .cr-split-list > div[role="button"] { min-height: 44px; }
+  .cr-sidebar-row, .cr-sidebar a, .cr-conv-row, .cr-btn, .cr-btn[data-size="sm"], .cr-segmented button, .cr-segmented[data-size="sm"] button, .cr-pill { min-height: 44px; }
+  .cr-graph-ctl button { min-height: 44px !important; min-width: 44px !important; }
+}
+/* Each control answers a pointer at 24px or more (WCAG 2.5.8). */
+button, [role="button"], summary, select, input[type="checkbox"], input[type="radio"] { min-height: 24px; }
+input[type="checkbox"], input[type="radio"] { inline-size: 22px; block-size: 22px; min-width: 22px; margin: 1px; }
 
-  /* The segmented controls, graph zoom buttons and in-table action buttons are
-   * 24-32px tall, which is a coin-flip to hit with a thumb. Grow the box, not
-   * the type, so the type scale is untouched. The !important on .cr-segmented
-   * is required: its height is an inline style. */
-  .cr-segmented { height: 44px !important; }
-  .cr-segmented button { min-height: 38px; }
-  .cr-graph-ctl button { min-height: 44px !important; min-width: 34px !important; }
-  .cr-tablescroll button { min-height: 38px; }
-  /* Filter/label pills sit at 3px vertical padding — about 19px tall. */
-  .cr-pill { min-height: 38px; padding-left: 14px !important; padding-right: 14px !important; }
-}
+.cr-skip { position: absolute; left: -9999px; top: 8px; z-index: 100; padding: 12px 18px; border-radius: var(--cr-radius-md); background: var(--cr-brand-500); color: var(--cr-on-brand); font-weight: 600; }
+.cr-skip:focus { left: 8px; }
+.cr-sr-only { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; border: 0; }
 
-/* Present to a screen reader, absent to the eye.
- *
- * Every view is a <main> with its own <h1> naming the page. Eight of eleven
- * rendered no h1 at all and Overview rendered two, so a screen-reader user
- * moving by heading could not tell which page they had landed on — and the
- * visible designs do not all want a title band. This carries the name without
- * changing any of them.
- *
- * Not `display:none` and not `visibility:hidden`: both remove the element from
- * the accessibility tree, which is the opposite of the point. */
-.cr-skip {
-  position: absolute; left: -9999px; top: 0; z-index: 100;
-  background: var(--cr-brand-500); color: var(--cr-on-brand);
-  padding: 10px 16px; font-weight: 600; font-size: 13px; text-decoration: none;
-}
-.cr-skip:focus { left: 0; }
-.cr-nav-group { display: flex; flex-direction: column; gap: 1px; margin-bottom: 8px; }
-.cr-nav-group:last-child { margin-bottom: 0; }
-.cr-nav-group-label { padding: 8px 12px 2px; margin: 0; }
-.cr-sidebar-btn {
-  background: transparent; border: 0; font: inherit; color: inherit;
-  text-align: left; width: 100%; cursor: pointer;
-}
-.cr-sidebar-btn:focus-visible { outline: 2px solid var(--cr-brand-500); outline-offset: -2px; }
-.cr-sr-only {
-  position: absolute;
-  width: 1px;
-  height: 1px;
-  margin: -1px;
-  padding: 0;
-  overflow: hidden;
-  clip-path: inset(50%);
-  white-space: nowrap;
-  border: 0;
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: .01ms !important; animation-iteration-count: 1 !important; transition-duration: .01ms !important; }
 }
 
-/* WCAG 2.5.8 — every control answers a pointer at 24px.
- *
- * Measured on a phone against the shipped build: the Security list alone had
- * 935 of its 957 controls under the threshold. "Mark rotated", "Not a secret"
- * and "Rotate" render at 15-20px tall and repeat once per finding, so a page
- * of them is hundreds of targets a thumb cannot hit. Overview's sync-rule
- * checkboxes were 13x13, the browser default nobody set.
- *
- * min-height does not apply to a non-replaced inline box, so a link inside a
- * sentence keeps its own size — which is what 2.5.8 exempts anyway. Only the
- * block and inline-block controls grow, and only up to the floor. */
-button,
-[role="button"],
-summary,
-select,
-input[type="checkbox"],
-input[type="radio"] {
-  min-height: 24px;
-}
-input[type="checkbox"],
-input[type="radio"] {
-  min-width: 24px;
-  /* The browser default is 13px on every platform. It is a target, not a glyph. */
-  inline-size: 24px;
-  block-size: 24px;
-}
+/* ────────────────────── First-run checklist ────────────────────── */
+.cr-step { display: grid; grid-template-columns: 26px minmax(0, 1fr) auto; gap: 4px 12px; align-items: center; min-height: 56px; padding: 10px 0; border-top: 1px solid var(--cr-line-1); }
+.cr-step:first-child { border-top: 0; }
+.cr-step-mark { display: inline-flex; align-items: center; justify-content: center; width: 24px; height: 24px; border-radius: 50%; border: 2px solid var(--cr-line-3); }
+.cr-step[data-done] .cr-step-mark { border-color: transparent; background: var(--cr-ok-500); color: var(--cr-ink-1); }
+.cr-step b { font-size: 14px; font-weight: 650; }
+.cr-step small { display: block; font-size: 13px; color: var(--cr-fg-3); }
+.cr-step-cmd { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 8px; }
+.cr-step-cmd code { font-size: 13px; overflow-wrap: anywhere; }
+@media (max-width: 640px) { .cr-step-cmd { grid-column: 2 / -1; justify-content: flex-start; } }
 
-/* ── First-run checklist ───────────────────────────────────────────────────── */
-/* The example queries sit below the schedule, not in its last cell, and the
- * three text columns may wrap inside this one plate. A phone gives the plate
- * 360px: "Close it with" plus a command on one line is 622px wide, so the
- * plate panned 438px and parked its last column off-screen. A command stays
- * nowrap where it is one token; here the cell only holds a note or a short
- * command, and the step name and the measured value may take two lines. */
-.cr-firstrun .cr-schedule .pn,
-.cr-firstrun .cr-schedule .val { white-space: normal; }
-.cr-firstrun .cr-schedule .val { width: auto; text-align: left; }
-.cr-firstrun .cr-schedule .cmd { width: auto; }
-.cr-firstrun .cr-schedule .cmd code { white-space: pre-wrap; overflow-wrap: anywhere; }
-/* Each query is a full-width row: a button holds its label on one line, and
- * "What did we decide in <project>?" is wider than a phone. */
-.cr-firstrun-ex { margin-top: 14px; border-top: 1px solid var(--cr-line-2); padding-top: 12px; }
-.cr-firstrun-ex-h {
-  display: block; margin-bottom: 8px;
-  font-family: var(--cr-font-annot); font-size: 12px; font-weight: 600;
-  letter-spacing: 0.06em; text-transform: uppercase; color: var(--cr-fg-3);
-}
-.cr-firstrun-ex-b { display: flex; flex-direction: column; gap: 6px; }
-.cr-firstrun-ex-b > button { width: 100%; }
+/* The name of the tool is beside it, so the row needs no colour mark. */
+.cr-conv-meta-tool .cr-dot { display: none; }

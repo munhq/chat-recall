@@ -223,7 +223,7 @@ function parseExtra(row: RemoteArtifactRow): Record<string, unknown> {
 
 export interface PlanPullOptions {
   thisDeviceId?: string;
-  /** Restrict rows to those uploaded by one source device (e.g. 'adi-pc'). */
+  /** Restrict rows to those uploaded by one source device (e.g. 'desktop'). */
   fromDevice?: string;
   types?: SyncType[];
   /** Explicit target tool subset. Overrides `installedOnly`. */

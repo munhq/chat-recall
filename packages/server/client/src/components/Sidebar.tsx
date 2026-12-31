@@ -35,39 +35,79 @@ interface SidebarProps {
   sync?: SyncFacts | null;
 }
 
-// Primary navigation — the single source of truth for the whole app now that
-// nav lives in the left rail (the topbar is brand · search · actions only).
-// Every destination is visible; nothing hides behind a "More" overflow.
-// Order = the daily loop: the spine (Overview → Conversations → Projects)
-// first, then the intelligence surfaces, then Security & Deployment last.
-type NavId = 'home' | 'decisions' | 'search' | 'sessions' | 'projects' | 'tasks' | 'toolkit' | 'security' | 'tokens' | 'team';
-const NAV_GROUPS: Array<{ heading: string; items: Array<{ id: NavId; label: string; icon: string; tip: string }> }> = [
+type NavId = 'home' | 'decisions' | 'search' | 'sessions' | 'projects' | 'tasks' | 'toolkit' | 'security' | 'tokens' | 'team' | 'health' | 'settings' | 'admin';
+interface NavEntry { id: NavId; label: string; icon: string; tip: string }
+
+/**
+ * Primary navigation, the one list for the rail and for the phone bar.
+ * The groups follow the question a person comes with: what happened, what it
+ * cost and what is at risk, who works now, how this is set up.
+ */
+const NAV_GROUPS: Array<{ name: string; items: NavEntry[] }> = [
   {
-    heading: 'Work',
+    name: 'Your work',
     items: [
-      { id: 'home', label: 'Home', icon: 'home', tip: 'Summary and what needs attention' },
-      { id: 'search', label: 'History', icon: 'message', tip: 'Search past chats, plans, and notes' },
-      { id: 'projects', label: 'Projects', icon: 'folder', tip: 'Per-repo sessions, code findings, and health' },
-      { id: 'tasks', label: 'Tasks', icon: 'check', tip: 'Tasks linked to the session that did the work' },
+      { id: 'home', label: 'Home', icon: 'home', tip: 'What needs attention, and what happened' },
+      { id: 'search', label: 'History', icon: 'message', tip: 'Past conversations, plans and notes' },
+      { id: 'projects', label: 'Projects', icon: 'folder', tip: 'Conversations and code findings for each repository' },
+      { id: 'tasks', label: 'Tasks', icon: 'check', tip: 'Tasks, with the session that did the work' },
     ],
   },
   {
-    heading: 'Insights & safety',
+    name: 'What it holds',
     items: [
-      { id: 'tokens', label: 'Tokens', icon: 'chart', tip: 'Tokens by account, model, tool and device' },
-      { id: 'decisions', label: 'Decisions', icon: 'book', tip: 'Decisions recorded across your projects' },
-      { id: 'security', label: 'Security', icon: 'shield', tip: 'Leaked credentials and live-vs-dead status' },
-      { id: 'toolkit', label: 'Skills & tools', icon: 'terminal', tip: 'Add-ons and MCP setup across your machines' },
+      { id: 'tokens', label: 'Tokens', icon: 'chart', tip: 'Tokens by account, model, tool and computer' },
+      { id: 'decisions', label: 'Decisions', icon: 'book', tip: 'Decisions recorded for your projects' },
+      { id: 'security', label: 'Security', icon: 'shield', tip: 'Passwords and keys found in your conversations' },
+      { id: 'toolkit', label: 'Skills & tools', icon: 'sparkle', tip: 'Skills, agents and MCP servers on your computers' },
     ],
   },
   {
-    heading: 'Live & team',
+    name: 'People and sessions',
     items: [
-      { id: 'sessions', label: 'Live sessions', icon: 'terminal', tip: 'Running agent sessions right now' },
-      { id: 'team', label: 'Team', icon: 'users', tip: 'Members, shared projects, and invites' },
+      { id: 'sessions', label: 'Live sessions', icon: 'terminal', tip: 'Agent sessions that run now' },
+      { id: 'team', label: 'Team', icon: 'users', tip: 'Members, shared projects and invitations' },
+    ],
+  },
+  {
+    name: 'Setup',
+    items: [
+      { id: 'health', label: 'Computers', icon: 'laptop', tip: 'The computers that sync, and their problems' },
+      { id: 'settings', label: 'Settings', icon: 'settings', tip: 'What syncs, what is stored, and alerts' },
+      { id: 'admin', label: 'Admin', icon: 'server', tip: 'All workspaces of this server' },
     ],
   },
 ];
+
+const PHONE_BAR: NavId[] = ['home', 'search', 'projects', 'tokens'];
+const NAV_BY_ID = new Map(NAV_GROUPS.flatMap((g) => g.items).map((n) => [n.id, n]));
+/** The test handle of the entries that had one before they joined the rail. */
+const NAV_TEST_ID: Partial<Record<NavId, string>> = { settings: 'open-settings', admin: 'open-admin' };
+
+/** The bottom bar of a phone: four places, and the drawer with the rest. */
+export function PhoneBar({ view, setView, enabledViews, menuOpen, onMenu }: {
+  view: string;
+  setView: (v: NavId) => void;
+  enabledViews?: Set<string>;
+  menuOpen: boolean;
+  onMenu: () => void;
+}) {
+  const items = PHONE_BAR.map((id) => NAV_BY_ID.get(id)!).filter((n) => !enabledViews || enabledViews.has(n.id));
+  return (
+    <nav className="cr-tabbar" aria-label="Main">
+      {items.map((n) => (
+        <button key={n.id} type="button" aria-current={view === n.id && !menuOpen ? 'page' : undefined} onClick={() => setView(n.id)}>
+          <Icon name={n.icon} size={22} />
+          {n.label}
+        </button>
+      ))}
+      <button type="button" onClick={onMenu} aria-expanded={menuOpen} aria-controls="cr-sidebar-drawer" data-testid="open-mobile-menu">
+        <Icon name={menuOpen ? 'x' : 'menu'} size={22} />
+        {menuOpen ? 'Close' : 'More'}
+      </button>
+    </nav>
+  );
+}
 
 const SYNC_TONE_COLOR: Record<string, string> = {
   ok: 'var(--cr-ok-500)',
@@ -77,63 +117,29 @@ const SYNC_TONE_COLOR: Record<string, string> = {
 };
 
 /**
- * The collector status, and the door to System health.
- *
- * It renders whether or not the facts arrived. System health left the rail for
- * this chip, so the chip IS the route to that page — a version that disappeared
- * when /api/status/sync failed took the only door with it, which is strictly
- * worse than the rail slot it replaced. With no facts the dot is grey and the
- * label says so; the button still opens the page that explains why.
+ * The sync state, and the only door to System health. It renders without the
+ * facts too: the page behind it explains why they are absent.
  */
 function SyncChip({ sync, onOpen }: { sync: SyncFacts | null; onOpen: () => void }) {
   const tone = sync ? syncTone(sync) : 'unknown';
-  const label = sync ? syncLabel(sync) : 'Sync status unavailable';
   return (
-    <button
-      type="button"
-      onClick={onOpen}
-      data-testid="sync-chip"
-      title="Open system health"
-      style={{
-        display: 'flex', alignItems: 'center', gap: 8, width: '100%',
-        padding: '10px 14px', background: 'none', cursor: 'pointer',
-        border: 0, borderTop: '1px solid var(--cr-line-1)',
-        color: 'var(--cr-fg-3)', font: 'inherit', fontSize: 12.5, textAlign: 'left',
-      }}
-    >
-      <span style={{
-        width: 8, height: 8, borderRadius: '50%', flexShrink: 0,
-        background: SYNC_TONE_COLOR[tone] ?? 'var(--cr-fg-3)',
-      }} />
-      <span style={{ minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-        {label}
-      </span>
+    <button type="button" className="cr-sync" onClick={onOpen} data-testid="sync-chip" title="Open Computers">
+      <span className="cr-dot" style={{ ['--cr-dot' as string]: SYNC_TONE_COLOR[tone] }} />
+      <span className="cr-sidebar-row-label">{sync ? syncLabel(sync) : 'Sync state unknown'}</span>
     </button>
   );
 }
 
 /**
- * Which filters actually DO something on each view.
- *
- * The rail renders on every view, so the source pills and the project tree were
- * present on all nine — and changed nothing on five of them, because those
- * screens receive neither `toolFilter` nor `projectFilter`. A control that looks
- * live and does nothing teaches the reader the controls are unreliable, and
- * that lesson then applies on the screens where they work.
- *
- * A view absent from this map gets neither filter.
+ * The filters each view reads. A view that is absent gets none, so every
+ * control in the rail changes the page beside it.
  */
 const VIEW_FILTERS: Record<string, { tool?: boolean; project?: boolean }> = {
   search:    { tool: true, project: true },   // sessions and the note corpus
   projects:  { tool: true, project: true },   // the workspace spine
-  decisions: { project: true },               // scopes the register; no per-tool register
-  toolkit:   { tool: true },                  // per-tool coverage; projects mean nothing here
-  // home, tasks, team, security and health read neither. Security groups by
-  // project inside its own views; Team fetches its own scope.
+  // Every other view has its own controls on the page.
 };
 
-// Tool source list comes from the central tools module — adding a tool
-// there automatically appears here. See services/tools.ts.
 
 export default function Sidebar({
   tree, totalCount, selected, onSelect,
@@ -143,182 +149,114 @@ export default function Sidebar({
   enabledViews,
   sync,
 }: SidebarProps) {
-  const navGroups: Array<typeof NAV_GROUPS[number]> = [];
-  for (const g of NAV_GROUPS) {
-    const items = enabledViews ? g.items.filter((n) => enabledViews.has(n.id)) : g.items;
-    if (items.length > 0) navGroups.push({ heading: g.heading, items });
-  }
+  const navGroups = NAV_GROUPS
+    .map((g) => ({ ...g, items: g.items.filter((n) => !enabledViews || enabledViews.has(n.id)) }))
+    .filter((g) => g.items.length > 0);
   const filters = VIEW_FILTERS[view ?? ''] ?? {};
+  const recent = filters.project ? recentProjects(tree, 5) : [];
   return (
-    <aside
-      id="cr-sidebar-drawer"
-      className="cr-sidebar"
-      data-testid="project-sidebar"
-      aria-label="Navigation and filters"
-      style={{
-        flex: '0 0 var(--cr-sidebar-w)',
-        background: 'var(--cr-ink-1)',
-        borderRight: '1px solid var(--cr-line-1)',
-        display: 'flex',
-        flexDirection: 'column',
-        overflow: 'hidden',
-      }}
-    >
-      <div style={{ flex: 1, overflowY: 'auto', display: 'flex', flexDirection: 'column' }}>
+    <aside id="cr-sidebar-drawer" className="cr-sidebar" data-testid="project-sidebar" aria-label="Navigation and filters">
+      <div className="cr-sidebar-scroll">
         {setView && (
-          <>
-            <nav className="cr-nav" aria-label="Primary">
-              {navGroups.map((g) => (
-                <div key={g.heading} className="cr-nav-group">
-                  <div className="cr-sidebar-section-label cr-nav-group-label">{g.heading}</div>
-                  {g.items.map((n) => {
-                    const on = view === n.id;
-                    return (
-                      <button
-                        key={n.id}
-                        type="button"
-                        className={`cr-nav-item${on ? ' active' : ''}`}
-                        onClick={() => setView(n.id)}
-                        data-testid={`nav-${n.id}`}
-                        aria-current={on ? 'page' : undefined}
-                        title={n.tip}
-                      >
-                        <span className="cr-nav-item-icon"><Icon name={n.icon} size={17} /></span>
-                        <span className="cr-nav-item-label">{n.label}</span>
-                      </button>
-                    );
-                  })}
-                </div>
-              ))}
-            </nav>
-            <div className="cr-sidebar-divider" />
-          </>
+          <nav className="cr-nav" aria-label="Primary">
+            {navGroups.map((g) => (
+              <div key={g.name} className="cr-nav-group" role="group" aria-label={g.name}>
+                {g.items.map((n) => {
+                  const on = view === n.id;
+                  return (
+                    <button
+                      key={n.id}
+                      type="button"
+                      className={`cr-nav-item${on ? ' active' : ''}`}
+                      onClick={() => setView(n.id)}
+                      data-testid={NAV_TEST_ID[n.id] ?? `nav-${n.id}`}
+                      aria-current={on ? 'page' : undefined}
+                      title={n.tip}
+                    >
+                      <span className="cr-nav-item-icon"><Icon name={n.icon} size={19} /></span>
+                      <span className="cr-sidebar-row-label">{n.label}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            ))}
+          </nav>
         )}
 
-        {/* Source filter. A uniform 2-column grid of quiet chips, one per AI
-            tool (+ "All"). Each chip's colour identity is a single small dot —
-            the loud tool colours stay on the conversation rows; here they'd be
-            confetti. Selection = solid fill + left accent, the same "you are
-            here" language the project rows use. See .cr-tool-rail in index.css. */}
         {filters.tool && (
-        <>
-        <div style={{ padding: '12px 12px 0' }}>
-          <div className="cr-sidebar-section-label" style={{ marginBottom: 4 }}>Source</div>
-        </div>
-        <div className="cr-tool-rail">
-          {TOOL_SOURCES.map((t) => {
-            const active = toolFilter === t.id;
-            const isAll = t.id === 'all';
-            const color = isAll ? 'var(--cr-brand-500)' : (t as { color?: string }).color;
-            const surf = isAll ? 'var(--cr-brand-surf)' : (t as { surf?: string }).surf;
-            return (
-              <button
-                key={t.id}
-                type="button"
-                onClick={() => setToolFilter(t.id)}
-                data-testid={`tool-filter-${t.id}`}
-                aria-pressed={active}
-                className={`cr-tool-pill${active ? ' active' : ''}${isAll ? ' cr-tool-pill-all' : ''}`}
-                title={t.label}
-                style={{
-                  ['--cr-pill-color' as string]: color,
-                  ['--cr-pill-surf' as string]: surf,
-                } as React.CSSProperties}
-              >
-                <span className="cr-tool-pill-dot" />
-                <span className="cr-tool-pill-label">{isAll ? 'All' : t.label}</span>
-              </button>
-            );
-          })}
-        </div>
-        </>
+          <Section heading="Tool">
+            {TOOL_SOURCES.map((t) => {
+              const all = t.id === 'all';
+              return (
+                <SidebarRowItem
+                  key={t.id}
+                  active={toolFilter === t.id}
+                  onClick={() => setToolFilter(t.id)}
+                  data-testid={`tool-filter-${t.id}`}
+                  icon={<span className="cr-dot" style={{ ['--cr-dot' as string]: all ? 'var(--cr-fg-3)' : (t as { color?: string }).color }} />}
+                  label={all ? 'All tools' : t.label}
+                  pressed
+                />
+              );
+            })}
+          </Section>
         )}
 
         {(extraSections || []).map((section) => (
-          <React.Fragment key={section.heading}>
-            <div className="cr-sidebar-divider" />
-            <div style={{ padding: '10px 12px 0' }}>
-              <div className="cr-sidebar-section-label">{section.heading}</div>
-            </div>
-            <div style={{ padding: '2px 12px 6px', display: 'flex', flexDirection: 'column', gap: 1 }}>
-              {section.rows.map((row) => (
-                <SidebarRowItem
-                  key={row.id}
-                  active={row.on}
-                  onClick={row.onClick}
-                  data-testid={row.testId}
-                  icon={
-                    row.swatch ?? (
-                      <span style={{
-                        width: 8, height: 8, borderRadius: '50%',
-                        background: row.on ? 'var(--cr-brand-500)' : 'var(--cr-fg-3)',
-                        opacity: row.on ? 1 : 0.4, flexShrink: 0,
-                      }} />
-                    )
-                  }
-                  label={row.label}
-                  count={row.count}
-                />
-              ))}
-            </div>
-          </React.Fragment>
+          <Section key={section.heading} heading={section.heading}>
+            {section.rows.map((row) => (
+              <SidebarRowItem
+                key={row.id}
+                active={row.on}
+                onClick={row.onClick}
+                data-testid={row.testId}
+                icon={row.swatch}
+                label={row.label}
+                count={row.count}
+              />
+            ))}
+          </Section>
         ))}
 
-        {/* Recent: only rendered on views where project filtering applies,
-            so clicking a row never silently mutates state with zero visible change. */}
-        {filters.project && (() => {
-          const recent = recentProjects(tree, 5);
-          if (recent.length === 0) return null;
-          return (
-            <>
-              <div className="cr-sidebar-divider" />
-              <div style={{ padding: '10px 12px 2px' }}>
-                <div className="cr-sidebar-section-label" style={{ marginBottom: 0 }}>Recent</div>
-              </div>
-              <div style={{ padding: '2px 12px 4px', display: 'flex', flexDirection: 'column', gap: 1 }}>
-                {recent.map((node) => (
-                  <ProjectRow key={`recent-${node.fullPath}`} node={node} depth={0}
-                    selected={selected} onSelect={onSelect} showRecency />
-                ))}
-              </div>
-            </>
-          );
-        })()}
+        {recent.length > 0 && (
+          <Section heading="Recent">
+            {recent.map((node) => (
+              <ProjectRow key={`recent-${node.fullPath}`} node={node} depth={0} selected={selected} onSelect={onSelect} showRecency />
+            ))}
+          </Section>
+        )}
 
         {filters.project && (
-        <>
-        <div className="cr-sidebar-divider" />
-        <div style={{ padding: '10px 12px 4px' }}>
-          <div className="cr-sidebar-section-label" style={{ marginBottom: 0 }}>Projects</div>
-        </div>
-        <div style={{ padding: '4px 12px 16px', display: 'flex', flexDirection: 'column', gap: 1 }}>
-          <SidebarRowItem
-            active={selected === null}
-            onClick={() => onSelect(null)}
-            data-testid="project-all"
-            icon={<Icon name="database" size={14} />}
-            label="All Projects"
-            count={totalCount}
-          />
-          {tree.map((node) => (
-            <TreeRow
-              key={node.fullPath}
-              node={node}
-              depth={0}
-              selected={selected}
-              onSelect={onSelect}
+          <Section heading="Projects">
+            <SidebarRowItem
+              active={selected === null}
+              onClick={() => onSelect(null)}
+              data-testid="project-all"
+              label="All projects"
+              count={totalCount}
             />
-          ))}
-        </div>
-        </>
+            {tree.map((node) => (
+              <TreeRow key={node.fullPath} node={node} depth={0} selected={selected} onSelect={onSelect} />
+            ))}
+          </Section>
         )}
       </div>
 
-      {/* Collector status. Quiet when healthy, which is the point: a green row
-          in the rail earns its place only by being the one thing that turns
-          amber when sync stops. Opens the panel that used to hold a rail slot. */}
-      {setView && <SyncChip sync={sync ?? null} onOpen={() => setView('health')} />}
+      {setView && (
+        <div className="cr-sidebar-foot">
+          <SyncChip sync={sync ?? null} onOpen={() => setView('health')} />
+        </div>
+      )}
     </aside>
+  );
+}
+
+function Section({ heading, children }: { heading: string; children: React.ReactNode }) {
+  return (
+    <section className="cr-sidebar-section">
+      <h2 className="cr-sidebar-section-label">{heading}</h2>
+      {children}
+    </section>
   );
 }
 
@@ -350,9 +288,7 @@ function relTime(ms?: number): string {
   return `${Math.round(d / 365)}y`;
 }
 
-/** A single leaf project — name, optional recency, right-aligned tabular
- *  count. No avatar tile (it encoded nothing); the count + recency carry the
- *  signal. Selected state gets the accent bar via the shared .active class. */
+/** One project: its name, when it was last active, and its session count. */
 function ProjectRow({
   node, depth, selected, onSelect, showRecency, muted,
 }: {
@@ -372,29 +308,14 @@ function ProjectRow({
       data-testid="project-item"
       data-path={node.fullPath}
       aria-current={isSelected ? 'true' : undefined}
-      className={`cr-sidebar-row cr-sidebar-btn${isSelected ? ' active' : ''}${depth > 0 ? ' indent' : ''}`}
-      title={node.orphan ? `${node.name} (missing folder)` : node.name}
-      style={{
-        paddingLeft: 8 + depth * 14, paddingRight: 8, height: 30,
-        opacity: node.orphan ? 0.5 : muted ? 0.75 : 1,
-        fontStyle: node.orphan ? 'italic' : undefined,
-      }}
+      className={`cr-sidebar-btn cr-sidebar-row${isSelected ? ' active' : ''}`}
+      title={node.orphan ? `${node.name} (the folder no longer exists)` : node.name}
+      style={{ paddingLeft: 12 + depth * 14 }}
     >
-      <span className="cr-sidebar-row-label" style={{ fontSize: 13 }}>{label}</span>
-      {node.orphan && (
-        <span style={{ marginLeft: 6, fontSize: 12, padding: '1px 4px', borderRadius: 0,
-          background: 'var(--cr-ink-2)', color: 'var(--cr-fg-3)', letterSpacing: '0.02em' }}
-          title="The original folder for this transcript no longer exists on disk">missing folder</span>
-      )}
-      {showRecency && node.lastMtime && (
-        <span style={{ fontSize: 12.5, color: 'var(--cr-fg-3)', fontFamily: 'var(--cr-font-annot)', marginLeft: 8 }}>
-          {relTime(node.lastMtime)}
-        </span>
-      )}
-      <span className="cr-sidebar-row-count"
-        style={{ fontFamily: 'var(--cr-font-annot)', fontVariantNumeric: 'tabular-nums', marginLeft: 8 }}>
-        {node.totalCount.toLocaleString()}
-      </span>
+      <span className="cr-sidebar-row-label" style={muted || node.orphan ? { color: 'var(--cr-fg-3)' } : undefined}>{label}</span>
+      {node.orphan && <span className="cr-sidebar-row-count">no folder</span>}
+      {showRecency && node.lastMtime && <span className="cr-sidebar-row-count">{relTime(node.lastMtime)}</span>}
+      {!showRecency && <span className="cr-sidebar-row-count">{node.totalCount.toLocaleString()}</span>}
     </button>
   );
 }
@@ -418,30 +339,21 @@ function TreeRow({
     return <ProjectRow node={node} depth={depth} selected={selected} onSelect={onSelect} muted={muted} />;
   }
 
-  // Sibling buttons (chevron + folder select) so neither nests inside a button.
+  // Two buttons side by side: one opens the branch, one selects it.
   return (
     <>
-      <div
-        className={`cr-sidebar-row${isSelected ? ' active' : ''}${depth > 0 ? ' indent' : ''}`}
-        style={{
-          paddingLeft: 4 + depth * 14, paddingRight: 8, height: 32, gap: 2,
-          opacity: muted ? 0.7 : 1,
-          color: muted ? 'var(--cr-fg-2)' : undefined,
-        }}
-      >
+      <div className={`cr-sidebar-row${isSelected ? ' active' : ''}`} style={{ paddingLeft: 4 + depth * 14, gap: 2 }}>
         <button
           type="button"
           data-testid="tree-chevron"
           onClick={() => setOpen(!open)}
           aria-label={`${open ? 'Collapse' : 'Expand'} ${node.name}`}
           aria-expanded={open}
-          title={open ? 'Collapse' : 'Expand'}
-          style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', background: 'transparent',
-            border: 'none', padding: 6, cursor: 'pointer', width: 26, height: 26,
-            boxSizing: 'border-box', color: 'inherit', borderRadius: 0, flex: '0 0 auto' }}
+          className="cr-iconbtn"
+          style={{ width: 24, height: 28 }}
         >
-          <Icon name="chevronRight" size={11}
-            style={{ transform: open ? 'rotate(90deg)' : 'none', transition: 'transform 0.15s' }} />
+          <Icon name="chevronRight" size={14}
+            style={{ transform: open ? 'rotate(90deg)' : 'none', transition: 'transform var(--cr-dur-fast) var(--cr-ease)' }} />
         </button>
         <button
           type="button"
@@ -451,15 +363,10 @@ function TreeRow({
           aria-current={isSelected ? 'true' : undefined}
           title={node.name}
           className="cr-sidebar-btn"
-          style={{ display: 'flex', alignItems: 'center', gap: 6, flex: 1, minWidth: 0, height: '100%' }}
+          style={{ display: 'flex', alignItems: 'center', gap: 8, flex: 1, minWidth: 0, minHeight: 34, padding: 0, fontWeight: muted ? 450 : 650 }}
         >
-          <Icon name={muted ? 'archive' : 'folder'} size={13}
-            style={{ opacity: isSelected ? 1 : 0.6, flexShrink: 0 }} />
-          <span className="cr-sidebar-row-label" style={{ fontWeight: muted ? 400 : 600 }}>{node.name}</span>
-          <span className="cr-sidebar-row-count"
-            style={{ fontFamily: 'var(--cr-font-annot)', fontVariantNumeric: 'tabular-nums' }}>
-            {node.totalCount.toLocaleString()}
-          </span>
+          <span className="cr-sidebar-row-label">{node.name}</span>
+          <span className="cr-sidebar-row-count" style={{ fontWeight: 450 }}>{node.totalCount.toLocaleString()}</span>
         </button>
       </div>
 
@@ -471,14 +378,16 @@ function TreeRow({
 }
 
 function SidebarRowItem({
-  active, onClick, icon, label, count,
+  active, onClick, icon, label, count, pressed,
   'data-testid': testId,
 }: {
   active: boolean;
   onClick: () => void;
-  icon: React.ReactNode;
+  icon?: React.ReactNode;
   label: string;
   count?: number;
+  /** The row is a filter that stays on, so it reports a pressed state. */
+  pressed?: boolean;
   'data-testid'?: string;
 }) {
   return (
@@ -486,17 +395,14 @@ function SidebarRowItem({
       type="button"
       onClick={onClick}
       data-testid={testId}
-      aria-current={active ? 'true' : undefined}
-      className={`cr-sidebar-row cr-sidebar-btn${active ? ' active' : ''}`}
+      aria-pressed={pressed ? active : undefined}
+      aria-current={!pressed && active ? 'true' : undefined}
+      className={`cr-sidebar-btn cr-sidebar-row${active ? ' active' : ''}`}
       title={label}
     >
-      <span className="cr-sidebar-row-icon">{icon}</span>
+      {icon && <span className="cr-sidebar-row-icon">{icon}</span>}
       <span className="cr-sidebar-row-label">{label}</span>
-      {count != null && (
-        <span className="cr-sidebar-row-count" style={{ opacity: active ? 1 : 0.7 }}>
-          {count}
-        </span>
-      )}
+      {count != null && <span className="cr-sidebar-row-count">{count.toLocaleString()}</span>}
     </button>
   );
 }

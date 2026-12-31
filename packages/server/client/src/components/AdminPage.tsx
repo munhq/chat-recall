@@ -1,336 +1,132 @@
-import React, { useState, useEffect } from 'react';
-import { Metrics, Icon, Button, Input, Chip, Plate } from './primitives';
-import { getAdminMetrics, getCodeProjects, type AdminMetricsResponse, type CodeProjectListed } from '../services/api';
-import { formatBytes } from '../utils/bytes';
+// The operator's view: how much each workspace of this server holds.
+import { useEffect, useState, type FormEvent } from 'react';
+import { getAdminMetrics, type AdminMetricsResponse } from '../services/api';
+import { isCloud } from '../services/auth';
+import { Button, Input, Page, Plate } from './primitives';
+import { plural } from './WorkParts';
 
-interface AdminPageProps {
-  onClose?: () => void;
-}
+const KEY = 'cr-admin-key';
+const SORTS = { sessions: 'Most conversations', raw: 'Most transcripts', verified: 'Most working secrets', tenant: 'Name' } as const;
+type Sort = keyof typeof SORTS;
+const PAGE = 50;
 
+export default function AdminPage({ onClose }: { onClose?: () => void }) {
+  const [data, setData] = useState<AdminMetricsResponse | null>(null);
+  const [refused, setRefused] = useState(false);
+  const [error, setError] = useState('');
+  const [key, setKey] = useState('');
+  const [busy, setBusy] = useState(true);
+  const [find, setFind] = useState('');
+  const [sort, setSort] = useState<Sort>('sessions');
+  const [show, setShow] = useState(PAGE);
 
-
-function fmtTokens(n?: number): string {
-  if (n == null || isNaN(n) || n === 0) return '—';
-  if (n >= 1e9) return `${(n / 1e9).toFixed(1)}B`;
-  if (n >= 1e6) return `${(n / 1e6).toFixed(1)}M`;
-  if (n >= 1e3) return `${Math.round(n / 1e3)}K`;
-  return String(n);
-}
-
-function relTime(ms?: number): string {
-  if (!ms) return '—';
-  const s = Math.max(0, (Date.now() - ms) / 1000);
-  if (s < 90) return 'now';
-  const m = s / 60; if (m < 60) return `${Math.round(m)}m ago`;
-  const h = m / 60; if (h < 24) return `${Math.round(h)}h ago`;
-  const d = h / 24; if (d < 7) return `${Math.round(d)}d ago`;
-  return new Date(ms).toLocaleDateString();
-}
-
-export default function AdminPage({ onClose }: AdminPageProps) {
-  const [adminKeyInput, setAdminKeyInput] = useState(() => localStorage.getItem('cr-admin-key') || '');
-  const [isAuthed, setIsAuthed] = useState(false);
-  const [needsOperatorAccount, setNeedsOperatorAccount] = useState(false);
-  const [metrics, setMetrics] = useState<AdminMetricsResponse | null>(null);
-  const [projects, setProjects] = useState<CodeProjectListed[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
-
-  const loadData = async () => {
-    setLoading(true);
-    setError(null);
+  const load = async () => {
+    setBusy(true);
+    setError('');
     try {
-      // First load metrics which confirms admin status
-      const m = await getAdminMetrics();
-      setMetrics(m);
-      setIsAuthed(true);
-
-      // Then load indexed code projects to display companion details
-      const p = await getCodeProjects();
-      setProjects(p);
-    } catch (err: any) {
-      setError(err.message || 'Authentication or query failed.');
-      if (err.message?.includes('401') || err.message?.includes('403') || err.message?.includes('key')) {
-        setIsAuthed(false);
-        // A 403 naming the operator role means the SERVER already accepted the
-        // session and rejected the account. requireAdmin() only consults
-        // x-admin-key on the self-host path (AUTH_PROVIDER=none); in cloud mode
-        // the header is never read, so prompting for a key here offers a remedy
-        // that cannot work — the correct key would be refused just the same.
-        setNeedsOperatorAccount(err.message?.includes('operator role') || err.message?.includes('403'));
-      }
-    } finally {
-      setLoading(false);
+      setData(await getAdminMetrics());
+      setRefused(false);
+    } catch (e) {
+      const text = e instanceof Error ? e.message : '';
+      setRefused(/40[13]|operator role|key/i.test(text));
+      setError(text || 'The server did not answer.');
+      setData(null);
     }
+    setBusy(false);
+  };
+  useEffect(() => { void load(); }, []);
+
+  const signIn = (e: FormEvent) => {
+    e.preventDefault();
+    localStorage.setItem(KEY, key.trim());
+    setKey('');
+    void load();
+  };
+  const forget = () => {
+    localStorage.removeItem(KEY);
+    setData(null);
+    setRefused(true);
+    setError('');
   };
 
-  useEffect(() => {
-    loadData();
-  }, []);
-
-  const handleSaveKey = () => {
-    localStorage.setItem('cr-admin-key', adminKeyInput.trim());
-    loadData();
-  };
-
-  const handleClearKey = () => {
-    localStorage.removeItem('cr-admin-key');
-    setAdminKeyInput('');
-    setIsAuthed(false);
-    setMetrics(null);
-  };
-
-  // The server accepted the session and refused the ACCOUNT, so there is no key
-  // to type — requireAdmin() only consults x-admin-key on the self-host path.
-  // This state was already being computed and never rendered, which is why a
-  // signed-in non-operator was shown a credential prompt that could not work.
-  if (needsOperatorAccount && !loading) {
+  if (!data) {
     return (
-      <div style={{ flex: 1, display: 'flex', alignItems: 'center', justifyContent: 'center', background: 'var(--cr-ink-0)', padding: 20 }}>
-        <Plate
-          style={{ maxWidth: 440, width: '100%' }}
-          title={(
-            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 12 }}>
-              <span style={{ color: 'var(--cr-fg-3)', background: 'var(--cr-ink-2)', display: 'inline-flex', padding: 8, borderRadius: '50%' }}>
-                <Icon name="shield" size={24} />
-              </span>
-              Not available on this account
-            </span>
-          )}
-        >
-          <p style={{ fontSize: 13, color: 'var(--cr-fg-2)', lineHeight: 1.5, marginBottom: 20 }}>
-            This panel is for platform operators, and this account is not one.
-            No key or setting on your side changes that.
-          </p>
-          {onClose && (
-            <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
-              <Button variant="secondary" onClick={onClose}>Back</Button>
-            </div>
-          )}
-        </Plate>
-      </div>
+      <Page title="Admin" narrow data-testid="admin-page">
+        {busy ? <p className="cr-dec-note" role="status">Loading…</p> : refused && isCloud() ? (
+          <Plate title="This account is not an operator" data-testid="admin-refused">
+            <p className="cr-dec-note">Only the operator of this server can open this page.</p>
+            {onClose && <Button onClick={onClose}>Back to Home</Button>}
+          </Plate>
+        ) : refused ? (
+          <Plate title="Admin key" data-testid="admin-key">
+            <form className="cr-acc-form" onSubmit={signIn}>
+              <label htmlFor="admin-key">The value of <code>ADMIN_KEY</code> on your server</label>
+              <Input id="admin-key" type="password" autoComplete="off" value={key} onChange={(e) => setKey(e.target.value)} />
+              {error && localStorage.getItem(KEY) && <p role="alert" className="cr-work-error">The server did not accept this key.</p>}
+              <div className="cr-cv-actions"><Button type="submit" variant="primary" disabled={!key.trim()}>Open</Button></div>
+            </form>
+          </Plate>
+        ) : (
+          <Plate title="Admin could not load">
+            <p role="alert" className="cr-work-error">{error}</p>
+            <Button variant="primary" onClick={() => void load()}>Try again</Button>
+          </Plate>
+        )}
+      </Page>
     );
   }
 
-  if (!isAuthed && !loading) {
-    return (
-      <div style={{ flex: 1, display: 'flex', alignItems: 'center', justifyContent: 'center', background: 'var(--cr-ink-0)', padding: 20 }}>
-        <Plate
-          style={{ maxWidth: 440, width: '100%' }}
-          title={(
-            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 12 }}>
-              <span style={{ color: 'var(--cr-warn-500)', background: 'var(--cr-warn-surf)', display: 'inline-flex', padding: 8, borderRadius: '50%' }}>
-                <Icon name="shield" size={24} />
-              </span>
-              Admin Key Required
-            </span>
-          )}
-        >
-          <p style={{ fontSize: 13, color: 'var(--cr-fg-2)', lineHeight: 1.5, marginBottom: 20 }}>
-            This panel is restricted to platform operators. Please provide the server's <code>ADMIN_KEY</code> to authenticate and view cross-tenant system intelligence.
-          </p>
-          {error && (
-            <div style={{ padding: '8px 12px', background: 'var(--cr-err-surf)', border: '1px solid var(--cr-err-line)', borderRadius: 0, color: 'var(--cr-err-500)', fontSize: 12.5, marginBottom: 16 }}>
-              {error}
-            </div>
-          )}
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
-            <Input
-              type="password"
-              placeholder="Enter ADMIN_KEY"
-              value={adminKeyInput}
-              onChange={(e) => setAdminKeyInput(e.target.value)}
-              onKeyDown={(e) => { if (e.key === 'Enter') handleSaveKey(); }}
-            />
-            <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end' }}>
-              {onClose && <Button variant="secondary" onClick={onClose}>Cancel</Button>}
-              <Button variant="primary" onClick={handleSaveKey} disabled={!adminKeyInput.trim()}>
-                Authenticate
-              </Button>
-            </div>
-          </div>
-        </Plate>
-      </div>
-    );
-  }
+  const needle = find.trim().toLowerCase();
+  const rows = data.tenants
+    .filter((t) => t.tenant.toLowerCase().includes(needle))
+    .sort((a, b) => (sort === 'tenant' ? 0 : b[sort] - a[sort]) || a.tenant.localeCompare(b.tenant));
+  const most = Math.max(1, ...data.tenants.map((t) => t.sessions));
+  const n = (v: number) => v.toLocaleString();
+  const { totals } = data;
 
   return (
-    <div className="cr-dashboard" style={{ flex: 1, overflowY: 'auto', background: 'var(--cr-ink-0)' }}>
-      <div className="cr-pad-mobile" style={{ maxWidth: 1280, margin: '0 auto', padding: '32px 40px 64px' }}>
-        
-        {/* Header */}
-        <div className="cr-wrap-mobile" style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', marginBottom: 24 }}>
-          <div>
-            <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-              <h2>Admin Console</h2>
-              <Chip kind="brand" size="sm">Operator</Chip>
-            </div>
-            <p className="cr-lead" style={{ marginTop: 4 }}>
-              System-wide diagnostics, tenant database footprints, and local companion codeindex metrics.
-            </p>
-          </div>
-          <div style={{ display: 'flex', gap: 8 }}>
-            <Button variant="secondary" onClick={loadData} disabled={loading}>
-              <Icon name="refresh" size={13} style={{ marginRight: 6 }} /> Refresh
-            </Button>
-            <Button variant="ghost" onClick={handleClearKey}>
-              Lock Console
-            </Button>
-            {onClose && (
-              <Button variant="secondary" onClick={onClose}>
-                Close
-              </Button>
-            )}
-          </div>
+    <Page
+      title="Admin"
+      lead={`${plural(totals.tenants, 'workspace')} on this server.`}
+      tools={<>
+        <Button icon="refresh" disabled={busy} onClick={() => void load()}>{busy ? 'Loading…' : 'Refresh'}</Button>
+        {!isCloud() && localStorage.getItem(KEY) && <Button variant="ghost" onClick={forget}>Forget the key</Button>}
+      </>}
+      data-testid="admin-page"
+    >
+      <Plate title="All workspaces">
+        <dl className="cr-comp-facts">
+          <div><dt>Conversations</dt><dd>{n(totals.sessions)}</dd></div>
+          <div><dt>Transcripts stored</dt><dd>{n(totals.raw)}</dd></div>
+          <div><dt>Search entries</dt><dd>{n(totals.chunks)}</dd></div>
+          <div><dt>Possible secrets</dt><dd>{n(totals.findings)}</dd></div>
+          <div><dt>Secrets that work</dt><dd>{n(totals.verified)}</dd></div>
+        </dl>
+      </Plate>
+      <Plate title="Workspaces" data-testid="admin-workspaces">
+        <div className="cr-admin-tools">
+          <Input icon="search" placeholder="Find a workspace" aria-label="Find a workspace" value={find} onChange={(e) => { setFind(e.target.value); setShow(PAGE); }} onClear={() => setFind('')} />
+          <select className="cr-select" aria-label="Order" value={sort} onChange={(e) => setSort(e.target.value as Sort)}>
+            {Object.entries(SORTS).map(([id, label]) => <option key={id} value={id}>{label}</option>)}
+          </select>
         </div>
-
-        {loading && !metrics ? (
-          <div style={{ padding: 40, textAlign: 'center', color: 'var(--cr-fg-3)' }}>
-            Loading operator analytics…
-          </div>
-        ) : (
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 28 }}>
-            
-            {/* System Totals */}
-            {metrics && (
-              <Metrics
-                caption="System footprint"
-                items={[
-                  { label: 'Active tenants', value: String(metrics.totals.tenants), icon: 'database' },
-                  { label: 'Total sessions', value: String(metrics.totals.sessions), icon: 'message' },
-                  { label: 'Indexed chunks', value: fmtTokens(metrics.totals.chunks), sub: 'FTS and vector chunks', icon: 'zap' },
-                  { label: 'Raw files', value: String(metrics.totals.raw), sub: 'compressed raw JSON', icon: 'file' },
-                  { label: 'Security findings', value: String(metrics.totals.findings), tone: metrics.totals.findings > 0 ? 'cost' : 'neutral', icon: 'shield' },
-                  { label: 'Verified secrets', value: String(metrics.totals.verified), tone: metrics.totals.verified > 0 ? 'err' : 'ok', icon: 'check' },
-                ]}
-              />
-            )}
-
-            {/* Tenant Breakdown */}
-            {metrics && (
-              <Plate title="Tenant database footprints" caption="Granular counts of active database rows per workspace tenant.">
-                <div className="cr-hscroll">
-                  <table className="cr-schedule" style={{ width: '100%', borderCollapse: 'collapse', fontSize: 13, textAlign: 'left' }}>
-                    <thead>
-                      <tr style={{ borderBottom: '1px solid var(--cr-line-2)', color: 'var(--cr-fg-3)', fontWeight: 600 }}>
-                        <th style={{ padding: '8px 12px' }}>Tenant Slug</th>
-                        <th style={{ padding: '8px 12px', textAlign: 'right' }}>Sessions</th>
-                        <th style={{ padding: '8px 12px', textAlign: 'right' }}>Indexed Chunks</th>
-                        <th style={{ padding: '8px 12px', textAlign: 'right' }}>Raw Files</th>
-                        <th style={{ padding: '8px 12px', textAlign: 'right' }}>Findings</th>
-                        <th style={{ padding: '8px 12px', textAlign: 'right' }}>Verified Secrets</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {metrics.tenants.map((t) => (
-                        <tr key={t.tenant} style={{ borderBottom: '1px solid var(--cr-line-1)' }}>
-                          <td style={{ padding: '10px 12px', fontWeight: 600, color: 'var(--cr-fg-1)' }}>{t.tenant}</td>
-                          <td style={{ padding: '10px 12px', textAlign: 'right', fontFamily: 'var(--cr-font-annot)' }}>{t.sessions.toLocaleString()}</td>
-                          <td style={{ padding: '10px 12px', textAlign: 'right', fontFamily: 'var(--cr-font-annot)' }}>{t.chunks.toLocaleString()}</td>
-                          <td style={{ padding: '10px 12px', textAlign: 'right', fontFamily: 'var(--cr-font-annot)' }}>{t.raw.toLocaleString()}</td>
-                          <td style={{ padding: '10px 12px', textAlign: 'right', fontFamily: 'var(--cr-font-annot)' }}>{t.findings.toLocaleString()}</td>
-                          <td style={{ padding: '10px 12px', textAlign: 'right', fontFamily: 'var(--cr-font-annot)', fontWeight: t.verified > 0 ? 600 : 400, color: t.verified > 0 ? 'var(--cr-err-500)' : 'inherit' }}>{t.verified.toLocaleString()}</td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              </Plate>
-            )}
-
-            {/* Code Indexer Setup & Companion Metrics */}
-            <Plate title="Companion Indexer Workspaces" caption={<>
-                Local workspace footprints processed by <code>codeindex</code> companion binary, containing outline token savings and sequence information.
-              </>}>
-              {projects.length === 0 ? (
-                <div style={{ padding: 20, textAlign: 'center', color: 'var(--cr-fg-3)', fontSize: 13 }}>
-                  No indexed code projects found in the database. Run <code>chat-recall code index</code> to index a workspace.
-                </div>
-              ) : (
-                <div className="cr-hscroll">
-                  <table className="cr-schedule" style={{ width: '100%', borderCollapse: 'collapse', fontSize: 13, textAlign: 'left' }}>
-                    <thead>
-                      <tr style={{ borderBottom: '1px solid var(--cr-line-2)', color: 'var(--cr-fg-3)', fontWeight: 600 }}>
-                        <th style={{ padding: '8px 12px' }}>Project Path</th>
-                        <th style={{ padding: '8px 12px', textAlign: 'center' }}>Health</th>
-                        <th style={{ padding: '8px 12px', textAlign: 'right' }}>Files & Syms</th>
-                        <th style={{ padding: '8px 12px', textAlign: 'right' }}>Text Footprint</th>
-                        <th style={{ padding: '8px 12px', textAlign: 'right' }}>Token Savings (Outline vs Full)</th>
-                        <th style={{ padding: '8px 12px', textAlign: 'center' }}>Watcher</th>
-                        <th style={{ padding: '8px 12px', textAlign: 'center' }}>Sequence / Version</th>
-                        <th style={{ padding: '8px 12px', textAlign: 'right' }}>Last Indexed</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {projects.map((p) => {
-                        const h = p.health;
-                        const savings = h.savingsPct != null ? Math.round(h.savingsPct) : null;
-                        return (
-                          <tr key={p.projectId} style={{ borderBottom: '1px solid var(--cr-line-1)' }}>
-                            <td style={{ padding: '12px 12px', maxWidth: 300, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={p.rootPath}>
-                              <div style={{ fontWeight: 600, color: 'var(--cr-fg-1)' }}>{p.rootPath.split('/').pop()}</div>
-                              <div style={{ fontSize: 12, color: 'var(--cr-fg-3)' }}>{p.rootPath}</div>
-                            </td>
-                            <td style={{ padding: '12px 12px', textAlign: 'center' }}>
-                              <Chip kind={h.score >= 70 ? 'ok' : h.score >= 40 ? 'warn' : 'err'} size="sm">
-                                {h.score}/100
-                              </Chip>
-                            </td>
-                            <td style={{ padding: '12px 12px', textAlign: 'right' }}>
-                              <div style={{ fontWeight: 500 }}>{p.fileCount.toLocaleString()} files</div>
-                              <div style={{ fontSize: 12, color: 'var(--cr-fg-3)' }}>{p.symbolCount.toLocaleString()} symbols</div>
-                            </td>
-                            <td style={{ padding: '12px 12px', textAlign: 'right' }}>
-                              {h.totalLines != null ? (
-                                <>
-                                  <div style={{ fontWeight: 500 }}>{h.totalLines.toLocaleString()} lines</div>
-                                  <div style={{ fontSize: 12, color: 'var(--cr-fg-3)' }}>{formatBytes(h.totalBytes)}</div>
-                                </>
-                              ) : (
-                                <span style={{ color: 'var(--cr-fg-3)' }}>—</span>
-                              )}
-                            </td>
-                            <td style={{ padding: '12px 12px', textAlign: 'right' }}>
-                              {savings != null ? (
-                                <>
-                                  <div style={{ fontWeight: 600, color: 'var(--cr-ok-500)' }}>{savings}% saved</div>
-                                  <div style={{ fontSize: 12, color: 'var(--cr-fg-3)' }}>
-                                    {fmtTokens(h.outlineTokens)} outline / {fmtTokens(h.naiveTokens)} full
-                                  </div>
-                                </>
-                              ) : (
-                                <span style={{ color: 'var(--cr-fg-3)' }}>—</span>
-                              )}
-                            </td>
-                            <td style={{ padding: '12px 12px', textAlign: 'center' }}>
-                              {h.watcher != null ? (
-                                <Chip kind={h.watcher ? 'ok' : 'neutral'} size="sm">
-                                  {h.watcher ? 'Active' : 'Idle'}
-                                </Chip>
-                              ) : (
-                                <span style={{ color: 'var(--cr-fg-3)' }}>—</span>
-                              )}
-                            </td>
-                            <td style={{ padding: '12px 12px', textAlign: 'center', fontFamily: 'var(--cr-font-annot)', fontSize: 12.5 }}>
-                              <div>seq {h.latestSeq ?? '—'}</div>
-                              <div style={{ fontSize: 12, color: 'var(--cr-fg-3)' }}>coll v{p.collectorVersion ?? '—'}</div>
-                            </td>
-                            <td style={{ padding: '12px 12px', textAlign: 'right', fontSize: 12, color: 'var(--cr-fg-2)' }}>
-                              {relTime(p.lastIndexedAt)}
-                            </td>
-                          </tr>
-                        );
-                      })}
-                    </tbody>
-                  </table>
-                </div>
-              )}
-            </Plate>
-
-          </div>
+        {rows.length === 0 ? <p className="cr-dec-note">{needle ? 'No workspace has this name.' : 'No workspace yet.'}</p> : (
+          <ul className="cr-admin-rows">
+            {rows.slice(0, show).map((t) => (
+              <li key={t.tenant}>
+                <b>{t.tenant}</b>
+                <em>{plural(t.sessions, 'conversation')}</em>
+                <u aria-hidden="true"><i style={{ width: `${(t.sessions / most) * 100}%` }} /></u>
+                <small>
+                  {plural(t.raw, 'transcript')}, {n(t.chunks)} search entries, {plural(t.findings, 'possible secret')}
+                  {t.verified > 0 && <>, <strong>{plural(t.verified, 'secret')} that {t.verified === 1 ? 'works' : 'work'}</strong></>}
+                </small>
+              </li>
+            ))}
+          </ul>
         )}
-
-      </div>
-    </div>
+        {rows.length > show && <button type="button" className="cr-more" onClick={() => setShow(show + PAGE)}>Show {Math.min(PAGE, rows.length - show)} more</button>}
+      </Plate>
+    </Page>
   );
 }

@@ -1,21 +1,10 @@
-/**
- * Memory — the cross-chat memory hub. Not a flat table of rows (that answered
- * "what files exist"); instead it answers "what does my history KNOW" — the
- * decisions/preferences/milestones the classifier tagged, cross-linked across
- * sessions, plans, notes, tasks and diary — and lets you search or browse into
- * any of it.
- *
- * Visuals follow the app's cr-* design system and mirror the Activity rebuild:
- * an overview strip of stat tiles, then a search/browse split with source and
- * memory-type badges. The memory-type + importance chips read the classifier
- * tag baked into chunk_type (`…:decision:imp5`) that search results carry.
- */
+/** Plans, instruction files, tasks, pasted text, commands and diary: search or browse them, and open one. */
 
 import React, { useState, useEffect, useMemo } from 'react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { SyntaxHighlighter, vscDarkPlus } from './CodeBlock';
-import { Icon, Button, Input, SourceBadge, ToolBadge, Chip, pressableProps, Schedule } from './primitives';
+import { Icon, Button, Input, SourceBadge, ToolBadge, pressableProps, Schedule, Tabs } from './primitives';
 import { useSidebarExtrasRegister } from '../context/sidebar-extras';
 import type {
   SourceType,
@@ -50,7 +39,7 @@ const SOURCE_TABS: Array<{ id: SourceType | 'all'; label: string }> = [
   // BROWSE_SOURCES and SOURCE_LABELS below, which is why those lists exist
   // separately from this one.
   { id: 'paste', label: 'Pasted text' },
-  { id: 'history', label: 'History' },
+  { id: 'history', label: 'Commands' },
   { id: 'diary', label: 'Diary' },
 ];
 
@@ -72,7 +61,7 @@ const SOURCE_LABELS: Record<string, string> = {
   claude_md: 'Instruction files',
   task: 'Tasks',
   paste: 'Pasted text',
-  history: 'History',
+  history: 'Commands',
   diary: 'Diary',
 };
 
@@ -85,9 +74,9 @@ function pluralizeSource(t: SourceType | 'all'): string {
     case 'session':   return 'sessions';
     case 'plan':      return 'plans';
     case 'task':      return 'tasks';
-    case 'claude_md': return 'notes';
+    case 'claude_md': return 'instruction files';
     case 'paste':     return 'pastes';
-    case 'history':   return 'history';
+    case 'history':   return 'commands';
     case 'diary':     return 'diary entries';
     default:          return 'everything';
   }
@@ -99,11 +88,11 @@ function pluralizeSource(t: SourceType | 'all'): string {
 // glance — never color alone, always the label too.
 type MemoryKind = 'decision' | 'preference' | 'milestone' | 'problem' | 'discovery';
 const KIND_META: Record<MemoryKind, { label: string; color: string; surf: string }> = {
-  decision:   { label: 'decision',   color: 'var(--cr-brand-500)', surf: 'var(--cr-brand-surf)' },
-  milestone:  { label: 'milestone',  color: 'var(--cr-ok-500)',    surf: 'var(--cr-ok-surf)' },
-  problem:    { label: 'problem',     color: 'var(--cr-err-500)',   surf: 'var(--cr-err-surf)' },
-  preference: { label: 'preference', color: 'var(--cr-info-500)',  surf: 'var(--cr-info-surf)' },
-  discovery:  { label: 'discovery',  color: 'var(--cr-warn-500)',  surf: 'var(--cr-warn-surf)' },
+  decision:   { label: 'Decision',   color: 'var(--cr-brand-500)', surf: 'var(--cr-brand-surf)' },
+  milestone:  { label: 'Milestone',  color: 'var(--cr-ok-500)',    surf: 'var(--cr-ok-surf)' },
+  problem:    { label: 'Problem',     color: 'var(--cr-err-500)',   surf: 'var(--cr-err-surf)' },
+  preference: { label: 'Preference', color: 'var(--cr-info-500)',  surf: 'var(--cr-info-surf)' },
+  discovery:  { label: 'Discovery',  color: 'var(--cr-warn-500)',  surf: 'var(--cr-warn-surf)' },
 };
 
 /** Parse `assistant:decision:imp5` → { kind, imp }. */
@@ -120,19 +109,7 @@ function MemoryTypeChip({ chunkType }: { chunkType?: string }) {
   const parsed = parseKind(chunkType);
   if (!parsed) return null;
   const meta = KIND_META[parsed.kind];
-  return (
-    <span
-      title={`classified ${meta.label}, importance ${parsed.imp}/5`}
-      style={{
-        display: 'inline-flex', alignItems: 'center', gap: 4, fontSize: 12, fontWeight: 600,
-        color: meta.color, background: meta.surf, border: `1px solid ${meta.color}`,
-        borderRadius: 0, padding: '1px 6px', whiteSpace: 'nowrap',
-      }}
-    >
-      {meta.label}
-      {parsed.imp >= 4 && <span style={{ opacity: 0.8 }}>·{parsed.imp}</span>}
-    </span>
-  );
+  return <span className="cr-chip" data-size="sm" title={`Importance ${parsed.imp} of 5`} style={{ color: meta.color, background: meta.surf }}>{meta.label}</span>;
 }
 
 interface MemoryExplorerProps {
@@ -289,11 +266,8 @@ export default function MemoryExplorer({ onSessionClick, toolFilter = 'all', pro
     isToolFilterable && sessionTool !== 'all'
       ? rawDisplayedItems.filter(it => readItemTool(it) === sessionTool)
       : rawDisplayedItems;
-  const displayedItems = query ? filteredItems : [...filteredItems].sort((a, b) => {
-    const pa = (a.project_path || '~~').split('/').pop() || '~~';
-    const pb = (b.project_path || '~~').split('/').pop() || '~~';
-    return pa.localeCompare(pb) || (b.mtime - a.mtime);
-  });
+  // Search keeps the order of relevance. A list to browse starts with the newest.
+  const displayedItems = query ? filteredItems : [...filteredItems].sort((a, b) => b.mtime - a.mtime);
 
   // A connected item can live outside the currently-browsed list, so opening
   // one fetches it directly and holds it as an override keyed by id.
@@ -306,109 +280,48 @@ export default function MemoryExplorer({ onSessionClick, toolFilter = 'all', pro
     getMemoryItem(sourceType, id).then(setDetailOverride).catch(console.error);
   };
 
-  // Overview tiles from status — total memory + a compact source breakdown.
-  const overview = useMemo(() => {
-    if (!status) return null;
-    const byType = BROWSE_SOURCES
-      .map(k => ({ k, label: SOURCE_LABELS[k] ?? k, n: status.bySourceType[k]?.items || 0 }))
-      .filter(x => x.n > 0);
-    return { total: status.totalItems, chunks: status.totalChunks, byType };
-  }, [status]);
+  const pick = (id: SourceType | 'all') => { setActiveType(id); setSearchResults([]); setSelectedId(null); };
 
   return (
-    <div
-      data-testid="memory-explorer"
-      style={{ flex: 1, display: 'flex', flexDirection: 'column', background: 'var(--cr-ink-0)', overflow: 'hidden' }}
-    >
-      {/* Header + overview */}
-      <div className="cr-pad-mobile" style={{ padding: '20px 32px 14px', borderBottom: '1px solid var(--cr-line-1)', background: 'var(--cr-ink-1)' }}>
-        <div style={{ maxWidth: 1100, margin: '0 auto', width: '100%' }}>
-          <div style={{ display: 'flex', alignItems: 'baseline', gap: 12, marginBottom: 12, flexWrap: 'wrap' }}>
-            <h2 style={{ margin: 0, fontSize: 18, fontWeight: 600, color: 'var(--cr-fg-1)' }}>Memory</h2>
-            <span style={{ fontSize: 12, color: 'var(--cr-fg-3)' }}>
-              what your history knows — decisions, plans and notes, cross-linked across chats
-            </span>
-          </div>
-
-          {overview && (
-            /* A stat-tile row where the tiles were also FILTER BUTTONS. As a
-               schedule the counts align into a column, and a selected type
-               lights its row the way any selected schedule row does — instead
-               of a tinted box among untinted boxes. */
-            <Schedule
-              style={{ marginBottom: 14 }}
-              caption="What your history holds"
-              cols={[
-                { key: 'what', kind: 'pn' },
-                { key: 'n', kind: 'val', head: 'Count' },
-              ]}
-              rows={[
-                { id: 'total', cells: { what: 'Memories', n: <span style={{ color: 'var(--cr-brand-500)' }}>{overview.total.toLocaleString()}</span> } },
-                { id: 'chunks', cells: { what: 'Searchable chunks', n: overview.chunks.toLocaleString() } },
-                { id: 'g_types', group: true, cells: { what: 'By type — pick one to browse' } },
-                ...overview.byType.map((x) => ({
-                  id: x.k,
-                  current: activeType === x.k,
-                  onSelect: () => { setActiveType(x.k as SourceType); setQuery(''); setSearchResults([]); setSelectedId(null); },
-                  cells: { what: x.label, n: x.n.toLocaleString() },
-                })),
-              ]}
+    <div data-testid="memory-explorer" className="cr-split cr-notes" data-has-selection={selectedId ? 'true' : undefined}>
+        <div className="cr-split-list">
+          <form className="cr-notes-search" onSubmit={(e) => { e.preventDefault(); handleSearch(); }}>
+            <Input
+              icon="search"
+              type="search"
+              aria-label="Search notes and memory"
+              placeholder={`Search ${activeType === 'all' ? 'notes and memory' : pluralizeSource(activeType)}`}
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              onClear={() => { setQuery(''); setSearchResults([]); }}
             />
-          )}
-
-          {/* Search */}
-          <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
-            <div style={{ flex: 1 }}>
-              <Input
-                icon="search"
-          placeholder={`Search ${activeType === 'all' ? 'all memory' : pluralizeSource(activeType)}…`}
-                value={query}
-                onChange={(e) => setQuery(e.target.value)}
-                onKeyDown={(e) => e.key === 'Enter' && handleSearch()}
-                onClear={() => { setQuery(''); setSearchResults([]); }}
-                inputSize="lg"
-              />
-            </div>
-            <Button variant="primary" size="lg" onClick={handleSearch} disabled={!query.trim() || loading}>
-              Search
-            </Button>
-            {activeType !== 'all' && (
-              <Button
-                size="lg"
-                variant="ghost"
-                icon="refresh"
-                onClick={() => handleReindex(activeType as SourceType)}
-                disabled={reindexing.has(activeType as SourceType)}
-              >
-                {reindexing.has(activeType as SourceType) ? 'Reindexing…' : 'Reindex'}
-              </Button>
-            )}
+            <Button type="submit" variant="primary" disabled={!query.trim() || loading}>Search</Button>
+          </form>
+          <div className="cr-notes-types cr-mobile-only">
+            <Tabs
+              label="Kind"
+              value={activeType}
+              onChange={(id) => pick(id as SourceType | 'all')}
+              options={visibleSourceTabs.map((t) => ({ value: t.id, label: `${t.label} ${getTypeCount(t.id, sessionTool).toLocaleString()}` }))}
+            />
           </div>
-        </div>
-      </div>
 
-      {error && (
-        <div role="alert" style={{ display: 'flex', alignItems: 'center', gap: 10, margin: '0 16px 8px', padding: '8px 12px', fontSize: 13, color: 'var(--cr-err-500)', background: 'var(--cr-err-surf)', border: '1px solid var(--cr-err-line)', borderRadius: 0 }}>
-          <Icon name="shield" size={14} />
-          <span style={{ flex: 1 }}>{error}</span>
-          <button onClick={() => setError(null)} style={{ background: 'none', border: 'none', color: 'var(--cr-fg-2)', cursor: 'pointer', fontSize: 12 }}>Dismiss</button>
-        </div>
-      )}
-
-      {/* Body: list + detail */}
-      <div className="cr-split" data-has-selection={selectedId ? 'true' : undefined} style={{ flex: 1, display: 'flex', overflow: 'hidden' }}>
-        {/* List */}
-        <div className="cr-split-list" style={{ width: 400, flexShrink: 0, borderRight: '1px solid var(--cr-line-1)', overflowY: 'auto', background: 'var(--cr-ink-1)' }}>
-          {query && searchResults.length > 0 && (
-            <div style={{ padding: '10px 20px', fontSize: 12, color: 'var(--cr-fg-3)', textTransform: 'uppercase', letterSpacing: '0.05em', borderBottom: '1px solid var(--cr-line-1)' }}>
-              {searchResults.length} result{searchResults.length === 1 ? '' : 's'} for “{query}”
+          {error && (
+            <div role="alert" className="cr-bar" data-tone="err">
+              <span>{error}</span>
+              <Button size="sm" onClick={() => setError(null)}>Dismiss</Button>
             </div>
+          )}
+          {query && searchResults.length > 0 && (
+            <p className="cr-conv-note">{searchResults.length} result{searchResults.length === 1 ? '' : 's'} for “{query}”</p>
           )}
           {loading && displayedItems.length === 0 ? (
-            <div style={{ padding: 40, textAlign: 'center', color: 'var(--cr-fg-3)' }}>Loading…</div>
+            <p role="status" className="cr-conv-note">Loading…</p>
           ) : displayedItems.length === 0 ? (
-            <div style={{ padding: 40, textAlign: 'center', color: 'var(--cr-fg-3)', fontSize: 13, lineHeight: 1.6 }}>
-              {query ? <>No matches for “{query}”.<br />Try fewer or different words.</> : 'Nothing indexed here yet.'}
+            <div className="cr-empty cr-conv-empty">
+              {query
+                ? <><h3>Nothing found</h3><p>Press Search, or use fewer words.</p></>
+                : <><h3>Nothing here yet</h3><p>Plans, instruction files and notes come here when your computer syncs.</p></>}
             </div>
           ) : (
             displayedItems.map((item) => {
@@ -417,39 +330,33 @@ export default function MemoryExplorer({ onSessionClick, toolFilter = 'all', pro
                 <div
                   key={`${item.source_type}:${item.id}`}
                   {...pressableProps(() => setSelectedId(item.id))}
-                  style={{
-                    padding: '13px 20px', cursor: 'pointer', borderBottom: '1px solid var(--cr-line-1)',
-                    background: selectedId === item.id ? 'var(--cr-ink-2)' : 'transparent',
-                    transition: 'background var(--cr-dur-fast)',
-                  }}
+                  className="cr-conv-row"
+                  aria-current={selectedId === item.id}
                 >
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 6, flexWrap: 'wrap' }}>
-                    <SourceBadge source={item.source_type as any} />
+                  <div className="cr-conv-title">{item.title || <span className="cr-conv-title-faded">Untitled</span>}</div>
+                  <time className="cr-conv-time">{new Date(item.mtime).toLocaleDateString(undefined, { day: 'numeric', month: 'short' })}</time>
+                  <div className="cr-conv-meta">
+                    <span>{SOURCE_LABELS[item.source_type]?.replace(/s$/, '') ?? item.source_type}</span>
                     {tool ? <ToolBadge tool={tool} size="sm" /> : null}
                     <MemoryTypeChip chunkType={item.chunkType} />
-                    {item.project_path && (
-                      <span className="mono" style={{ fontSize: 12, color: 'var(--cr-fg-2)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', maxWidth: 140 }}>
-                        {item.project_path.split('/').pop()}
-                      </span>
-                    )}
-                    <span style={{ fontSize: 12, color: 'var(--cr-fg-3)', marginLeft: 'auto' }}>
-                      {new Date(item.mtime).toLocaleDateString()}
-                    </span>
+                    {item.project_path && <span className="cr-conv-meta-path">{item.project_path.split('/').pop()}</span>}
                   </div>
-                  <div style={{ fontSize: 14, fontWeight: 600, color: selectedId === item.id ? 'var(--cr-fg-1)' : 'var(--cr-fg-2)', marginBottom: 4, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
-                    {item.title || <span style={{ color: 'var(--cr-fg-3)', fontStyle: 'italic', fontWeight: 400 }}>(untitled)</span>}
-                  </div>
-                  <div style={{ fontSize: 12, color: 'var(--cr-fg-3)', display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical', overflow: 'hidden', lineHeight: 1.4 }}>
-                    {item.content_preview}
-                  </div>
+                  <p className="cr-notes-text">{item.content_preview}</p>
                 </div>
               );
             })
           )}
+          {activeType !== 'all' && (
+            <div className="cr-conv-footer">
+              <span>{getTypeCount(activeType, sessionTool).toLocaleString()} stored</span>
+              <button type="button" className="cr-link" onClick={() => handleReindex(activeType as SourceType)} disabled={reindexing.has(activeType as SourceType)}>
+                {reindexing.has(activeType as SourceType) ? 'Reading again…' : 'Read again'}
+              </button>
+            </div>
+          )}
         </div>
 
-        {/* Detail */}
-        <div className="cr-split-detail" style={{ flex: 1, overflowY: 'auto', background: 'var(--cr-ink-0)' }}>
+        <div className="cr-split-detail">
           {selectedItem ? (
             <>
               <button type="button" className="cr-mobile-only cr-split-back" onClick={() => setSelectedId(null)} aria-label="Back to list">
@@ -458,15 +365,9 @@ export default function MemoryExplorer({ onSessionClick, toolFilter = 'all', pro
               <MemoryDetail item={selectedItem} onSessionClick={onSessionClick} onOpenItem={openConnectedItem} />
             </>
           ) : (
-            <div style={{ height: '100%', display: 'flex', alignItems: 'center', justifyContent: 'center', color: 'var(--cr-fg-3)' }}>
-              <div style={{ textAlign: 'center' }}>
-                <Icon name="brain" size={32} style={{ opacity: 0.2, marginBottom: 16 }} />
-                <div>Select a memory to view it</div>
-              </div>
-            </div>
+            <p className="cr-pick">Choose an item to read it here.</p>
           )}
         </div>
-      </div>
     </div>
   );
 }
@@ -492,27 +393,21 @@ export function MemoryDetail({ item, onSessionClick, onOpenItem }: { item: Memor
   const safeContent = contentTooLarge ? displayContent!.slice(0, MAX_RENDER_CHARS) : displayContent;
 
   return (
-    <div className="cr-pad-mobile" style={{ padding: '36px 40px 100px', maxWidth: 900, margin: '0 auto' }}>
-      <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 12, flexWrap: 'wrap' }}>
-        <SourceBadge source={item.source_type as any} />
+    <article className="cr-note-item">
+
+      <h2>{item.title || 'Untitled'}</h2>
+      <p className="cr-note-facts">
+        <span>{SOURCE_LABELS[item.source_type]?.replace(/s$/, '') ?? item.source_type}</span>
         <MemoryTypeChip chunkType={item.chunkType} />
-        <span className="mono" style={{ fontSize: 12, color: 'var(--cr-fg-3)' }}>{item.id}</span>
-      </div>
-
-      <h1 style={{ fontSize: 'clamp(19px, 5vw, 24px)', fontWeight: 600, color: 'var(--cr-fg-1)', marginBottom: 20, letterSpacing: '-0.015em' }}>
-        {item.title || <span style={{ color: 'var(--cr-fg-3)', fontStyle: 'italic' }}>Untitled</span>}
-      </h1>
-
-      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, marginBottom: 28 }}>
-        {item.project_path && <Chip kind="mono" icon="database">{item.project_path.split('/').pop()}</Chip>}
-        <Chip kind="mono" icon="clock">Indexed {new Date(item.mtime).toLocaleString()}</Chip>
-        {item.file_path && <Chip kind="mono" icon="file">{item.file_path.split('/').slice(-2).join('/')}</Chip>}
-      </div>
+        {item.project_path && <span>{item.project_path.split('/').pop()}</span>}
+        <span>{new Date(item.mtime).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })}</span>
+        {item.file_path && <span title={item.file_path}>{item.file_path.split('/').slice(-2).join('/')}</span>}
+      </p>
 
       {links.length > 0 && (
         <div style={{ marginBottom: 28 }}>
           <Schedule
-            caption="Connected across your memory"
+            caption="Linked items"
             cols={[{ key: 'link', kind: 'pn' }]}
             rows={links.map((link) => {
               const isTarget = link.source_id === item.id;
@@ -536,11 +431,8 @@ export function MemoryDetail({ item, onSessionClick, onOpenItem }: { item: Memor
         </div>
       )}
 
-      <div style={{ background: 'var(--cr-ink-1)', border: '1px solid var(--cr-line-1)', borderRadius: 0, padding: 24, position: 'relative' }}>
-        <div style={{ position: 'absolute', top: 12, right: 12, fontSize: 12, color: 'var(--cr-fg-3)', textTransform: 'uppercase', fontWeight: 600 }}>
-          {loading ? 'Loading…' : 'Full Content'}
-        </div>
-        <div className="markdown-body" style={{ fontSize: 14, lineHeight: 1.6, color: 'var(--cr-fg-1)' }}>
+        {loading && <p role="status" className="cr-note-facts">Loading the full text…</p>}
+        <div className="markdown-body cr-prose">
           {contentTooLarge ? (
             <>
               <div style={{ fontSize: 12, color: 'var(--cr-warn-500)', marginBottom: 12 }}>
@@ -556,31 +448,25 @@ export function MemoryDetail({ item, onSessionClick, onOpenItem }: { item: Memor
                   const match = /language-(\w+)/.exec(className || '');
                   if (match && String(children).includes('\n')) {
                     return (
-                      <SyntaxHighlighter language={match[1]} style={vscDarkPlus} customStyle={{ margin: '1rem 0', borderRadius: 0, fontSize: '13px' }}>
+                      <SyntaxHighlighter language={match[1]} style={vscDarkPlus} customStyle={{ margin: '1rem 0', borderRadius: 'var(--cr-radius-sm)', fontSize: '12px' }}>
                         {String(children).replace(/\n$/, '')}
                       </SyntaxHighlighter>
                     );
                   }
-                  return <code style={{ background: 'var(--cr-ink-2)', padding: '2px 4px', borderRadius: 0, fontSize: '0.9em' }} {...props}>{children}</code>;
+                  return <code style={{ background: 'var(--cr-ink-2)', padding: '2px 4px', borderRadius: 'var(--cr-radius-sm)', fontSize: '0.9em' }} {...props}>{children}</code>;
                 },
-                h1: ({ children }) => <h1 style={{ borderBottom: '1px solid var(--cr-line-1)', paddingBottom: '0.3em', marginTop: '1.5em' }}>{children}</h1>,
-                h2: ({ children }) => <h2 style={{ borderBottom: '1px solid var(--cr-line-1)', paddingBottom: '0.3em', marginTop: '1.5em' }}>{children}</h2>,
-                blockquote: ({ children }) => <blockquote style={{ borderLeft: '2px solid var(--cr-line-2)', paddingLeft: '1em', color: 'var(--cr-fg-2)', margin: '1em 0' }}>{children}</blockquote>,
+                h1: ({ children }) => <h3>{children}</h3>,
+                h2: ({ children }) => <h3>{children}</h3>,
               }}
             >
               {safeContent}
             </ReactMarkdown>
           )}
         </div>
-      </div>
 
       {item.source_type === 'session' && onSessionClick && (
-        <div style={{ marginTop: 32 }}>
-          <Button variant="primary" size="md" icon="arrowRight" onClick={() => onSessionClick(item.id)}>
-            Open Full Conversation
-          </Button>
-        </div>
+        <Button variant="primary" onClick={() => onSessionClick(item.id)}>Open the conversation</Button>
       )}
-    </div>
+    </article>
   );
 }

@@ -4,25 +4,22 @@
 
 import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import TopBar from './components/TopBar';
-import SystemHealth from './components/SystemHealth';
-import Sidebar from './components/Sidebar';
+import ComputersPage from './components/ComputersPage';
+import Sidebar, { PhoneBar } from './components/Sidebar';
 import ConversationList from './components/ConversationList';
 import ConversationViewer from './components/ConversationViewer';
 import MemoryExplorer, { MemoryDetail } from './components/MemoryExplorer';
 import ToolkitExplorer from './components/ToolkitExplorer';
-import Dashboard from './components/Dashboard';
-import ActivityTimeline from './components/ActivityTimeline';
 import SecurityExplorer from './components/SecurityExplorer';
-import CodeExplorer from './components/CodeExplorer';
 import CommandCenter from './components/CommandCenter';
 import ProjectWorkspace from './components/ProjectWorkspace';
 import Decisions from './components/Decisions';
 import { SessionsView } from './components/SessionsView';
-import KnowledgeGraph from './components/KnowledgeGraph';
-import { SegmentedControl } from './components/primitives';
+import { IconButton, SegmentedControl } from './components/primitives';
 import TokenUsage from './components/TokenUsage';
 import SettingsPage from './components/SettingsPage';
-import AccountPage, { SubscribeScreen, ConfirmEmailScreen } from './components/AccountPage';
+import AccountPage from './components/AccountPage';
+import { ConfirmEmailScreen, SubscribeScreen } from './components/GatePages';
 import TeamView from './components/TeamView';
 import TeamTasks from './components/TeamTasks';
 import ConnectTokenPage from './components/ConnectTokenPage';
@@ -44,7 +41,7 @@ import {
   getMemoryItem,
   getCapabilities,
   getEntitlement,
-  getMe,
+  getMe, getTeamActivity,
   setActiveTeam,
   getActiveTeam,
   type ServerCapabilities,
@@ -143,7 +140,7 @@ function findProjectPath(tree: ProjectTreeNode[], projectId: string | null): str
 
 
 /** Views that may be addressed via the ?view= deep link. */
-const URL_VIEWS = new Set<ViewMode>(['home', 'decisions', 'projects', 'search', 'sessions', 'memory', 'tasks', 'toolkit', 'security', 'tokens', 'account', 'settings', 'connect', 'team']);
+const URL_VIEWS = new Set<ViewMode>(['home', 'decisions', 'projects', 'search', 'sessions', 'memory', 'tasks', 'toolkit', 'security', 'tokens', 'health', 'account', 'settings', 'connect', 'team']);
 
 /**
  * Initial view from the URL. Reading it during state init (not in an effect)
@@ -176,14 +173,10 @@ function AppInner() {
   const [view, setView] = useState<ViewMode>(initialViewFromUrl);
   // Account's two halves: the account itself, and the usage report that used to
   // be the paid half of Overview.
-  const [accountTab, setAccountTab] = useState<'account' | 'usage'>('account');
   // Conversations shows sessions, or everything else those sessions left behind
   // (plans, instruction files, pasted text, history, diary). One screen, because
   // "what did I work on" and "what did that work leave me" are one question.
   const [convFacet, setConvFacet] = useState<'sessions' | 'notes'>('sessions');
-  // The entity graph, under Decisions. It was half of "Memory Hub" — a word
-  // that glossed neither of the two unrelated things it held.
-  const [showKg, setShowKg] = useState(false);
   // Deployment capabilities — server mode / SaaS disables the FS-backed
   // views (activity, toolkit, settings, projects). Defaults to everything-on
   // until /api/capabilities answers, so local mode renders unchanged.
@@ -219,10 +212,16 @@ function AppInner() {
   // the team endpoint, which a Solo tenant cannot call — so it stays empty there
   // and the assignee list correctly offers nobody.
   const [mySub, setMySub] = useState<string | null>(null);
-  /** Empty on Solo, and correctly so: /api/activity is team-gated, and with no
-   *  teammates the assignee list should offer nobody. The Team view supplies a
-   *  real list when it renders the same board. */
-  const taskMembers: Array<{ sub: string; email: string | null; role: string }> = [];
+  const [taskMembers, setTaskMembers] = useState<Array<{ sub: string; email: string | null; role: string }>>([]);
+  const hasTeam = !!capabilities?.features?.teams && !!tenantFeatures?.has('team');
+  useEffect(() => {
+    if (!hasTeam) { setTaskMembers([]); return; }
+    let on = true;
+    void getTeamActivity({ sinceDays: 1 })
+      .then((r) => { if (on) setTaskMembers(r.members); })
+      .catch(() => { /* The board still works. It offers nobody to assign. */ });
+    return () => { on = false; };
+  }, [hasTeam]);
   useEffect(() => {
     if (!isCloud()) return;
     void getMe()
@@ -248,6 +247,8 @@ function AppInner() {
     // a broken deployment asks, and gating it behind a feature flag would hide
     // the diagnosis exactly when it is needed.
     out.add('health');
+    // The sync rules live there, and each deployment has them.
+    out.add('settings');
     // The live-session roster is never capability-gated. There is no flag for
     // it, and a free tenant still sees the roster with the server's answer in
     // the panel — a hidden rail item would be a mystery, not a paywall.
@@ -279,7 +280,6 @@ function AppInner() {
     if (tenantFeatures === null || tenantFeatures.has('tasks')) out.add('tasks');
     if (tenantFeatures === null || tenantFeatures.has('insights')) out.add('tokens');
     if (f.security) out.add('security');
-    if (f.settings) out.add('settings');
     if (f.account) out.add('account');
     // Deployment capability AND tenant entitlement. /api/capabilities is pre-auth,
     // so f.teams only says the build supports teams — it cannot know whether THIS
@@ -290,17 +290,10 @@ function AppInner() {
     // A null tenantFeatures means the answer has not arrived: show the tab rather
     // than flicker it away from someone who has paid. The server refuses either
     // way, so being optimistic here costs nothing.
-    if (f.teams && (tenantFeatures === null || tenantFeatures.has('team'))) out.add('team');
+    // An invited person has no team plan of their own yet: the link opens the page.
+    if (f.teams && (tenantFeatures === null || tenantFeatures.has('team') || new URLSearchParams(window.location.search).has('invite'))) out.add('team');
     return out;
   }, [capabilities, isOperator, tenantFeatures]);
-
-  // Analytics & Insights is a paid surface too — same optimistic-while-unknown
-  // rule as the tabs above. It is a sub-tab of Home rather than a view, so it
-  // needs its own gate; without one a free tenant kept a door that 402s.
-  const insightsAllowed = tenantFeatures === null || tenantFeatures.has('insights');
-  useEffect(() => {
-    if (!insightsAllowed && accountTab === 'usage') setAccountTab('account');
-  }, [insightsAllowed, accountTab]);
 
   // Entitlement gate (cloud only). 'loading' until we know; 'subscribe' shows the
   // full-screen trial gate; 'ok' renders the app. No gate when billing is off
@@ -420,11 +413,13 @@ function AppInner() {
    * carried no h1 at all and Overview carried two, which left heading
    * navigation unable to say which page had loaded.
    */
+  /** These pages show their own h1. The others get one for a screen reader. */
+  const VIEW_OWNS_H1 = new Set(['home', 'search', 'tokens', 'account', 'team', 'health', 'settings', 'admin', 'decisions', 'projects', 'security', 'toolkit', 'tasks', 'sessions']);
   const VIEW_TITLE: Record<string, string> = {
     home: 'Home', decisions: 'Decisions', projects: 'Projects',
     search: 'History', sessions: 'Live sessions', tasks: 'Tasks', toolkit: 'Skills & tools',
     security: 'Security', tokens: 'Tokens', account: 'Account', settings: 'Settings',
-    connect: 'Connect a machine', team: 'Team', health: 'System health',
+    connect: 'Connect a computer', team: 'Team', health: 'Computers',
     admin: 'Admin', memory: 'History',
   };
 
@@ -958,10 +953,13 @@ function AppInner() {
   // from Activity, they were just looking at file edits — landing on
   // Diff matches that mental model. From Search, they want Full.
   const [viewerInitialTab, setViewerInitialTab] = useState<string | undefined>(undefined);
+  /** The transcript line that the opened conversation starts at. */
+  const [viewerInitialLine, setViewerInitialLine] = useState<number | undefined>(undefined);
 
-  const handleMemorySessionClick = useCallback((sessionId: string, opts?: { initialTab?: string }) => {
+  const handleMemorySessionClick = useCallback((sessionId: string, opts?: { initialTab?: string; line?: number }) => {
     setView('search');
     setViewerInitialTab(opts?.initialTab);
+    setViewerInitialLine(opts?.line);
     handleSelectSession(sessionId);
   }, [handleSelectSession]);
 
@@ -1058,6 +1056,22 @@ function AppInner() {
   // The install page returns before the shell — it is a hallway with no rail —
   // so it carries its own landmark and heading rather than inheriting the ones
   // every other view gets from <main> below.
+  /** The task board reads the open task from the URL. */
+  const openTask = (id: string) => {
+    const url = new URL(window.location.href);
+    url.searchParams.set('task', id);
+    window.history.replaceState(window.history.state, '', url);
+    setView('tasks');
+  };
+
+  /** Account, with the plans open. */
+  const openPlans = () => {
+    const url = new URL(window.location.href);
+    url.searchParams.set('show', 'plans');
+    window.history.replaceState(window.history.state, '', url);
+    setView('account');
+  };
+
   if (view === 'connect') {
     return (
       <main className="app">
@@ -1075,15 +1089,12 @@ function AppInner() {
     >
       <a className="cr-skip" href="#cr-main-content">Skip to main content</a>
       <TopBar
-        view={view}
         setView={setView}
         enabledViews={enabledViews}
         query={query}
         setQuery={setQuery}
         searchRef={searchRef}
         onSearch={handleSearch}
-        onMobileMenu={() => setMobileSidebarOpen((v) => !v)}
-        mobileSidebarOpen={mobileSidebarOpen}
         onRefresh={handleRefreshAll}
       />
 
@@ -1092,7 +1103,7 @@ function AppInner() {
       {isDemo && <DemoBar />}
 
       {view !== 'settings' && view !== 'account' && (
-        <TrialBanner onSubscribe={() => setView('account')} windowDays={searchWindow?.days} />
+        <TrialBanner onSubscribe={openPlans} />
       )}
 
       {enabledViews.has('security') && view !== 'settings' && view !== 'account' && (
@@ -1100,137 +1111,21 @@ function AppInner() {
       )}
 
       {confirmEmailNotice && (
-        <div
-          role="status"
-          data-testid="confirm-email-banner"
-          style={{
-            background: 'var(--cr-warn-surf)',
-            color: 'var(--cr-warn-500)',
-            borderBottom: '1px solid var(--cr-warn-line)',
-            padding: '6px 14px',
-            fontSize: 12,
-            lineHeight: 1.4,
-            display: 'flex',
-            gap: 12,
-            alignItems: 'center',
-            flexWrap: 'wrap',
-            minWidth: 0,
-          }}
-        >
-          <strong style={{ letterSpacing: '0.04em' }}>CONFIRM YOUR EMAIL</strong>
-          <span style={{ color: 'var(--cr-fg-2)' }}>{confirmEmailNotice}</span>
-          <button
-            onClick={() => setConfirmEmailNotice(null)}
-            style={{
-              marginLeft: 'auto', background: 'none', border: 'none', cursor: 'pointer',
-              color: 'var(--cr-fg-3)', fontSize: 12,
-            }}
-            aria-label="Dismiss"
-          >
-            ✕
-          </button>
+        <div role="status" data-testid="confirm-email-banner" className="cr-bar" data-tone="warn">
+          <span><strong>Confirm your email.</strong> {confirmEmailNotice}</span>
+          <IconButton icon="x" size={32} onClick={() => setConfirmEmailNotice(null)} aria-label="Dismiss" title="Dismiss" />
         </div>
       )}
       {indexHealth && indexHealth.vectorOk === false && (
-        <div
-          role="status"
-          data-testid="index-health-banner"
-          style={{
-            background: 'var(--cr-warn-surf)',
-            color: 'var(--cr-warn-500)',
-            borderBottom: '1px solid var(--cr-warn-line)',
-            padding: '6px 14px',
-            fontSize: 12,
-            lineHeight: 1.4,
-            display: 'flex',
-            gap: 12,
-            alignItems: 'center',
-            // This banner is a direct child of .app, so the .app-row > *
-            // min-width:0 guard does not reach it. Without wrapping, the nowrap
-            // error span below forces the whole shell wider than the screen.
-            flexWrap: 'wrap',
-            minWidth: 0,
-          }}
-        >
-          <strong style={{ letterSpacing: '0.04em' }}>SEMANTIC SEARCH UNAVAILABLE</strong>
-          <span style={{ color: 'var(--cr-fg-2)' }}>
-            Using keyword (full-text) search. Usually means pgvector isn't installed on the database, or no embedder is configured (Settings → Search). Reload to retry.
+        <div role="status" data-testid="index-health-banner" className="cr-bar" data-tone="warn" title={indexHealth.vectorError || undefined}>
+          <span>
+            <strong>Search by meaning is off.</strong> Search finds exact words only. The database has no pgvector, or no embedding model is set in Settings.
+            {indexHealth.vectorError && <> The server says: <code style={{ overflowWrap: 'anywhere' }}>{indexHealth.vectorError}</code></>}
           </span>
-          {indexHealth.vectorError && (
-            <span
-              title={indexHealth.vectorError}
-              style={{
-                fontFamily: 'var(--cr-font-mono, ui-monospace, monospace)',
-                color: 'var(--cr-fg-3)',
-                fontSize: 12,
-                marginLeft: 'auto',
-                // minWidth:0 lets the ellipsis do its job instead of the nowrap
-                // text setting a min-content floor for the whole banner.
-                minWidth: 0,
-                maxWidth: 480,
-                overflow: 'hidden',
-                textOverflow: 'ellipsis',
-                whiteSpace: 'nowrap',
-              }}
-            >
-              {indexHealth.vectorError}
-            </span>
-          )}
         </div>
       )}
-      {/*
-       * Settings has its own full-width chrome. Every other view shares the
-       * left sidebar (Source filter + Project tree) so the tool/project
-       * filtering UX stays identical across Conversations / Memory /
-       * Toolkit / Activity / Insights.
-       */}
-      {view === 'settings' ? (
-        <main className="app-row">
-          <h1 className="cr-sr-only">{VIEW_TITLE.settings}</h1>
-          <SettingsPage onClose={() => setView('search')} />
-        </main>
-      ) : view === 'account' ? (
-        <main className="app-row">
-          {/* Full-width scroll pane (matches Home/Team): scrollbar sits at the
-              viewport edge; AccountPage's centered column stays centered inside. */}
-          <div style={{ flex: 1, minHeight: 0, overflowY: 'auto' }}>
-            {/* Usage is the token, cost and cache-rate report. It was the second
-                tab of Overview, which put a plan boundary inside one rail item.
-                It is a spend report, so it sits beside the rest of the billing
-                surface, and it is gated the same optimistic way every paid
-                surface is: shown while the entitlement is unknown, because the
-                server refuses either way and a flicker costs more than hope. */}
-            <div style={{ padding: '18px 24px 0', maxWidth: 980, margin: '0 auto' }}>
-              <SegmentedControl
-                value={accountTab}
-                onChange={(v) => setAccountTab(v as 'account' | 'usage')}
-                options={[
-                  { value: 'account', label: 'Account' },
-                  ...(insightsAllowed ? [{ value: 'usage', label: 'Usage' }] : []),
-                ]}
-              />
-            </div>
-            {accountTab === 'usage' && insightsAllowed ? (
-              <Dashboard
-                onJumpToSession={handleMemorySessionClick}
-                onJumpToSearch={(q) => { setQuery(q); setView('search'); }}
-                toolFilter={toolFilter}
-              />
-            ) : (
-              <AccountPage onClose={() => setView('search')} />
-            )}
-          </div>
-        </main>
-      ) : view === 'admin' ? (
-        <main className="app-row">
-          <h1 className="cr-sr-only">{VIEW_TITLE.admin}</h1>
-          <AdminPage onClose={() => setView('search')} />
-        </main>
-      ) : (
         <main id="cr-main-content" className="app-row" data-testid="app-layout" tabIndex={-1}>
-          {/* AccountPage and CommandCenter ship their own visible h1; every
-              other view in this branch has none, so it is supplied here. */}
-          {view !== 'home' && <h1 className="cr-sr-only">{VIEW_TITLE[view] ?? 'chat-recall'}</h1>}
+          {!VIEW_OWNS_H1.has(view) && <h1 className="cr-sr-only">{VIEW_TITLE[view] ?? 'chat-recall'}</h1>}
           <div
             className="cr-mobile-backdrop"
             onClick={closeMobileSidebar}
@@ -1259,25 +1154,26 @@ function AppInner() {
             enabledViews={enabledViews}
           />
 
-          {view === 'search' && convFacet === 'notes' && (
-            <div style={{ flex: 1, display: 'flex', flexDirection: 'column', minHeight: 0 }}>
-              <div style={{ padding: '12px 16px 0' }}>
+          {view === 'settings' && <SettingsPage tree={projectTree} views={enabledViews} onOpenView={(v) => setView(v)} />}
+          {view === 'admin' && <AdminPage onClose={() => setView('home')} />}
+          {view === 'account' && <AccountPage onOpenComputers={() => setView('health')} />}
+
+          {view === 'search' && (
+            <div className="cr-history">
+              <header className="cr-history-top">
+                <h1>History</h1>
                 <SegmentedControl
+                  label="What to show"
                   value={convFacet}
                   onChange={(v) => setConvFacet(v as 'sessions' | 'notes')}
                   options={[{ value: 'sessions', label: 'Sessions' }, { value: 'notes', label: 'Notes & memory' }]}
                 />
-              </div>
-              <div style={{ flex: 1, minHeight: 0, overflow: 'auto' }}>
+              </header>
+              {convFacet === 'notes' ? (
                 <MemoryExplorer onSessionClick={handleMemorySessionClick} toolFilter={toolFilter} projectFilter={projectFilter} projectPathFilter={findProjectPath(projectTree, projectFilter)} />
-              </div>
-            </div>
-          )}
-          {view === 'search' && convFacet === 'sessions' && (
-            <>
+              ) : (
+            <div className="cr-history-body">
               <ConversationList
-                facet={convFacet}
-                onFacetChange={setConvFacet}
                 results={displayedSessions}
                 selected={selectedSessionId}
                 onSelect={handleSelectSession}
@@ -1290,10 +1186,10 @@ function AppInner() {
                 loading={recentLoadingFirstPage && !query.trim()}
                 windowDays={query.trim() ? searchWindow?.days ?? null : recentWindow?.days ?? null}
                 lockedOlder={query.trim() ? searchWindow?.lockedOlder ?? null : recentWindow?.lockedOlder ?? null}
-                onUnlock={() => setView('account')}
+                onUnlock={openPlans}
               />
               {selectedMemoryItem ? (
-                <div style={{ overflowY: 'auto', height: '100%', flex: 1 }}>
+                <div className="conversation-column cr-history-item">
                   <MemoryDetail item={selectedMemoryItem} onSessionClick={handleSelectSession} onOpenItem={openMemoryByTypeId} />
                 </div>
               ) : (
@@ -1314,84 +1210,51 @@ function AppInner() {
                   query={query}
                   sessionInfo={selectedSessionInfo}
                   initialTab={viewerInitialTab}
+                  initialLine={viewerInitialLine}
                   onManageSecurity={() => { setSecurityFocusSession(selectedSessionId); setView('security'); }}
                   onOpenSession={openById}
                   onOpenItem={openMemoryByTypeId}
                 />
               )}
-            </>
-          )}
-          {/* "Memory Hub" is dissolved. It held two unrelated things under a
-              word that glossed neither: the entity graph, which is now a toggle
-              under Decisions, and the note corpus, which is now a facet of
-              Conversations. ?view=memory still resolves — see
-              initialViewFromUrl — so old links land on the screen that holds
-              what they asked for. */}
-          {view === 'decisions' && (
-            <div style={{ flex: 1, minHeight: 0, overflow: 'auto' }}>
-              {/* SCOPE FIRST, and account by default.
-                  The server resolves project > account > user and returns the
-                  account register when the caller omits a project. Every other
-                  caller asked it the most specific question; this one asks the
-                  general one, because the general answer is what governs a
-                  project nobody has given an opinion about yet. */}
-              {/* The component owns the heading and the blurb. A second copy
-                  here printed "Decisions" twice with two competing subtitles.
-                  Scope comes from the sidebar project tree, which renders on
-                  this view (VIEW_FILTERS) — a one-option segmented control was
-                  a toggle with nothing to toggle. */}
-              <Decisions project={projectFilter} />
-              <div style={{ padding: '0 24px 40px' }}>
-                <button
-                  type="button"
-                  onClick={() => setShowKg((v) => !v)}
-                  style={{ background: 'none', border: 0, padding: 0, cursor: 'pointer', font: 'inherit', fontSize: 13, fontWeight: 600, color: 'var(--cr-brand-500)' }}
-                >
-                  {showKg ? 'Hide the entity graph' : 'Show the entity graph'}
-                </button>
-                <div style={{ color: 'var(--cr-fg-3)', fontSize: 12.5, marginTop: 3 }}>
-                  Every fact the indexer extracted, decisions included — how things connect rather than what was settled.
-                </div>
-                {showKg && <div style={{ marginTop: 14 }}><KnowledgeGraph /></div>}
-              </div>
+            </div>
+              )}
             </div>
           )}
+          {view === 'decisions' && <Decisions tree={projectTree} onOpenSession={handleMemorySessionClick} />}
           {view === 'sessions' && (
-            <div style={{ flex: 1, minHeight: 0, overflow: 'auto' }}>
-              <SessionsView />
-            </div>
+            <SessionsView
+              tree={projectTree} onOpenSession={handleMemorySessionClick} onOpenTask={openTask} onConnect={() => setView('connect')}
+              onOpenProject={(pid) => { setProjectFilter(pid); setToolFilter('all'); setView('projects'); }}
+            />
           )}
           {view === 'tasks' && (
-            <div style={{ flex: 1, minHeight: 0, overflow: 'auto', padding: '18px 24px 28px' }}>
-              {/* members is empty for a Solo tenant, which is correct: with no
-                  teammates the assignee list offers only "Unassigned", and
-                  assigning to someone else is what needs a team plan anyway. */}
-              <TeamTasks members={taskMembers} mySub={mySub} />
-            </div>
+            <TeamTasks
+              members={taskMembers} mySub={mySub} onOpenSession={handleMemorySessionClick}
+              onOpenProject={(pid) => { setProjectFilter(pid); setToolFilter('all'); setView('projects'); }}
+            />
           )}
 
           {view === 'toolkit' && (
             <div style={{ flex: 1, minHeight: 0, overflow: 'auto' }}>
-              <ToolkitExplorer toolFilter={toolFilter} serverMode={capabilities?.mode === 'server'} />
+              <ToolkitExplorer serverMode={capabilities?.mode === 'server'} />
             </div>
           )}
           {view === 'tokens' && (
-            <div style={{ flex: 1, minHeight: 0, overflow: 'auto' }}>
-              <TokenUsage onOpenSession={handleMemorySessionClick} />
-            </div>
+            <TokenUsage onOpenSession={handleMemorySessionClick} />
           )}
           {view === 'team' && (
-            <div style={{ flex: 1, minHeight: 0, overflow: 'auto' }}>
-              <TeamView onOpenProject={(pid) => { setProjectFilter(pid); setToolFilter('all'); setView('projects'); }} />
-            </div>
+            <TeamView
+              tree={projectTree} onOpenTask={openTask}
+              onOpenProject={(pid) => { setProjectFilter(pid); setToolFilter('all'); setView('projects'); }}
+            />
           )}
           {view === 'projects' && (
             projectFilter ? (
               <ProjectWorkspace
                 projectId={projectFilter}
                 projectName={findProjectName(projectTree, projectFilter) || projectFilter}
+                projectPath={findProjectPath(projectTree, projectFilter)}
                 toolFilter={toolFilter}
-                onOpenSession={(sid) => handleMemorySessionClick(sid)}
                 onBack={() => { setProjectFilter(null); setView('projects'); }}
               />
             ) : (
@@ -1401,59 +1264,39 @@ function AppInner() {
                 onPick={(id) => { setProjectFilter(id); setToolFilter('all'); setProjectsEmphasis(null); }}
                 toolFilter={toolFilter}
                 onSessionClick={handleActivitySessionClick}
+                onOpenSession={handleMemorySessionClick}
                 onActiveProjects={setActiveProjectsForView}
                 emphasis={projectsEmphasis}
-                onClearEmphasis={() => setProjectsEmphasis(null)}
               />
             )
           )}
-          {view === 'health' && (
-            /* Needs the same scroll container every sibling view has. Rendered
-               bare, it was a flex child of a clipped column, so anything past
-               the fold had nowhere to go — invisible on a desktop tall enough
-               to fit both sections, and unreachable on a phone. */
-            <div style={{ flex: 1, minHeight: 0, overflow: 'auto' }}>
-              <SystemHealth />
-            </div>
-          )}
+          {view === 'health' && <ComputersPage onOpenSettings={() => setView('settings')} />}
           {view === 'security' && (
             <SecurityExplorer
-              onSessionClick={(sid) => handleMemorySessionClick(sid, { initialTab: 'security' })}
+              tree={projectTree}
+              onOpenLine={(sid, line) => handleMemorySessionClick(sid, { initialTab: 'full', line })}
               focusSession={securityFocusSession}
+              onFocusRead={() => setSecurityFocusSession(null)}
             />
           )}
           {view === 'home' && (
-            <div style={{ flex: 1, display: 'flex', flexDirection: 'column', minHeight: 0 }}>
-              {/* ONE SCREEN, no sub-tab.
-                  Overview held Command Center and "Analytics & Insights" side
-                  by side, with the free/paid boundary running between the two
-                  tabs of one rail item — half a destination was purchasable.
-                  The spend report is a tab of Account now, beside the rest of
-                  the billing surface, and the plan boundary runs between pages. */}
-              <div style={{ flex: 1, minHeight: 0, overflow: 'auto' }}>
-                <CommandCenter
-                  setView={(v) => {
-                    // CommandCenter still says 'dashboard' when it means the
-                    // usage report. That report lives in Account now.
-                    if (v === 'dashboard') setView('account');
-                    else setView(v as ViewMode);
-                  }}
-                  onOpenProject={(id) => { setProjectFilter(id); setToolFilter('all'); setView('projects'); }}
-                  onSearch={(q) => { setQuery(q); void handleSearch(q, true); }}
-                  onFocusProjects={(emphasis) => { setProjectsEmphasis(emphasis); setProjectFilter(null); setToolFilter('all'); setView('projects'); }}
-                  cloud={capabilities?.edition === 'cloud'}
-                />
-                {/* Who did what, beside what happened. "What has the team been
-                    doing" and "what happened here" are one question, and the
-                    Team page was 214 lines holding one answer to it. */}
-                {enabledViews.has('team') && (
-                  <TeamView onOpenProject={(pid) => { setProjectFilter(pid); setToolFilter('all'); setView('projects'); }} />
-                )}
-              </div>
-            </div>
+            <CommandCenter
+              setView={(v) => setView(v as ViewMode)}
+              onOpenProject={(id) => { setProjectFilter(id); setToolFilter('all'); setView('projects'); }}
+              onSearch={(q) => { setQuery(q); void handleSearch(q, true); }}
+              onFocusProjects={(emphasis) => { setProjectsEmphasis(emphasis); setProjectFilter(null); setToolFilter('all'); setView('projects'); }}
+              cloud={capabilities?.edition === 'cloud'}
+              onOpenSession={handleMemorySessionClick}
+            />
           )}
         </main>
-      )}
+      <PhoneBar
+        view={view}
+        setView={handleSidebarSelectView}
+        enabledViews={enabledViews}
+        menuOpen={mobileSidebarOpen}
+        onMenu={() => setMobileSidebarOpen((v) => !v)}
+      />
     </div>
   );
 }

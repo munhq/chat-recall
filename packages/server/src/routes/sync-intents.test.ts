@@ -192,7 +192,7 @@ describe('POST /api/sync-intents (remove)', () => {
       kind: 'pull',
       types: ['skill', 'instructions'],
       deviceId: 'laptop-1',
-      fromDevice: 'adi-pc',
+      fromDevice: 'desktop',
       tools: ['claude', 'agy'],
       explicit: ['deckview'],
     });
@@ -203,7 +203,7 @@ describe('POST /api/sync-intents (remove)', () => {
     expect(row.kind).toBe('pull');
     expect(row.artifact_type).toBe('skill,instructions');
     expect(JSON.parse(row.from_tool)).toEqual({
-      fromDevice: 'adi-pc',
+      fromDevice: 'desktop',
       tools: ['claude', 'agy'],
       explicit: ['deckview'],
     });

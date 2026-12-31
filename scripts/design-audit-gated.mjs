@@ -33,7 +33,7 @@
  * The exit code is 1 when any screen breaks a rule or does not mount.
  */
 import { AUDIT } from './design-audit-lib.mjs';
-import { SETTINGS, installRoutes } from './design-audit-fixtures.mjs';
+import { PLANS, SETTINGS, installRoutes } from './design-audit-fixtures.mjs';
 import { DEVICE_SPECS, ERROR_TEXT, OCCLUSION, contactSheet, failuresOf, launch, serve } from './design-audit-shot.mjs';
 import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { basename, join, resolve } from 'node:path';
@@ -57,7 +57,7 @@ const CAPS = {
   edition: 'cloud',
   serverMode: 'server',
   authProvider: 'none',
-  socialProviders: [],
+  socialProviders: ['google', 'github'],
   features: { account: true, teams: true, settings: true, security: true, code: true, tasks: true, toolkit: true, insights: true },
 };
 
@@ -67,20 +67,6 @@ const ME = {
   isOperator: true,
 };
 
-// `selfServe` is what gates the whole price block. Without it PlanPicker mounts
-// and renders three bare names, which is why this screen produced a file
-// byte-identical to `account` and still passed.
-const PLANS = {
-  configured: true,
-  billingEnabled: true,
-  trialDays: 14,
-  plans: [
-    { key: 'solo-monthly', label: 'Solo', seats: 'fixed', amount: 900, currency: 'usd', interval: 'month', selfServe: true },
-    { key: 'team-monthly', label: 'Team', seats: 'per_seat', amount: 1900, currency: 'usd', interval: 'month', minSeats: 2, maxSeats: 50, selfServe: true },
-    { key: 'enterprise', label: 'Enterprise', contact: 'hello@example.com', selfServe: false },
-  ],
-};
-
 // The settings body comes from `design-audit-fixtures.mjs`, the one corpus the
 // nav sweep uses, so this sweep cannot drift from the shape `services/api.ts`
 // parses. A second copy here lacked the `hermes` and `pi` groups, and the
@@ -88,7 +74,8 @@ const PLANS = {
 
 const BILLING = {
   billingEnabled: true, entitled: false, onTrial: false, trialDaysLeft: 0,
-  hasSubscription: false, plan: null, gate: 'subscribe', tenantFeatures: ['team', 'insights'],
+  status: 'trialing', tenant: 'demo', currentPeriodEnd: null,
+  hasSubscription: false, plan: 'free', gate: 'subscribe', features: ['team', 'insights'], tenantFeatures: ['team', 'insights'], freePlan: { machines: 2, searchDays: 30 }, // from the shared shape
 };
 
 const LICENCE = {
@@ -110,24 +97,25 @@ const APP_SCREENS = [
   { slug: 'settings', title: 'Settings', url: '/?view=settings', expect: 'Sources' },
   // This page shows the harness name only in its ERROR branch (`run chat-recall login …`),
   // and the error branch is not a pass. The token heading is what a minted token prints.
-  { slug: 'connect', title: 'Connect a machine', url: '/?view=connect&device=my-laptop', expect: 'Paste this token in your terminal' },
-  { slug: 'account', title: 'Account', url: '/?view=account', expect: 'Display name' },
+  { slug: 'connect', title: 'Connect a computer', url: '/?view=connect&device=my-laptop', expect: 'Paste this token in your terminal' },
+  { slug: 'account', title: 'Account', url: '/?view=account', expect: 'Code at sign-in' },
   { slug: 'team', title: 'Team', url: '/?view=team', expect: 'Team' },
   { slug: 'tokens', title: 'Tokens', url: '/?view=tokens', expect: 'claude-work' },
-  // PlanPicker renders inside AccountPage's dormant branch when entitled=false.
-  { slug: 'planpicker', title: 'Plan picker', url: '/?view=account', expect: 'Seats' },
+  { slug: 'planpicker', title: 'Plan picker', url: '/?view=account&show=plans', expect: 'On your own server' },
   // LicenceDelivery mounts purely on the URL shape; the session id is validated
   // client-side against /^cs_[A-Za-z0-9_]{10,200}$/.
   { slug: 'licence', title: 'Licence delivery', url: '/?view=account&checkout=success&session_id=cs_test_aaaaaaaaaaaaaaaa', expect: 'CR-DEMO-0000-0000' },
   // AdminPage is absent from URL_VIEWS, so there is NO url that reaches it: the
   // only door is the launcher button. `click` therefore runs BEFORE `expect`,
   // and the marker proves the console opened rather than that home rendered.
-  { slug: 'admin', title: 'Admin console', url: '/?view=home', click: '[data-testid="open-admin"]', expect: 'System footprint' },
+  { slug: 'admin', title: 'Admin console', url: '/?view=home', click: '[data-testid="open-admin"]', inPhoneMenu: true, expect: 'All workspaces' },
 ];
 
 /** Screens that only exist in a VITE_CLOUD build. */
 const CLOUD_SCREENS = [
   { slug: 'auth', title: 'Sign in', url: '/', signedIn: false, expect: 'Sign in' },
+  { slug: 'auth-signup', title: 'Create an account', url: '/', signedIn: false, click: '.cr-hall-foot button', expect: 'Create your account' },
+  { slug: 'consent', title: 'Allow an assistant', url: '/consent?client_id=demo&sig=demo', signedIn: true, expect: 'Connect' },
   { slug: 'auth-reset', title: 'Set a password', url: '/?token=abc123', signedIn: false, expect: 'password' },
   { slug: 'device-approve', title: 'Approve a device', url: '/device?user_code=WDJB-MJHT', signedIn: true, expect: 'WDJB' },
 ];
@@ -214,6 +202,8 @@ async function shoot(browser, base, screen, { theme, device, sheetDir }) {
     // the first paint, so wait for the target itself.
     if (screen.click) {
       const el = page.locator(screen.click).first();
+      // An entry of the navigation is in the drawer behind More on a phone.
+      if (screen.inPhoneMenu && device === 'mobile') await page.locator('[data-testid="open-mobile-menu"]').click({ timeout: WAIT_MS }).catch((e) => { row.notRendered = `the phone menu did not open: ${e.message}`; });
       const there = await el
         .waitFor({ state: 'visible', timeout: 6000 })
         .then(() => true)
@@ -335,12 +325,12 @@ try {
   }
 
   const order = all.map((s) => s.slug);
-  const phones = new Map(rows.filter((r) => r.device === 'mobile').map((r) => [r.slug, r.image]));
+  const phones = new Map(rows.filter((r) => r.device === 'mobile').map((r) => [`${r.theme}/${r.slug}`, r.image]));
   const sheets = [];
   for (const theme of THEMES) {
     const cells = rows
       .filter((r) => r.theme === theme && r.device === 'desktop')
-      .map((r) => ({ ...r, mobile: phones.get(r.slug) }));
+      .map((r) => ({ ...r, mobile: phones.get(`${r.theme}/${r.slug}`) }));
     if (!cells.length) continue;
     sheets.push(
       await contactSheet(browser, {

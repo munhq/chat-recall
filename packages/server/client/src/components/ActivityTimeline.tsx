@@ -1,296 +1,234 @@
-/**
- * Activity — the "work rhythm" view. Not a raw edit-op log (that read like
- * syslog and answered a question nobody asked); instead it answers "where did
- * my effort go, what's hot, am I shipping or thrashing?" from data we already
- * compute: the edits timeline + per-session diff/outcome, aggregated server-side
- * by /api/edits/summary.
- *
- * Sections: pulse heatmap (intensity over the window) · totals · by-project
- * churn (files, ±lines, sessions, sparkline, outcome mix, hot files) · global
- * hottest files · titled session rows (click → the session's Changes tab).
- *
- * Visuals follow the dataviz method with the app's own cr-* tokens as the
- * palette: sequential brand hue for magnitude (heatmap/sparkline), status
- * colors WITH labels for outcomes (never color-alone), green/red for ±lines.
- */
-
+// What changed, and in which conversation: edits over time, then each day with
+// its conversations and their files. One project, or all of them.
 import React, { useEffect, useMemo, useState } from 'react';
-import { Chip, ToolBadge, Schedule, Metrics, Note, Plate } from './primitives';
-import { getActivitySummary, type ActivitySummaryResponse, type AiTool } from '../services/api';
+import { getActivitySummary, getEditsTimeline, type ActivitySummaryResponse, type AiTool, type EditRow } from '../services/api';
 import { VALID_TOOL_FILTERS } from '../services/tools';
-import { useSidebarExtrasRegister } from '../context/sidebar-extras';
-import { isCloud } from '../services/auth';
+import { useUrlState } from '../services/url-state';
+import { shortProject } from '../utils/code-words';
+import { Bars } from './charts';
+import { Lines, STATUS_WORD } from './ConversationOverview';
+import { Button, Plate, SegmentedControl, ToolBadge } from './primitives';
+import { plural } from './WorkParts';
 
-interface Props {
-  onSessionClick?: (sessionId: string) => void;
+const PERIODS = [
+  { value: '24h', label: '24 h', hours: 24, words: '24 hours' },
+  { value: '7d', label: '7 days', hours: 24 * 7, words: '7 days' },
+  { value: '30d', label: '30 days', hours: 24 * 30, words: '30 days' },
+  { value: '90d', label: '90 days', hours: 24 * 90, words: '90 days' },
+];
+const EDITS = 1000;
+const FIRST_DAYS = 3;
+const FIRST_FILES = 4;
+const HOUR = 3_600_000;
+
+interface ActivityProps {
+  /** Opens the conversation at its changes. */
+  onSessionClick: (sessionId: string) => void;
   toolFilter?: string;
   projectFilter?: string | null;
+  onOpenProject?: (id: string) => void;
   onActiveProjects?: (byProject: Record<string, number>) => void;
 }
 
-const PRESETS = [
-  { label: '24h', value: 24 },
-  { label: '7d', value: 24 * 7 },
-  { label: '30d', value: 24 * 30 },
-  { label: '90d', value: 24 * 90 },
-];
+interface Loaded { summary: ActivitySummaryResponse; edits: EditRow[]; more: boolean; period: typeof PERIODS[number] }
 
-const OUTCOME_META: Record<string, { label: string; kind: 'ok' | 'warn' | 'err' | 'neutral' }> = {
-  shipped: { label: 'shipped', kind: 'ok' },
-  interrupted: { label: 'interrupted', kind: 'warn' },
-  abandoned: { label: 'abandoned', kind: 'err' },
-  inProgress: { label: 'in progress', kind: 'neutral' },
-  in_progress: { label: 'in progress', kind: 'neutral' },
-};
-const OUTCOME_COLOR: Record<string, string> = {
-  shipped: 'var(--cr-ok-500)',
-  interrupted: 'var(--cr-warn-500)',
-  abandoned: 'var(--cr-err-500)',
-  inProgress: 'var(--cr-fg-3)',
-};
-
-function fmtLines(added: number, removed: number): React.ReactNode {
-  return (
-    <span style={{ fontFamily: 'var(--cr-font-annot)', fontSize: 12 }}>
-      <span style={{ color: 'var(--cr-ok-500)' }}>+{added.toLocaleString()}</span>
-      <span style={{ color: 'var(--cr-fg-3)' }}> / </span>
-      <span style={{ color: 'var(--cr-err-500)' }}>−{removed.toLocaleString()}</span>
-    </span>
-  );
-}
-
-function base(file: string): string { return file.split('/').filter(Boolean).pop() || file; }
-
-function bucketLabel(ms: number, hourly: boolean): string {
-  const d = new Date(ms);
-  const pad = (n: number) => String(n).padStart(2, '0');
-  return hourly ? `${pad(d.getMonth() + 1)}/${pad(d.getDate())} ${pad(d.getHours())}:00`
-    : `${pad(d.getMonth() + 1)}/${pad(d.getDate())}`;
-}
-
-/** Sequential magnitude heatmap — one hue (brand), intensity by edits/max. */
-function Pulse({ pulse, hourly }: { pulse: ActivitySummaryResponse['pulse']; hourly: boolean }) {
-  const max = Math.max(1, ...pulse.map(p => p.edits));
-  return (
-    <div style={{ display: 'flex', gap: 3, alignItems: 'flex-end', flexWrap: 'wrap' }}>
-      {pulse.map((p) => {
-        const t = p.edits / max; // 0..1 intensity
-        const bg = p.edits === 0 ? 'var(--cr-ink-2)' : `color-mix(in srgb, var(--cr-brand-500) ${Math.round(18 + t * 82)}%, transparent)`;
-        return (
-          <div
-            key={p.bucket}
-            title={`${bucketLabel(p.bucket, hourly)} · ${p.edits} edit${p.edits === 1 ? '' : 's'} · ${p.sessions} session${p.sessions === 1 ? '' : 's'}`}
-            style={{ width: 16, height: 34, borderRadius: 0, background: bg, border: '1px solid var(--cr-line-1)', flex: '0 0 auto' }}
-          />
-        );
-      })}
-    </div>
-  );
-}
-
-/** Single-series sparkline (change over time) — brand hue, no legend. */
-function Sparkline({ data, w = 96, h = 22 }: { data: number[]; w?: number; h?: number }) {
-  if (!data.length) return null;
-  const max = Math.max(1, ...data);
-  const step = data.length > 1 ? w / (data.length - 1) : w;
-  const pts = data.map((v, i) => `${(i * step).toFixed(1)},${(h - (v / max) * (h - 2) - 1).toFixed(1)}`).join(' ');
-  return (
-    <svg width={w} height={h} style={{ display: 'block' }} aria-hidden>
-      <polyline points={pts} fill="none" stroke="var(--cr-brand-500)" strokeWidth={1.5} strokeLinejoin="round" strokeLinecap="round" />
-    </svg>
-  );
-}
-
-/** Outcome mix as a thin stacked bar — status colors, with a labeled legend. */
-function OutcomeBar({ o }: { o: ActivitySummaryResponse['totals'] }) {
-  const parts: Array<[keyof typeof OUTCOME_COLOR, number]> = [
-    ['shipped', o.shipped], ['interrupted', o.interrupted], ['abandoned', o.abandoned], ['inProgress', o.inProgress],
-  ];
-  const total = parts.reduce((s, [, n]) => s + n, 0);
-  if (total === 0) return null;
-  return (
-    <div style={{ display: 'flex', height: 6, borderRadius: 0, overflow: 'hidden', gap: 1, background: 'var(--cr-ink-2)' }}>
-      {parts.filter(([, n]) => n > 0).map(([k, n]) => (
-        <div key={k} title={`${OUTCOME_META[k].label}: ${n}`} style={{ width: `${(n / total) * 100}%`, background: OUTCOME_COLOR[k] }} />
-      ))}
-    </div>
-  );
-}
-
-function StatTile({ value, label, sub }: { value: React.ReactNode; label: string; sub?: React.ReactNode }) {
-  return (
-    <div style={{ padding: '10px 14px', background: 'var(--cr-ink-2)', border: '1px solid var(--cr-line-1)', borderRadius: 0, minWidth: 96 }}>
-      <div style={{ fontSize: 20, fontWeight: 700, color: 'var(--cr-fg-1)', lineHeight: 1.1 }}>{value}</div>
-      <div style={{ fontSize: 12, color: 'var(--cr-fg-3)', marginTop: 2, textTransform: 'uppercase', letterSpacing: '0.04em' }}>{label}</div>
-      {sub && <div style={{ marginTop: 4 }}>{sub}</div>}
-    </div>
-  );
-}
-
-export default function ActivityTimeline({ onSessionClick, toolFilter: toolFilterProp = 'all', projectFilter = null, onActiveProjects }: Props) {
-  const [sinceHours, setSinceHours] = useState<number>(24 * 7);
-  const toolFilter = VALID_TOOL_FILTERS.has(toolFilterProp as string) ? (toolFilterProp as string) : 'all';
-  const [data, setData] = useState<ActivitySummaryResponse | null>(null);
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+export default function ActivityTimeline({ onSessionClick, toolFilter = 'all', projectFilter = null, onOpenProject, onActiveProjects }: ActivityProps) {
+  const [periodId, setPeriod] = useUrlState('period', '7d', { valid: (v) => PERIODS.some((p) => p.value === v), clearOnUnmount: true });
+  const [loaded, setLoaded] = useState<Loaded | null>(null);
+  const [failed, setFailed] = useState(false);
+  const [busy, setBusy] = useState(true);
+  const [turn, setTurn] = useState(0);
+  const [bucket, setBucket] = useState<number | null>(null);
+  const tool = VALID_TOOL_FILTERS.has(toolFilter) && toolFilter !== 'all' ? toolFilter as AiTool : null;
 
   useEffect(() => {
-    let cancelled = false;
-    setLoading(true);
-    setError(null);
-    const tools = toolFilter === 'all' ? undefined : ([toolFilter] as AiTool[]);
-    getActivitySummary({ sinceHours, project: projectFilter || undefined, tools })
-      .then((res) => {
-        if (cancelled) return;
-        setData(res);
-        if (onActiveProjects) onActiveProjects(Object.fromEntries(res.projects.map(p => [p.id, p.sessions])));
+    let on = true;
+    const period = PERIODS.find((p) => p.value === periodId) ?? PERIODS[1];
+    const scope = { sinceHours: period.hours, project: projectFilter || undefined, tools: tool ? [tool] : undefined };
+    setBusy(true);
+    setFailed(false);
+    setBucket(null);
+    Promise.all([getActivitySummary(scope), getEditsTimeline({ ...scope, limit: EDITS })])
+      .then(([summary, timeline]) => {
+        if (!on) return;
+        setLoaded({ summary, edits: timeline.edits, more: timeline.truncated, period });
+        onActiveProjects?.(Object.fromEntries(summary.projects.map((p) => [p.id, p.sessions])));
       })
-      .catch((e: Error) => { if (!cancelled) { setError(e.message); setData(null); } })
-      .finally(() => { if (!cancelled) setLoading(false); });
-    return () => { cancelled = true; };
-  }, [sinceHours, toolFilter, projectFilter]); // eslint-disable-line react-hooks/exhaustive-deps
-
-  useSidebarExtrasRegister(() => ([{
-    heading: 'Window',
-    rows: PRESETS.map(p => ({
-      id: `activity-window-${p.value}`, label: p.label, on: sinceHours === p.value,
-      onClick: () => setSinceHours(p.value), testId: `activity-window-${p.value}`,
-    })),
-  }]), [sinceHours]);
-
-  const hourly = sinceHours <= 48;
-  const t = data?.totals;
-  const hasData = !!data && (data.projects.length > 0 || data.sessions.length > 0);
+      .catch(() => { if (on) setFailed(true); })
+      .finally(() => { if (on) setBusy(false); });
+    return () => { on = false; };
+  }, [periodId, tool, projectFilter, turn]); // eslint-disable-line react-hooks/exhaustive-deps -- the callback of the parent is new at each render
 
   return (
-    <div className="cr-page-pad" style={{ flex: 1, overflow: 'auto', padding: '20px 24px' }}>
-      <div className="cr-page-header-row" style={{ display: 'flex', alignItems: 'baseline', gap: 12, marginBottom: 4, flexWrap: 'wrap' }}>
-        <h2 style={{ margin: 0, fontSize: 18, fontWeight: 600, color: 'var(--cr-fg-1)' }}>Activity</h2>
-        <span style={{ fontSize: 12, color: 'var(--cr-fg-3)' }}>
-          {isCloud() ? 'what you worked on, and how much' : 'what you worked on — includes the live session'}
-        </span>
-      </div>
-
-      {loading && !data && <Note style={{ marginTop: 12 }}>Loading activity…</Note>}
-      {error && <Plate className="cr-plate-err" style={{ marginTop: 12 }}><span style={{ color: 'var(--cr-err-500)' }}>Error: {error}</span></Plate>}
-
-      {data && !hasData && !loading && (
-        <Note style={{ marginTop: 12 }}>
-          No changes in this window. Widen it, or clear the project/tool filter.
-        </Note>
+    <>
+      <SegmentedControl label="Period" value={periodId} onChange={setPeriod} options={PERIODS} />
+      {failed && (
+        <Plate title="The activity did not load">
+          <Button onClick={() => setTurn((n) => n + 1)}>Try again</Button>
+        </Plate>
       )}
+      {!loaded && !failed && <p role="status" className="cr-cv-quiet">Loading activity…</p>}
+      {loaded && !failed && (loaded.summary.totals.sessions === 0
+        ? <Plate title={`No file changed in the last ${loaded.period.words}`}><p className="cr-cv-quiet">Choose a longer period.</p></Plate>
+        : (
+          <div className="cr-cols cr-act" aria-busy={busy}>
+            <div>
+              <OverTime loaded={loaded} bucket={bucket} onBucket={setBucket} />
+              <Days key={`${periodId}:${bucket}`} loaded={loaded} bucket={bucket} oneProject={!!projectFilter} onOpen={onSessionClick} />
+            </div>
+            <div>
+              {!projectFilter && <Projects summary={loaded.summary} onOpen={onOpenProject} />}
+              <Files summary={loaded.summary} oneProject={!!projectFilter} />
+            </div>
+          </div>
+        ))}
+    </>
+  );
+}
 
-      {data && hasData && t && (
-        <>
-          {/* Pulse + totals */}
-          {/* The pulse chart, then its totals as a schedule. The four boxes were
-              a stat-tile row on --cr-ink-2 — the template AND a second raised
-              ground — and "PULSE · HOURLY" above them was an eyebrow, so it is
-              the plate's own name now. */}
-          <Plate
-            style={{ marginTop: 12 }}
-            title={<>Pulse <span style={{ color: 'var(--cr-fg-3)', fontWeight: 400, fontSize: 12.5 }}>{hourly ? 'hourly' : 'daily'}</span></>}
-          >
-            <Pulse pulse={data.pulse} hourly={hourly} />
-          </Plate>
-          <Metrics
-            
-            items={[
-              { label: 'Sessions', value: String(t.sessions) },
-              { label: 'Files touched', value: String(t.files) },
-              { label: 'Lines changed', value: fmtLines(t.linesAdded, t.linesRemoved) },
-              { label: 'Shipped', value: String(t.shipped), tone: 'ok', sub: `${t.interrupted} interrupted, ${t.abandoned} abandoned, ${t.inProgress} in progress` },
-            ]}
-          />
+const isHourly = (l: Loaded) => l.period.hours <= 48;
 
-          {/* By project */}
-          {data.projects.length > 0 && (
-            /* A card grid of per-project boxes becomes one schedule. Each box
-               held a name, a sparkline, three counts and a chip row — that is a
-               row of comparable data, and in a schedule the counts line up into
-               columns you can read down. The "BY PROJECT" label above it was an
-               eyebrow; the schedule's caption names it. */
-            <Schedule
-              scroll
-              style={{ marginBottom: 18 }}
-              caption="By project"
-              cols={[
-                { key: 'name', kind: 'pn', head: 'Project' },
-                { key: 'trend', head: 'Trend', optional: true },
-                { key: 'files', kind: 'val', head: 'Files' },
-                { key: 'lines', kind: 'rt', head: 'Lines', optional: true },
-                { key: 'sessions', kind: 'val', head: 'Sessions' },
-                { key: 'outcomes', head: 'Outcomes', optional: true },
-              ]}
-              rows={data.projects.map((p) => ({
-                id: p.id,
-                cells: {
-                  name: (
-                    <>
-                      <span style={{ whiteSpace: 'normal', wordBreak: 'break-word' }}>{p.name}</span>
-                      {p.hotFiles.length > 0 && (
-                        <span className="pn-sub">
-                          hot: {p.hotFiles.map((h) => `${base(h.file)} ×${h.edits}`).join(', ')}
-                        </span>
-                      )}
-                    </>
-                  ),
-                  trend: <Sparkline data={p.sparkline} />,
-                  files: p.files,
-                  lines: fmtLines(p.linesAdded, p.linesRemoved),
-                  sessions: p.sessions,
-                  outcomes: <OutcomeBar o={{ ...p.outcomes, sessions: p.sessions, files: p.files, linesAdded: p.linesAdded, linesRemoved: p.linesRemoved }} />,
-                },
-              }))}
-            />
-          )}
+function OverTime({ loaded, bucket, onBucket }: { loaded: Loaded; bucket: number | null; onBucket: (at: number | null) => void }) {
+  const { totals, pulse } = loaded.summary;
+  const hourly = isHourly(loaded);
+  // The server cuts the days at midnight UTC.
+  const day = (at: number, style: Intl.DateTimeFormatOptions) => new Date(at).toLocaleDateString(undefined, { ...style, timeZone: 'UTC' });
+  const name = (at: number) => (hourly
+    ? new Date(at).toLocaleString(undefined, { weekday: 'long', hour: '2-digit', minute: '2-digit' })
+    : day(at, { weekday: 'long', day: 'numeric', month: 'long' }));
+  const every = pulse.length <= 8 ? 1 : Math.ceil(pulse.length / 6);
+  const results = [
+    totals.shipped > 0 && `${totals.shipped} shipped`, totals.inProgress > 0 && `${totals.inProgress} in progress`,
+    totals.interrupted > 0 && `${totals.interrupted} interrupted`, totals.abandoned > 0 && `${totals.abandoned} abandoned`,
+  ].filter(Boolean).join(', ');
+  return (
+    <Plate
+      title={bucket === null ? `Edits in the last ${loaded.period.words}` : `Edits, ${name(bucket)}`}
+      tools={bucket !== null && <button type="button" className="cr-link" onClick={() => onBucket(null)}>Show the whole period</button>}
+    >
+      <Bars
+        label={hourly ? 'Edits for each hour' : 'Edits for each day'} height={140}
+        selected={bucket === null ? null : String(bucket)}
+        onSelect={(k) => onBucket(bucket === Number(k) ? null : Number(k))}
+        columns={pulse.map((p, i) => ({
+          key: String(p.bucket),
+          label: (pulse.length - 1 - i) % every !== 0 ? '' : hourly ? String(new Date(p.bucket).getHours()).padStart(2, '0') : pulse.length <= 8 ? day(p.bucket, { weekday: 'short' }) : day(p.bucket, { day: 'numeric', month: 'short' }),
+          title: `${name(p.bucket)}: ${plural(p.edits, 'edit')} in ${plural(p.sessions, 'conversation')}`,
+          ...(pulse.length <= 8 ? { value: String(p.edits) } : {}),
+          parts: [{ color: 'var(--cr-brand-500)', value: p.edits }],
+        }))}
+      />
+      <dl className="cr-figs cr-act-figs">
+        <div><dt>Conversations</dt><dd>{totals.sessions.toLocaleString()}{results && <small>{results}</small>}</dd></div>
+        <div><dt>Files</dt><dd>{totals.files.toLocaleString()}</dd></div>
+        <div><dt>Lines</dt><dd><Lines added={totals.linesAdded} removed={totals.linesRemoved} /></dd></div>
+      </dl>
+    </Plate>
+  );
+}
 
-          {/* Hottest files */}
-          {data.hotFiles.length > 0 && (
-            <Plate title="Hottest files" style={{ marginBottom: 18 }}>
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-                {data.hotFiles.map((h) => (
-                  <div key={`${h.project}-${h.file}`} style={{ display: 'flex', justifyContent: 'space-between', gap: 10, fontSize: 12, padding: '3px 0', borderTop: '1px solid var(--cr-line-1)' }}>
-                    <span style={{ fontFamily: 'var(--cr-font-annot)', color: 'var(--cr-fg-1)', wordBreak: 'break-all' }} title={h.file}>{base(h.file)}</span>
-                    <span style={{ display: 'flex', gap: 10, whiteSpace: 'nowrap', color: 'var(--cr-fg-3)' }}>
-                      <span>{h.project}</span><span style={{ color: 'var(--cr-brand-500)', fontWeight: 600 }}>{h.edits} edits</span>
+interface Work { id: string; project: string; tool: string; last: number; files: Map<string, number> }
+
+/** Each day, the conversations of that day, and the files that each one edited. */
+function byDay(edits: EditRow[]): Array<{ day: string; edits: number; work: Work[] }> {
+  const days = new Map<string, { edits: number; work: Map<string, Work> }>();
+  for (const e of edits) {
+    const key = new Date(e.ts).toLocaleDateString(undefined, { weekday: 'long', day: 'numeric', month: 'long' });
+    let d = days.get(key);
+    if (!d) days.set(key, d = { edits: 0, work: new Map() });
+    d.edits++;
+    let w = d.work.get(e.sessionId);
+    if (!w) d.work.set(e.sessionId, w = { id: e.sessionId, project: e.repoName || shortProject(e.projectId || e.projectPath), tool: e.tool, last: e.ts, files: new Map() });
+    w.last = Math.max(w.last, e.ts);
+    w.files.set(e.file, (w.files.get(e.file) ?? 0) + 1);
+  }
+  return [...days].map(([day, d]) => ({ day, edits: d.edits, work: [...d.work.values()].sort((a, b) => b.last - a.last) }));
+}
+
+function Days({ loaded, bucket, oneProject, onOpen }: { loaded: Loaded; bucket: number | null; oneProject: boolean; onOpen: (id: string) => void }) {
+  const [all, setAll] = useState(false);
+  const known = useMemo(() => new Map(loaded.summary.sessions.map((s) => [s.id, s])), [loaded]);
+  const span = isHourly(loaded) ? HOUR : 24 * HOUR;
+  const days = useMemo(
+    () => byDay([...loaded.edits].sort((a, b) => b.ts - a.ts).filter((e) => bucket === null || (e.ts >= bucket && e.ts < bucket + span))),
+    [loaded, bucket, span],
+  );
+  const statusOf = (outcome?: string) => (STATUS_WORD as Record<string, { label: string; tone: string } | undefined>)[outcome === 'inProgress' ? 'in_progress' : outcome ?? ''];
+  if (days.length === 0) return <Plate title="What changed"><p className="cr-cv-quiet">{loaded.more ? 'The edits of this time are older than the list.' : 'No edits.'}</p></Plate>;
+  return (
+    <Plate title="What changed" caption={loaded.more ? `The list holds the last ${loaded.edits.length.toLocaleString()} edits.` : undefined}>
+      {(all ? days : days.slice(0, FIRST_DAYS)).map((d) => (
+        <section key={d.day} className="cr-act-day">
+          <h3>{d.day} <small>{plural(d.edits, 'edit')}</small></h3>
+          <ul className="cr-rows">
+            {d.work.map((w) => {
+              const s = known.get(w.id);
+              const status = s?.outcome === 'unknown' ? undefined : statusOf(s?.outcome);
+              const files = [...w.files].sort((a, b) => b[1] - a[1]);
+              return (
+                <li key={w.id}>
+                  <button type="button" className="cr-row cr-work-session" title="Open the changes" onClick={() => onOpen(w.id)}>
+                    <b>{s?.title || 'Untitled conversation'}</b>
+                    <small>{new Date(w.last).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' })}</small>
+                    <small>
+                      <ToolBadge tool={w.tool} size="sm" />
+                      {!oneProject && <span>{w.project}</span>}
+                      {status && <span data-tone={status.tone}>{status.label}</span>}
+                    </small>
+                    <span className="cr-act-files">
+                      {files.slice(0, FIRST_FILES).map(([f]) => <code key={f} title={f}>{f.split('/').pop()}</code>)}
+                      {files.length > FIRST_FILES && <span>and {files.length - FIRST_FILES} more</span>}
                     </span>
-                  </div>
-                ))}
-              </div>
-            </Plate>
-          )}
+                  </button>
+                </li>
+              );
+            })}
+          </ul>
+        </section>
+      ))}
+      {days.length > FIRST_DAYS && <button type="button" className="cr-more" onClick={() => setAll(!all)}>{all ? 'Show fewer days' : `Show all ${days.length} days`}</button>}
+    </Plate>
+  );
+}
 
-          {/* Sessions — narrative rows */}
-          {data.sessions.length > 0 && (
-            <Plate title="Sessions">
-              <Schedule
-                cols={[
-                  { key: 'outcome', head: 'Outcome' },
-                  { key: 'tool', head: 'Tool', optional: true },
-                  { key: 'title', kind: 'pn', head: 'Session' },
-                  { key: 'files', kind: 'val', head: 'Files' },
-                  { key: 'lines', kind: 'rt', head: 'Lines', optional: true },
-                ]}
-                rows={data.sessions.map((s) => {
-                  const om = OUTCOME_META[s.outcome] || OUTCOME_META.in_progress;
-                  return {
-                    id: s.id,
-                    onSelect: onSessionClick ? () => onSessionClick(s.id) : undefined,
-                    cells: {
-                      outcome: <Chip kind={om.kind} size="sm">{om.label}</Chip>,
-                      tool: <ToolBadge tool={s.tool} size="sm" />,
-                      title: s.title || <span style={{ color: 'var(--cr-fg-3)', fontStyle: 'italic' }}>(untitled session)</span>,
-                      files: s.files,
-                      lines: (s.linesAdded > 0 || s.linesRemoved > 0) ? fmtLines(s.linesAdded, s.linesRemoved) : '—',
-                    },
-                  };
-                })}
-              />
-            </Plate>
-          )}
-        </>
-      )}
-    </div>
+function Projects({ summary, onOpen }: { summary: ActivitySummaryResponse; onOpen?: (id: string) => void }) {
+  const rows = [...summary.projects].sort((a, b) => b.linesAdded + b.linesRemoved - a.linesAdded - a.linesRemoved);
+  const max = Math.max(1, ...rows.map((p) => p.linesAdded + p.linesRemoved));
+  return (
+    <Plate title="Projects">
+      <ul className="cr-rows">
+        {rows.map((p) => {
+          const body = (
+            <>
+              <b>{p.name}</b><Lines added={p.linesAdded} removed={p.linesRemoved} />
+              <small>{plural(p.sessions, 'conversation')}, {plural(p.files, 'file')}</small><small>{p.outcomes.shipped > 0 && `${p.outcomes.shipped} shipped`}</small>
+              <u aria-hidden="true"><i style={{ width: `${((p.linesAdded + p.linesRemoved) / max) * 100}%` }} /></u>
+            </>
+          );
+          return <li key={p.id}>{onOpen ? <button type="button" className="cr-row" onClick={() => onOpen(p.id)}>{body}</button> : <div className="cr-row">{body}</div>}</li>;
+        })}
+      </ul>
+    </Plate>
+  );
+}
+
+function Files({ summary, oneProject }: { summary: ActivitySummaryResponse; oneProject: boolean }) {
+  if (summary.hotFiles.length === 0) return null;
+  const max = Math.max(1, ...summary.hotFiles.map((f) => f.edits));
+  return (
+    <Plate title="Files that changed most">
+      <ul className="cr-rows">
+        {summary.hotFiles.map((f) => {
+          const cut = f.file.lastIndexOf('/') + 1;
+          return (
+            <li key={`${f.project}:${f.file}`} className="cr-row" title={f.file}>
+              <b>{f.file.slice(cut)}</b><em>{plural(f.edits, 'edit')}</em>
+              <small>{f.file.slice(0, cut)}</small><small>{!oneProject && shortProject(f.project)}</small>
+              <u aria-hidden="true"><i style={{ width: `${(f.edits / max) * 100}%` }} /></u>
+            </li>
+          );
+        })}
+      </ul>
+    </Plate>
   );
 }

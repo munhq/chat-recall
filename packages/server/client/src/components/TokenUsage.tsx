@@ -1,100 +1,88 @@
-/** Tokens by account, session, model, tool and device, for each hour, day or week. */
-import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { getUsage, type UsageDimension, type UsageGroup, type UsageReport, type UsageSession, type UsageTotals } from '../services/api';
+/** What used the tokens: over time, by account, project, model, starter, tool and device, and task by task. */
+import React, { useEffect, useRef, useState } from 'react';
+import {
+  getUsage, getUsageTasks,
+  type UsageDimension, type UsageFilters, type UsageGroup, type UsageQuery, type UsageReport, type UsageShare, type UsageStats, type UsageTask, type UsageTotals,
+} from '../services/api';
 import { TOOL_MAP } from '../services/tools';
-import { axisTop, fillPeriods, formatTokens, periodLabel, periodStarts, type UsagePeriod } from '../utils/usage-periods';
-import { Button, Note, Plate, Schedule, SegmentedControl, ToolBadge } from './primitives';
+import { fillPeriods, formatTokens, periodLabel, periodStarts, type UsagePeriod } from '../utils/usage-periods';
+import { Bars, CATEGORY, Legend, REST } from './charts';
+import { Button, Input, Note, Page, Plate, SegmentedControl, Tabs } from './primitives';
 import './TokenUsage.css';
 
-type Measure = 'all' | 'input' | 'output' | 'cache' | 'cost';
-type Filters = Partial<Record<UsageDimension, string>>;
-
-const RANGES: Record<UsagePeriod, Array<{ count: number; label: string }>> = {
-  hour: [{ count: 24, label: '24 hours' }, { count: 72, label: '3 days' }, { count: 168, label: '7 days' }],
-  day: [{ count: 7, label: '7 days' }, { count: 30, label: '30 days' }, { count: 90, label: '90 days' }],
-  week: [{ count: 12, label: '12 weeks' }, { count: 26, label: '26 weeks' }, { count: 52, label: '52 weeks' }],
-};
-const MEASURES: Array<{ id: Measure; label: string }> = [
-  { id: 'all', label: 'All tokens' },
-  { id: 'input', label: 'Input' },
-  { id: 'output', label: 'Output' },
-  { id: 'cache', label: 'Cache' },
-  { id: 'cost', label: 'Cost at API prices' },
+interface Range { id: string; label: string; by: UsagePeriod; count: number }
+const RANGES: Range[] = [
+  { id: 'day', label: '24 hours', by: 'hour', count: 24 },
+  { id: 'week', label: '7 days', by: 'day', count: 7 },
+  { id: 'month', label: '30 days', by: 'day', count: 30 },
+  { id: 'year', label: '12 months', by: 'month', count: 12 },
 ];
-const TABLES: Array<{ id: UsageDimension; title: string; one: string }> = [
-  { id: 'account', title: 'Accounts', one: 'Account' },
-  { id: 'origin', title: 'Started by', one: 'Started by' },
-  { id: 'model', title: 'Models', one: 'Model' },
-  { id: 'tool', title: 'Tools', one: 'Tool' },
-  { id: 'device', title: 'Devices', one: 'Device' },
+const DIMENSIONS: Array<{ id: UsageDimension; label: string }> = [
+  { id: 'account', label: 'Account' },
+  { id: 'project', label: 'Project' },
+  { id: 'model', label: 'Model' },
+  { id: 'origin', label: 'Started by' },
+  { id: 'tool', label: 'Tool' },
+  { id: 'device', label: 'Device' },
 ];
-/** Rows of a table before "Show all". */
-const FIRST_ROWS = 10;
-
-function valueOf(t: UsageTotals, m: Measure): number {
-  switch (m) {
-    case 'input': return t.input;
-    case 'output': return t.output;
-    case 'cache': return t.cacheRead + t.cacheWrite;
-    case 'cost': return t.costUsd;
-    default: return t.input + t.output + t.cacheRead + t.cacheWrite;
-  }
-}
-
-const dollars = (n: number): string => (n > 0 && n < 0.01 ? '<$0.01'
-  : `$${n.toLocaleString(undefined, n < 100 ? { minimumFractionDigits: 2, maximumFractionDigits: 2 } : { maximumFractionDigits: 0 })}`);
-const show = (n: number, m: Measure): string => (m === 'cost' ? dollars(n) : formatTokens(n));
-
-function costOf(t: UsageTotals): string {
-  return t.costUsd === 0 && t.unpricedTokens > 0 ? 'No price' : dollars(t.costUsd);
-}
-
 const ORIGINS: Record<string, string> = { person: 'You', subagent: 'Subagents', script: 'Scripts and agents' };
+const FIRST_GROUPS = 7;
+const FIRST_PROJECTS = 10;
+const FIRST_TASKS = 10;
+const HOUR_MS = 3_600_000;
 
-/** The last part of a repository id or of a path. */
-function shortProject(project: string): string {
-  return project.replace(/\/+$/, '').split(/[/:]/).pop() ?? '';
+const totalOf = (t: UsageTotals): number => t.input + t.output + t.cacheRead + t.cacheWrite;
+const readPerReply = (t: UsageTotals): number => (t.replies > 0 ? (totalOf(t) - t.output) / t.replies : 0);
+const count = (n: number): string => n.toLocaleString();
+const plural = (n: number, one: string, many = `${one}s`): string => `${count(n)} ${n === 1 ? one : many}`;
+
+function dollars(n: number): string {
+  if (n > 0 && n < 0.01) return '<$0.01';
+  return `$${n.toLocaleString(undefined, n < 100 ? { minimumFractionDigits: 2, maximumFractionDigits: 2 } : { maximumFractionDigits: 0 })}`;
 }
-
-function nameOf(d: UsageDimension, g: UsageGroup): string {
-  if (d === 'tool') return (TOOL_MAP as Record<string, { label: string }>)[g.id]?.label ?? g.name;
-  if (d === 'origin') return ORIGINS[g.id] ?? 'Not recorded';
-  return g.name || { account: 'Account not recorded', model: 'Model not recorded', device: 'Device not recorded' }[d];
+/** The price of the tokens. The mark ≥ says that some of them have no known price. */
+function costOf(t: UsageTotals): string {
+  if (t.costUsd === 0 && t.unpricedTokens > 0) return 'No price';
+  return `${t.unpricedTokens > totalOf(t) * 0.005 ? '≥ ' : ''}${dollars(t.costUsd)}`;
 }
-
-const VALUE_COLS = [
-  { key: 'share', head: 'Share', kind: 'val' as const },
-  { key: 'all', head: 'All', kind: 'val' as const },
-  { key: 'input', head: 'Input', kind: 'val' as const },
-  { key: 'output', head: 'Output', kind: 'val' as const },
-  { key: 'cache', head: 'Cache', kind: 'val' as const },
-  { key: 'cost', head: 'Cost', kind: 'val' as const },
-  { key: 'replies', head: 'Replies', kind: 'val' as const },
-  { key: 'context', head: 'Context per reply', kind: 'val' as const },
-];
-/** The share of a row in the selected measure. A small row reads as "<1%". */
 function shareOf(n: number, total: number): string {
   if (!(n > 0) || !(total > 0)) return '0%';
   const pct = (n / total) * 100;
   return pct < 1 ? '<1%' : `${Math.round(pct)}%`;
 }
+/** The change from the time before. Empty when that time has no record. */
+function change(now: number, before: number | null | undefined): string {
+  if (before === null || before === undefined) return '';
+  if (before === 0) return now > 0 ? 'new' : '';
+  const ratio = now / before;
+  if (ratio >= 10) return `×${Math.round(ratio)}`;
+  const pct = Math.round((ratio - 1) * 100);
+  return pct === 0 ? 'no change' : `${pct > 0 ? '+' : '−'}${Math.abs(pct)}%`;
+}
 
-const valueCells = (t: UsageTotals, m: Measure, total: number) => ({
-  share: shareOf(valueOf(t, m), total),
-  replies: t.replies.toLocaleString(),
-  context: formatTokens(t.replies > 0 ? (t.input + t.cacheRead + t.cacheWrite) / t.replies : 0),
-  all: formatTokens(valueOf(t, 'all')), input: formatTokens(t.input), output: formatTokens(t.output),
-  cache: formatTokens(valueOf(t, 'cache')), cost: costOf(t),
-});
+/** The last part of a repository id or of a path. */
+const shortProject = (id: string): string => id.replace(/\/+$/, '').split(/[/:]/).pop() || 'No project recorded';
+const toolLabel = (id: string): string => (TOOL_MAP as Record<string, { label: string } | undefined>)[id]?.label ?? id;
+const originLabel = (id: string): string => ORIGINS[id] ?? 'Not recorded';
+const titleOf = (t: UsageTask): string => (t.synced ? t.title || 'Session with no title' : 'Session not synced');
 
-const largestFirst = <T extends UsageTotals>(rows: T[], m: Measure): T[] => [...rows].sort((a, b) => valueOf(b, m) - valueOf(a, m));
+function nameOf(d: UsageDimension, g: { id: string; name: string }): string {
+  switch (d) {
+    case 'tool': return toolLabel(g.id);
+    case 'origin': return originLabel(g.id);
+    case 'project': return shortProject(g.id);
+    default: return g.name || `${{ account: 'Account', model: 'Model', device: 'Device' }[d]} not recorded`;
+  }
+}
+
+interface Loaded { report: UsageReport; range: Range; starts: number[]; split: UsageDimension; query: UsageQuery }
 
 export default function TokenUsage({ onOpenSession }: { onOpenSession: (sessionId: string) => void }) {
-  const [by, setBy] = useState<UsagePeriod>('day');
-  const [count, setCount] = useState(30);
-  const [measure, setMeasure] = useState<Measure>('all');
-  const [filters, setFilters] = useState<Filters>({});
-  const [loaded, setLoaded] = useState<{ report: UsageReport; by: UsagePeriod; starts: number[] } | null>(null);
+  const [range, setRange] = useState(RANGES[1]);
+  const [split, setSplit] = useState<UsageDimension>('account');
+  const [filters, setFilters] = useState<UsageFilters>({});
+  const [focus, setFocus] = useState<number | null>(null);
+  const [loaded, setLoaded] = useState<Loaded | null>(null);
   const [failed, setFailed] = useState(false);
   const [busy, setBusy] = useState(true);
   const [attempt, setAttempt] = useState(0);
@@ -102,15 +90,16 @@ export default function TokenUsage({ onOpenSession }: { onOpenSession: (sessionI
   useEffect(() => {
     let current = true;
     const now = Date.now();
-    const starts = periodStarts(by, count, now);
+    const starts = periodStarts(range.by, range.count, now);
+    const query: UsageQuery = { by: range.by, from: starts[0], to: now, focus, filters };
     setBusy(true);
     setFailed(false);
-    getUsage({ by, from: starts[0], to: now, filters })
-      .then((report) => { if (current) setLoaded({ report, by, starts }); })
+    getUsage({ ...query, split })
+      .then((report) => { if (current) setLoaded({ report, range, starts, split, query }); })
       .catch(() => { if (current) setFailed(true); })
       .finally(() => { if (current) setBusy(false); });
     return () => { current = false; };
-  }, [by, count, filters, attempt]);
+  }, [range, split, filters, focus, attempt]);
 
   const toggle = (d: UsageDimension, id: string) => setFilters((f) => {
     const next = { ...f };
@@ -119,233 +108,390 @@ export default function TokenUsage({ onOpenSession }: { onOpenSession: (sessionI
   });
 
   const report = loaded?.report;
-  const filtered = Object.keys(filters).length > 0;
-  const empty = report && !filtered && report.breakdown.account.length === 0;
-  const groupOf = new Map(report ? TABLES.flatMap((t) => report.breakdown[t.id].map((g) => [`${t.id}:${g.id}`, g] as const)) : []);
+  const groups = new Map(DIMENSIONS.flatMap((d) => (report?.breakdown[d.id] ?? []).map((g) => [`${d.id}:${g.id}`, g] as const)));
+  const chosen = DIMENSIONS.filter((d) => filters[d.id] !== undefined).map((d) => {
+    const g = groups.get(`${d.id}:${filters[d.id]}`);
+    return { ...d, name: g ? nameOf(d.id, g) : filters[d.id]! };
+  });
+  const filtered = chosen.length > 0 || focus !== null;
+  const none = report !== undefined && report.totals.replies === 0;
 
   return (
-    <div className="cr-usage" data-testid="token-usage">
-      <h2 className="cr-usage-h">Tokens</h2>
-      <div className="cr-usage-controls">
+    <Page
+      title="Tokens"
+      data-testid="token-usage"
+      tools={(
         <SegmentedControl
-          value={by}
-          onChange={(v) => { setBy(v as UsagePeriod); setCount(RANGES[v as UsagePeriod][v === 'day' ? 1 : 0].count); }}
-          options={[{ value: 'hour', label: 'Hour' }, { value: 'day', label: 'Day' }, { value: 'week', label: 'Week' }]}
+          label="Period"
+          value={range.id}
+          onChange={(id) => { setRange(RANGES.find((r) => r.id === id)!); setFocus(null); }}
+          options={RANGES.map((r) => ({ value: r.id, label: r.label }))}
         />
-        <SegmentedControl
-          value={String(count)}
-          onChange={(v) => setCount(Number(v))}
-          options={RANGES[by].map((r) => ({ value: String(r.count), label: r.label }))}
-        />
-        {TABLES.filter((t) => filters[t.id] !== undefined).map((t) => {
-          const g = groupOf.get(`${t.id}:${filters[t.id]}`);
-          return (
-            <Button key={t.id} size="sm" iconRight="x" onClick={() => toggle(t.id, filters[t.id]!)} aria-label={`Remove the filter ${t.one}`}>
-              {t.one}: {g ? nameOf(t.id, g) : filters[t.id]}
-            </Button>
-          );
-        })}
-        {filtered && <Button size="sm" variant="ghost" onClick={() => setFilters({})}>Clear filters</Button>}
-      </div>
+      )}
+    >
+      {filtered && (
+        <div className="cr-usage-chosen">
+          {chosen.map((c) => (
+            <Button key={c.id} variant="primary" iconRight="x" onClick={() => toggle(c.id, filters[c.id]!)} aria-label={`Remove the filter ${c.label}: ${c.name}`}>{c.name}</Button>
+          ))}
+          {focus !== null && (
+            <Button variant="primary" iconRight="x" onClick={() => setFocus(null)} aria-label={`Remove the filter ${periodLabel(range.by, focus, true)}`}>{periodLabel(range.by, focus, true)}</Button>
+          )}
+          {chosen.length + (focus === null ? 0 : 1) > 1 && <Button variant="ghost" onClick={() => { setFilters({}); setFocus(null); }}>Remove all</Button>}
+        </div>
+      )}
 
       {failed && (
-        <Note title="Token usage did not load">
+        <Note title="The token use did not load">
           <div className="cr-note-p">
-            <p style={{ margin: '0 0 10px' }}>The server did not answer this request.</p>
-            <Button size="sm" onClick={() => setAttempt((n) => n + 1)}>Try again</Button>
+            <p>The server did not answer.</p>
+            <Button onClick={() => setAttempt((n) => n + 1)}>Try again</Button>
           </div>
         </Note>
       )}
-      {!report && !failed && <p role="status" style={{ color: 'var(--cr-fg-2)' }}>Loading token usage…</p>}
-      {empty && !failed && (
-        <Note title="No tokens in this range" cmd={`curl -fsSL ${window.location.origin}/install.sh | sh`}>
-          <div className="cr-note-p">Each computer counts its own tokens and sends them when it syncs. The first count reads every transcript and can take a few minutes. If a computer is missing here, run this command on it to update chat-recall.</div>
+      {!report && !failed && <p role="status" className="cr-usage-quiet">Loading token use…</p>}
+      {none && !failed && (filtered ? (
+        <Plate title="No tokens here"><p>Remove a filter or choose a longer period.</p></Plate>
+      ) : (
+        <Note title={`No tokens in the last ${loaded!.range.label}`} cmd={`curl -fsSL ${window.location.origin}/install.sh | sh`}>
+          <div className="cr-note-p">Each computer counts its own tokens and sends them when it syncs. The first count reads every conversation and can take a few minutes. If a computer is missing, run this command on it to update Chat Recall.</div>
         </Note>
-      )}
+      ))}
 
-      {report && !empty && !failed && (
-        <div aria-busy={busy} style={{ opacity: busy ? 0.6 : 1 }}>
-          <Plate flush>
-            <div className="cr-usage-sum">
-              {MEASURES.map((m) => (
-                <button key={m.id} type="button" aria-pressed={measure === m.id} onClick={() => setMeasure(m.id)}>
-                  {m.label}<b>{m.id === 'cost' ? costOf(report.totals) : show(valueOf(report.totals, m.id), m.id)}</b>
-                </button>
-              ))}
+      {report && !none && !failed && (
+        <>
+          <div className="cr-cols cr-usage" aria-busy={busy}>
+            <div>
+              <OverTime loaded={loaded!} filters={filters} onSplit={setSplit} onFocus={setFocus} onToggle={toggle} />
+              <Kinds totals={report.totals} />
+              {loaded!.range.id !== 'day' && <WeekHours cells={report.weekHours} />}
             </div>
-            <Chart by={loaded!.by} starts={loaded!.starts} report={report} measure={measure} />
-            {measure === 'cost' && (
-              <div className="cr-plate-cap">
-                An estimate from public API prices. A subscription does not bill this amount.
-                {report.totals.unpricedTokens > 0 && ` ${formatTokens(report.totals.unpricedTokens)} tokens are from models with no known price.`}
-              </div>
-            )}
-            <details className="cr-usage-more">
-              <summary>Show as a table</summary>
-              <Schedule
-                stack
-                cols={[{ key: 'name', head: by === 'hour' ? 'Hour' : by === 'day' ? 'Day' : 'Week', kind: 'pn' }, ...VALUE_COLS]}
-                rows={[...report.periods].reverse().map((p) => ({
-                  id: String(p.at),
-                  cells: { name: periodLabel(loaded!.by, p.at, true), ...valueCells(p, measure, valueOf(report.totals, measure)) },
-                }))}
-                empty="No tokens in this range"
-              />
-            </details>
-          </Plate>
-          <div className="cr-usage-stack">
-            {TABLES.slice(0, 2).map((t) => (
-              <Breakdown key={t.id} measure={measure} dimension={t.id} title={t.title} one={t.one} groups={report.breakdown[t.id]} selected={filters[t.id]} onToggle={(id) => toggle(t.id, id)} />
-            ))}
-            <Sessions sessions={report.sessions} measure={measure} total={valueOf(report.totals, measure)} onOpen={onOpenSession} />
-            {TABLES.slice(2).map((t) => (
-              <Breakdown key={t.id} measure={measure} dimension={t.id} title={t.title} one={t.one} groups={report.breakdown[t.id]} selected={filters[t.id]} onToggle={(id) => toggle(t.id, id)} />
-            ))}
+            <div>
+              <Numbers report={report} />
+              <UsedFor key={JSON.stringify([loaded!.range.id, loaded!.query.focus, loaded!.query.filters])} loaded={loaded!} onOpen={onOpenSession} />
+              <ReadSizes sizes={report.readSizes} />
+            </div>
           </div>
-        </div>
+          <p className="cr-usage-quiet">
+            “At API prices” is what the same tokens cost through the API. A subscription does not bill this amount.
+            {report.totals.unpricedTokens > 0 && ` ${formatTokens(report.totals.unpricedTokens)} tokens are from models with no known price.`}
+          </p>
+        </>
       )}
-    </div>
+    </Page>
   );
 }
 
-function Sessions({ sessions, measure, total, onOpen }: { sessions: UsageSession[]; measure: Measure; total: number; onOpen: (id: string) => void }) {
-  const [all, setAll] = useState(false);
-  const sorted = largestFirst(sessions, measure);
-  return (
-    <div>
-      <Schedule
-        stack
-        caption="Largest sessions"
-        cols={[{ key: 'name', head: 'Session', kind: 'pn' }, ...VALUE_COLS]}
-        rows={(all ? sorted : sorted.slice(0, FIRST_ROWS)).map((s) => ({
-          id: JSON.stringify([s.session, s.tool, s.account, s.origin]),
-          onSelect: s.synced ? () => onOpen(s.session) : undefined,
-          cells: {
-            name: (
-              <>
-                {s.synced ? s.title || 'Session with no title' : 'Session not synced'}
-                <span className="pn-sub">
-                  {[s.origin === 'subagent' ? 'Subagents of this session' : s.origin === 'script' ? 'Started by a script or an agent' : '', shortProject(s.project), s.account].filter(Boolean).join(' · ')}
-                </span>
-              </>
-            ),
-            ...valueCells(s, measure, total),
-          },
-        }))}
-        empty="No session is recorded in this range"
-      />
-      {sorted.length > FIRST_ROWS && (
-        <Button size="sm" variant="ghost" onClick={() => setAll(!all)} style={{ marginTop: 8 }}>
-          {all ? 'Show fewer' : `Show all ${sorted.length}`}
-        </Button>
-      )}
-    </div>
-  );
+/** Keeps the colour of each row while the reader taps days and filters. */
+function useColours(key: string, groups: UsageGroup[]): (id: string) => string {
+  const kept = useRef<{ key: string; slots: Map<string, number> }>({ key: '', slots: new Map() });
+  if (kept.current.key !== key) kept.current = { key, slots: new Map() };
+  const { slots } = kept.current;
+  for (const g of groups) if (!slots.has(g.id) && slots.size < CATEGORY.length) slots.set(g.id, slots.size);
+  return (id) => { const n = slots.get(id); return n === undefined ? REST : CATEGORY[n]; };
 }
 
-function Breakdown({ dimension, title, one, groups, measure, selected, onToggle }: {
-  dimension: UsageDimension; title: string; one: string; groups: UsageGroup[]; measure: Measure; selected?: string; onToggle: (id: string) => void;
+function OverTime({ loaded, filters, onSplit, onFocus, onToggle }: {
+  loaded: Loaded; filters: UsageFilters;
+  onSplit: (d: UsageDimension) => void; onFocus: (at: number | null) => void; onToggle: (d: UsageDimension, id: string) => void;
 }) {
+  const { report, range, starts, split, query } = loaded;
   const [all, setAll] = useState(false);
-  const sorted = largestFirst(groups, measure);
-  const total = groups.reduce((n, g) => n + valueOf(g, measure), 0);
-  const shown = all ? sorted : sorted.filter((g, i) => i < FIRST_ROWS || g.id === selected);
+  const groups = report.breakdown[split];
+  const colour = useColours(`${split}:${range.id}`, groups);
+  const total = totalOf(report.totals);
+  const sum = groups.reduce((n, g) => n + totalOf(g), 0);
+  const few = starts.length <= 7;
+
+  const byColour = new Map<string, number[]>();
+  for (const [id, points] of Object.entries(report.series)) {
+    const c = colour(id);
+    let row = byColour.get(c);
+    if (!row) byColour.set(c, row = starts.map(() => 0));
+    const sums = row;
+    fillPeriods(starts, points).forEach((p, i) => { sums[i] += p.value?.tokens ?? 0; });
+  }
+  const order = [...CATEGORY, REST].filter((c) => byColour.has(c));
+  const every = few || range.id === 'year' ? 1 : Math.ceil(starts.length / 6);
+
+  const label = (at: number): string => {
+    const d = new Date(at);
+    if (range.id === 'day') return String(d.getHours()).padStart(2, '0');
+    if (range.id === 'week') return d.toLocaleDateString(undefined, { weekday: 'short' });
+    if (range.id === 'year') return d.toLocaleDateString(undefined, { month: 'narrow' });
+    return String(d.getDate());
+  };
+  const difference = change(total, report.before ? totalOf(report.before) : null);
+  const shown = groups.filter((g, i) => all || i < FIRST_GROUPS || filters[split] === g.id);
+
   return (
-    <div>
-      <Schedule
-        stack
-        caption={title}
-        cols={[{ key: 'name', head: one, kind: 'pn' }, ...VALUE_COLS]}
-        rows={shown.map((g) => ({
-          id: g.id,
-          current: g.id === selected,
-          onSelect: () => onToggle(g.id),
-          cells: {
-            name: (
-              <span className="cr-usage-name">
-                {nameOf(dimension, g)}
-                {dimension === 'account' && g.tool && <ToolBadge tool={g.tool} size="sm" />}
-              </span>
-            ),
-            ...valueCells(g, measure, total),
-          },
-        }))}
-        empty="No tokens in this range"
+    <Plate>
+      <h2 className="cr-sr-only">Tokens over time</h2>
+      <p className="cr-big">{formatTokens(total)}</p>
+      <p className="cr-big-cap">
+        {query.focus !== null ? `tokens, ${periodLabel(range.by, query.focus, true)}` : `tokens in the last ${range.label}`}
+        {difference && difference !== 'new' && `, ${difference} against the ${range.label} before`}
+      </p>
+      <Bars
+        label={`Tokens for each ${range.by}`}
+        selected={query.focus === null ? null : String(query.focus)}
+        onSelect={(key) => onFocus(query.focus === Number(key) ? null : Number(key))}
+        columns={starts.map((at, i) => {
+          const parts = order.map((c) => ({ color: c, value: byColour.get(c)![i] }));
+          const n = parts.reduce((a, p) => a + p.value, 0);
+          return {
+            key: String(at), parts, title: `${periodLabel(range.by, at, true)}: ${formatTokens(n)} tokens`,
+            label: (starts.length - 1 - i) % every === 0 ? label(at) : '',
+            ...(few ? { value: formatTokens(n) } : {}),
+          };
+        })}
       />
-      {groups.length > FIRST_ROWS && (
-        <Button size="sm" variant="ghost" onClick={() => setAll(!all)} style={{ marginTop: 8 }}>
-          {all ? 'Show fewer' : `Show all ${groups.length}`}
-        </Button>
-      )}
-    </div>
+      <div className="cr-usage-tabs">
+        <Tabs label="Split by" value={split} onChange={(d) => { onSplit(d as UsageDimension); setAll(false); }} options={DIMENSIONS.map((d) => ({ value: d.id, label: d.label }))} />
+      </div>
+      <Legend
+        rows={shown.map((g) => ({
+          key: g.id, color: colour(g.id), name: nameOf(split, g), value: formatTokens(totalOf(g)),
+          note: [split === 'account' && g.tool ? toolLabel(g.tool) : '', shareOf(totalOf(g), sum), change(totalOf(g), g.before)].filter(Boolean).join(', '),
+          side: costOf(g), pressed: filters[split] === g.id, onSelect: () => onToggle(split, g.id),
+        }))}
+      />
+      {groups.length > FIRST_GROUPS && <button type="button" className="cr-more" onClick={() => setAll(!all)}>{all ? 'Show fewer' : `Show all ${groups.length}`}</button>}
+    </Plate>
   );
 }
 
-function Chart({ by, starts, report, measure }: { by: UsagePeriod; starts: number[]; report: UsageReport; measure: Measure }) {
-  const [active, setActive] = useState<number | null>(null);
-  const scroll = useRef<HTMLDivElement>(null);
-  const columns = useMemo(
-    () => fillPeriods(starts, report.periods).map((p) => ({ at: p.at, n: p.value ? valueOf(p.value, measure) : 0 })),
-    [starts, report, measure],
+function Numbers({ report }: { report: UsageReport }) {
+  const { totals: t, before, busiestHour } = report;
+  const { origin, project } = report.breakdown;
+  const others = origin.filter((g) => g.id === 'subagent' || g.id === 'script').reduce((n, g) => n + totalOf(g), 0);
+  const known = origin.reduce((n, g) => n + totalOf(g), 0);
+  const rows: Array<[string, string, string]> = [
+    ['At API prices', costOf(t), before && before.costUsd > 0 ? `${dollars(before.costUsd)} before` : ''],
+    ['Replies', count(t.replies), change(t.replies, before?.replies)],
+    ['Sessions', count(t.sessions), `in ${plural(project.filter((g) => g.id !== '').length, 'project')}`],
+    ['Read for each reply', formatTokens(readPerReply(t)), before && before.replies > 0 ? `${formatTokens(readPerReply(before))} before` : ''],
+    ['Written by the AIs', formatTokens(t.output), change(t.output, before?.output)],
+    ['Not started by you', shareOf(others, known), 'subagents, scripts and agents'],
+    ['Active hours', count(t.activeHours), before ? `${count(before.activeHours)} before` : ''],
+  ];
+  if (busiestHour) rows.push(['Most sessions in one hour', count(busiestHour.sessions), periodLabel('hour', busiestHour.at)]);
+  return (
+    <Plate title="In numbers">
+      <dl className="cr-figs">
+        {rows.map(([name, value, note]) => <div key={name}><dt>{name}</dt><dd>{value}{note && <small>{note}</small>}</dd></div>)}
+      </dl>
+    </Plate>
   );
-  const top = axisTop(Math.max(0, ...columns.map((c) => c.n)));
+}
 
-  // The newest period is at the right end, so a chart wider than the screen opens there.
+/** The projects with their tasks, or the tasks that match a search. */
+function UsedFor({ loaded, onOpen }: { loaded: Loaded; onOpen: (id: string) => void }) {
+  const { report, query } = loaded;
+  const [text, setText] = useState('');
+  const [search, setSearch] = useState('');
+  const [open, setOpen] = useState<string | null>(query.filters.project ?? null);
+  const [all, setAll] = useState(false);
   useEffect(() => {
-    setActive(null);
-    if (scroll.current) scroll.current.scrollLeft = scroll.current.scrollWidth;
-  }, [starts]);
+    const t = setTimeout(() => setSearch(text.trim()), 200);
+    return () => clearTimeout(t);
+  }, [text]);
 
-  const peak = columns.reduce((best, c) => (c.n > best.n ? c : best), columns[0]);
-  const read = active !== null ? columns[active] : null;
-  const label = MEASURES.find((m) => m.id === measure)!.label;
+  const projects = report.breakdown.project.filter((g) => query.filters.project === undefined || g.id === query.filters.project);
+  const top = Math.max(1, ...projects.map(totalOf));
+  const shown = all ? projects : projects.slice(0, FIRST_PROJECTS);
+  return (
+    <Plate title="What you used it for">
+      <Input type="search" icon="search" inputSize="lg" placeholder="Find a task or a project" aria-label="Find a task or a project" value={text} onChange={(e) => setText(e.target.value)} onClear={() => setText('')} />
+      {search ? <Tasks key={search} query={query} search={search} onOpen={onOpen} /> : (
+        <>
+          <ul className="cr-rows cr-usage-projects">
+            {shown.map((g) => {
+              const on = open === g.id;
+              return (
+                <li key={g.id}>
+                  <button type="button" className="cr-row" aria-expanded={on} onClick={() => setOpen(on ? null : g.id)}>
+                    <b>{nameOf('project', g)}</b><em>{formatTokens(totalOf(g))}</em>
+                    <small>{[plural(g.sessions, 'session'), change(totalOf(g), g.before)].filter(Boolean).join(', ')}</small><small>{costOf(g)}</small>
+                    <u aria-hidden="true"><i style={{ width: `${(totalOf(g) / top) * 100}%` }} /></u>
+                  </button>
+                  {on && <div className="cr-usage-sub"><Tasks query={{ ...query, filters: { ...query.filters, project: g.id } }} onOpen={onOpen} /></div>}
+                </li>
+              );
+            })}
+          </ul>
+          {projects.length > FIRST_PROJECTS && <button type="button" className="cr-more" onClick={() => setAll(!all)}>{all ? 'Show fewer' : `Show all ${projects.length} projects`}</button>}
+        </>
+      )}
+    </Plate>
+  );
+}
 
-  const onKeyDown = (e: React.KeyboardEvent) => {
-    const from = active ?? columns.length - 1;
-    const to = { ArrowLeft: active === null ? from : from - 1, ArrowRight: from + 1, Home: 0, End: columns.length - 1 }[e.key];
-    if (to === undefined) return;
-    e.preventDefault();
-    const next = Math.min(columns.length - 1, Math.max(0, to));
-    setActive(next);
-    scroll.current?.querySelectorAll('.cr-usage-col')[next]?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
-  };
+function Tasks({ query, search, onOpen }: { query: UsageQuery; search?: string; onOpen: (id: string) => void }) {
+  const [limit, setLimit] = useState(FIRST_TASKS);
+  const [found, setFound] = useState<{ total: number; tasks: UsageTask[] } | null>(null);
+  const [failed, setFailed] = useState(false);
+  const [open, setOpen] = useState<string | null>(null);
+  const [attempt, setAttempt] = useState(0);
+  const key = JSON.stringify(query);
 
+  useEffect(() => {
+    let current = true;
+    setFailed(false);
+    getUsageTasks({ ...(JSON.parse(key) as UsageQuery), search, limit })
+      .then((r) => { if (current) setFound(r); })
+      .catch(() => { if (current) setFailed(true); });
+    return () => { current = false; };
+  }, [key, search, limit, attempt]);
+
+  if (failed) return <p className="cr-usage-quiet">The tasks did not load. <button type="button" className="cr-link" onClick={() => setAttempt((n) => n + 1)}>Try again</button></p>;
+  if (!found) return <p role="status" className="cr-usage-quiet">Loading tasks…</p>;
+  if (found.total === 0) {
+    return <p className="cr-usage-quiet">{search ? `Nothing matches “${search}”. Try one word of the title.` : 'These tokens have no session recorded.'}</p>;
+  }
   return (
     <>
-      <div className="cr-usage-read" aria-live="polite">
-        {read
-          ? <>{periodLabel(by, read.at, true)}: <b>{show(read.n, measure)}</b></>
-          : peak.n > 0 && <>Highest: <b>{show(peak.n, measure)}</b>, {periodLabel(by, peak.at, true)}</>}
-      </div>
-      <div className="cr-usage-plot">
-        <div className="cr-usage-y" aria-hidden="true">
-          <span>{show(top, measure)}</span><span>{show(top / 2, measure)}</span><span>0</span>
-        </div>
-        <div className="cr-usage-scroll" ref={scroll}>
-          <div style={{ minWidth: columns.length * 5 }}>
-            <div
-              className="cr-usage-cols"
-              role="group"
-              tabIndex={0}
-              aria-label={`${label} by ${by}. Use the left and right arrow keys to read each ${by}.`}
-              onKeyDown={onKeyDown}
-              onPointerLeave={() => setActive(null)}
-              onBlur={() => setActive(null)}
-            >
-              {columns.map((c, i) => (
-                <div key={c.at} className="cr-usage-col" data-on={active === i ? '' : undefined} onPointerEnter={() => setActive(i)} onPointerDown={() => setActive(i)}>
-                  <i style={{ height: c.n > 0 ? `max(1px, ${(c.n / top) * 100}%)` : 0 }} />
-                </div>
-              ))}
-            </div>
-            <div className="cr-usage-x" aria-hidden="true">
-              <span>{periodLabel(by, starts[0])}</span>
-              <span>{periodLabel(by, starts[Math.floor(starts.length / 2)])}</span>
-              <span>{periodLabel(by, starts[starts.length - 1])}</span>
-            </div>
-          </div>
-        </div>
-      </div>
+      <ul className="cr-rows">
+        {found.tasks.map((t) => {
+          const on = open === t.session;
+          return (
+            <li key={t.session}>
+              <button type="button" className="cr-row" aria-expanded={on} onClick={() => setOpen(on ? null : t.session)}>
+                <b>{titleOf(t)}</b><em>{formatTokens(totalOf(t))}</em>
+                <small>{search && t.project ? `${shortProject(t.project)}, ` : ''}{plural(t.replies, 'reply', 'replies')}</small><small>{costOf(t)}</small>
+              </button>
+              {on && <Detail task={t} onOpen={onOpen} />}
+            </li>
+          );
+        })}
+      </ul>
+      {found.total > found.tasks.length && limit < 200 && (
+        <button type="button" className="cr-more" onClick={() => setLimit(Math.min(200, limit + 30))}>Show more of {count(found.total)}</button>
+      )}
     </>
+  );
+}
+
+function when(first: number, last: number): string {
+  const day = (at: number) => new Date(at).toLocaleDateString(undefined, { day: 'numeric', month: 'short' });
+  const time = (at: number) => new Date(at).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' });
+  const end = last + HOUR_MS;
+  return `${day(first)}, ${time(first)} to ${day(first) === day(last) ? '' : `${day(last)}, `}${time(end)}`;
+}
+
+const KINDS: Array<{ key: 'cacheRead' | 'cacheWrite' | 'input' | 'output'; name: string; note: string }> = [
+  { key: 'cacheRead', name: 'Conversation read again', note: 'read from the cache' },
+  { key: 'cacheWrite', name: 'New to the conversation', note: 'written to the cache' },
+  { key: 'input', name: 'Sent without the cache', note: 'input' },
+  { key: 'output', name: 'Written by the AI', note: 'output' },
+];
+
+function Detail({ task: t, onOpen }: { task: UsageTask; onOpen: (id: string) => void }) {
+  const total = totalOf(t);
+  const mixes: Array<[string, UsageShare[]]> = [
+    ['Model', t.models.map((m) => ({ ...m, name: m.name || 'Not recorded' }))],
+    ['Started by', t.origins.map((o) => ({ ...o, name: originLabel(o.name) }))],
+    ['Account', t.accounts.map((a) => ({ ...a, name: a.name || 'Not recorded' }))],
+    ['Type of token', KINDS.map((k) => ({ name: k.name, tokens: t[k.key] })).filter((k) => k.tokens > 0)],
+  ];
+  return (
+    <div className="cr-usage-detail">
+      <p>{when(t.first, t.last)}</p>
+      <dl>
+        <div><dt>Read for each reply</dt><dd>{formatTokens(readPerReply(t))}</dd></div>
+        <div><dt>Written for each reply</dt><dd>{formatTokens(t.replies > 0 ? t.output / t.replies : 0)}</dd></div>
+        <div><dt>Active hours</dt><dd>{count(t.activeHours)}</dd></div>
+      </dl>
+      <div className="cr-usage-mix">
+        {mixes.map(([name, shares]) => (
+          <div key={name}>
+            <h3>{name}</h3>
+            <ul>{shares.slice(0, 5).map((s) => <li key={s.name}><span>{s.name}</span><b>{formatTokens(s.tokens)}</b><em>{shareOf(s.tokens, total)}</em></li>)}</ul>
+          </div>
+        ))}
+      </div>
+      {t.synced
+        ? <Button variant="primary" onClick={() => onOpen(t.session)}>Open the conversation</Button>
+        : <p>The conversation is not synced, so only its tokens are here.</p>}
+    </div>
+  );
+}
+
+function Kinds({ totals }: { totals: UsageStats }) {
+  const total = totalOf(totals);
+  return (
+    <Plate title="Type of token">
+      <div className="cr-usage-kinds" aria-hidden="true">
+        {KINDS.map((k, i) => totals[k.key] > 0 && <i key={k.key} style={{ flex: `${totals[k.key]} 0 0`, background: CATEGORY[i] }} />)}
+      </div>
+      <Legend rows={KINDS.map((k, i) => ({ key: k.key, color: CATEGORY[i], name: k.name, value: formatTokens(totals[k.key]), note: k.note, side: shareOf(totals[k.key], total) }))} />
+    </Plate>
+  );
+}
+
+const WEEKDAYS = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
+
+function WeekHours({ cells }: { cells: UsageReport['weekHours'] }) {
+  const [picked, setPicked] = useState<string | null>(null);
+  if (cells.length === 0) return null;
+  const at = new Map(cells.map((c) => [`${c.day}:${c.hour}`, c]));
+  const most = cells.reduce((a, b) => (b.tokens > a.tokens ? b : a));
+  const read = (picked !== null && at.get(picked)) || most;
+  const time = (h: number) => `${String(h).padStart(2, '0')}:00`;
+  return (
+    <Plate title="Hours">
+      <div className="cr-usage-heat" role="group" aria-label="Tokens by weekday and hour">
+        {WEEKDAYS.map((name, day) => (
+          <React.Fragment key={name}>
+            <span>{name.slice(0, 3)}</span>
+            {Array.from({ length: 24 }, (_, hour) => {
+              const c = at.get(`${day}:${hour}`);
+              return c ? (
+                <button
+                  key={hour} type="button" aria-pressed={c === read} onClick={() => setPicked(`${day}:${hour}`)}
+                  aria-label={`${name} ${time(hour)}, ${formatTokens(c.tokens)} tokens`}
+                  style={{ '--o': `${Math.round((0.14 + 0.86 * Math.sqrt(c.tokens / most.tokens)) * 100)}%` } as React.CSSProperties}
+                />
+              ) : <i key={hour} />;
+            })}
+          </React.Fragment>
+        ))}
+        <span />
+        {Array.from({ length: 24 }, (_, h) => <small key={h} aria-hidden="true">{h % 6 === 0 ? String(h).padStart(2, '0') : ''}</small>)}
+      </div>
+      <p className="cr-usage-read" aria-live="polite">
+        <b>{read === most ? 'Most tokens: ' : ''}{WEEKDAYS[read.day]} {time(read.hour)}, {formatTokens(read.tokens)}</b> in {plural(read.sessions, 'session')}
+      </p>
+    </Plate>
+  );
+}
+
+function ReadSizes({ sizes }: { sizes: UsageReport['readSizes'] }) {
+  const replies = sizes.reduce((n, s) => n + s.replies, 0);
+  const tokens = sizes.reduce((n, s) => n + s.tokens, 0);
+  const share = (n: number, all: number) => (all > 0 ? n / all : 0);
+  const top = Math.max(0.01, ...sizes.flatMap((s) => [share(s.replies, replies), share(s.tokens, tokens)]));
+  const name = (i: number): string => {
+    const { upTo } = sizes[i];
+    if (i === 0) return `Under ${formatTokens(upTo!)}`;
+    const from = formatTokens(sizes[i - 1].upTo!);
+    return upTo === null ? `Over ${from}` : `${from} to ${formatTokens(upTo)}`;
+  };
+  return (
+    <Plate title="Length of the conversation">
+      <table className="cr-usage-sizes">
+        <thead><tr><th scope="col">Read for each reply</th><th scope="col">Replies</th><th scope="col">Tokens</th></tr></thead>
+        <tbody>
+          {sizes.map((s, i) => (
+            <tr key={s.upTo ?? 'over'}>
+              <th scope="row">{name(i)}</th>
+              {[[s.replies, replies], [s.tokens, tokens]].map(([n, all], j) => (
+                <td key={j}><i style={{ width: `${(share(n, all) / top) * 100}%` }} /><span>{shareOf(n, all)}</span></td>
+              ))}
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </Plate>
   );
 }

@@ -1,7 +1,8 @@
-// Chat Recall — UI kit primitives (v2, premium rebuild)
-// Self-contained; uses tokens from index.css.
-import React, { useState } from 'react';
+// Chat Recall — shared parts. The look comes from the tokens and classes in
+// index.css.
+import React, { useEffect, useRef, useState } from 'react';
 import { TOOL_MAP } from '../services/tools';
+import { copyText } from '../utils/copy';
 
 // ────────────────────────────── Icon ──────────────────────────────
 const ICONS: Record<string, string> = {
@@ -32,6 +33,7 @@ const ICONS: Record<string, string> = {
   file: 'M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8zM14 2v6h6',
   book: 'M4 19.5A2.5 2.5 0 0 1 6.5 17H20M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z',
   terminal: 'M4 17l6-6-6-6M12 19h8',
+  laptop: 'M5 16V6a1 1 0 0 1 1-1h12a1 1 0 0 1 1 1v10M2 19h20',
   code: 'M16 18l6-6-6-6M8 6l-6 6 6 6',
   home: 'M3 9.5L12 3l9 6.5V21a1 1 0 0 1-1 1h-5v-7H9v7H4a1 1 0 0 1-1-1V9.5z',
   tag: 'M20.59 13.41l-7.17 7.17a2 2 0 0 1-2.83 0L2 12V2h10l8.59 8.59a2 2 0 0 1 0 2.82zM7 7h.01',
@@ -45,6 +47,7 @@ const ICONS: Record<string, string> = {
   server: 'M2 17h20M2 12h20M2 7h20M2 17a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2H4a2 2 0 0 0-2 2v10z',
   edit: 'M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7M18.5 2.5a2.12 2.12 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z',
   key: 'M15.5 8.5a2.5 2.5 0 1 0 0-5 2.5 2.5 0 0 0 0 5zM13.7 7.8L3 18.5V21h2.5l1.5-1.5V17h2.5v-2.5H12l1.7-1.7',
+  users: 'M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2M9 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM23 21v-2a4 4 0 0 0-3-3.87M16 3.13a4 4 0 0 1 0 7.75',
   link: 'M10 13a5 5 0 0 0 7.07 0l3-3a5 5 0 0 0-7.07-7.07l-1.5 1.5M14 11a5 5 0 0 0-7.07 0l-3 3a5 5 0 0 0 7.07 7.07l1.5-1.5',
 };
 
@@ -112,19 +115,9 @@ export function Kbd({ children, style, className }: KbdProps) {
     <kbd
       className={className}
       style={{
-        display: 'inline-flex',
-        alignItems: 'center',
-        height: 22,
-        padding: '0 7px',
-        background: 'var(--cr-ink-2)',
-        border: '1px solid var(--cr-line-1)',
-        borderBottomWidth: 2,
-        borderRadius: 0,
-        fontFamily: 'var(--cr-font-annot)',
-        fontSize: 12,
-        fontWeight: 500,
-        color: 'var(--cr-fg-2)',
-        letterSpacing: 0,
+        display: 'inline-flex', alignItems: 'center', height: 24, padding: '0 8px',
+        background: 'var(--cr-ink-2)', borderRadius: 'var(--cr-radius-xs)',
+        fontFamily: 'inherit', fontSize: 12, fontWeight: 600, color: 'var(--cr-fg-3)',
         ...style,
       }}
     >
@@ -144,44 +137,9 @@ interface ChipProps {
 }
 
 export function Chip({ children, kind = 'neutral', icon, size = 'md', style, className }: ChipProps) {
-  const sizes: Record<string, { h: number, px: number, fs: number }> = {
-    xs: { h: 20, px: 5, fs: 12 },
-    sm: { h: 22, px: 7, fs: 12 },
-    md: { h: 24, px: 9, fs: 12.5 },
-  };
-  const s = sizes[size] || sizes.md;
-  const kinds: Record<string, { bg: string; fg: string; border: string; font?: string }> = {
-    neutral: { bg: 'var(--cr-ink-2)', fg: 'var(--cr-fg-2)', border: 'var(--cr-line-1)' },
-    mono: { bg: 'var(--cr-ink-2)', fg: 'var(--cr-fg-2)', border: 'var(--cr-line-1)', font: 'var(--cr-font-annot)' },
-    brand: { bg: 'var(--cr-brand-surf)', fg: 'var(--cr-brand-500)', border: 'var(--cr-brand-line)' },
-    ok: { bg: 'var(--cr-ok-surf)', fg: 'var(--cr-ok-500)', border: 'var(--cr-ok-line)' },
-    warn: { bg: 'var(--cr-warn-surf)', fg: 'var(--cr-warn-500)', border: 'var(--cr-warn-line)' },
-    err: { bg: 'var(--cr-err-surf)', fg: 'var(--cr-err-500)', border: 'var(--cr-err-line)' },
-    info: { bg: 'var(--cr-info-surf)', fg: 'var(--cr-info-500)', border: 'var(--cr-info-line)' },
-  };
-  const k = kinds[kind];
   return (
-    <span
-      className={className}
-      style={{
-        display: 'inline-flex',
-        alignItems: 'center',
-        gap: 4,
-        height: s.h,
-        padding: `0 ${s.px}px`,
-        background: k.bg,
-        color: k.fg,
-        border: `1px solid ${k.border}`,
-        borderRadius: 0,
-        fontFamily: k.font || 'inherit',
-        fontSize: s.fs,
-        fontWeight: 500,
-        letterSpacing: 0,
-        whiteSpace: 'nowrap',
-        ...style,
-      }}
-    >
-      {icon && <Icon name={icon} size={s.fs} />}
+    <span className={className ? `cr-chip ${className}` : 'cr-chip'} data-kind={kind} data-size={size} style={style}>
+      {icon && <Icon name={icon} size={14} />}
       {children}
     </span>
   );
@@ -196,25 +154,8 @@ interface ToolBadgeProps {
 export function ToolBadge({ tool, size = 'md' }: ToolBadgeProps) {
   const def = (TOOL_MAP as Record<string, { color: string; surf: string; label: string }>)[tool];
   if (!def) return null;
-  const s = size === 'sm' ? { h: 22, px: 7, fs: 12, dot: 6 } : { h: 24, px: 9, fs: 12.5, dot: 6 };
   return (
-    <span
-      style={{
-        display: 'inline-flex',
-        alignItems: 'center',
-        gap: 6,
-        height: s.h,
-        padding: `0 ${s.px}px`,
-        background: def.surf,
-        color: def.color,
-        border: `1px solid ${def.color}40`,
-        borderRadius: 0,
-        fontSize: s.fs,
-        fontWeight: 500,
-        letterSpacing: 0,
-      }}
-    >
-      <span style={{ width: s.dot, height: s.dot, borderRadius: '50%', background: def.color }} />
+    <span className="cr-chip" data-size={size} style={{ background: def.surf, color: def.color }}>
       {def.label}
     </span>
   );
@@ -226,46 +167,29 @@ interface SourceBadgeProps {
   size?: 'sm' | 'md';
 }
 
+const SOURCE_KINDS: Record<string, { icon: string; label: string }> = {
+  session: { icon: 'message', label: 'Session' },
+  plan: { icon: 'check', label: 'Plan' },
+  task: { icon: 'zap', label: 'Task' },
+  claude_md: { icon: 'file', label: 'CLAUDE.md' },
+  history: { icon: 'terminal', label: 'History' },
+  paste: { icon: 'tag', label: 'Paste' },
+  diary: { icon: 'book', label: 'Diary' },
+};
+
 export function SourceBadge({ source, size = 'md' }: SourceBadgeProps) {
-  const m: Record<string, { icon: string; label: string; color: string }> = {
-    session: { icon: 'message', label: 'Session', color: 'var(--cr-info-500)' },
-    plan: { icon: 'check', label: 'Plan', color: 'var(--cr-ok-500)' },
-    task: { icon: 'zap', label: 'Task', color: 'var(--cr-warn-500)' },
-    claude_md: { icon: 'file', label: 'CLAUDE.md', color: 'var(--cr-brand-500)' },
-    history: { icon: 'terminal', label: 'History', color: 'var(--cr-tool-opencode)' },
-    paste: { icon: 'tag', label: 'Paste', color: 'var(--cr-fg-2)' },
-    diary: { icon: 'book', label: 'Diary', color: 'var(--cr-info-500)' },
-  };
-  const info = m[source];
+  const info = SOURCE_KINDS[source];
   if (!info) return null;
-  const s = size === 'sm' ? { h: 22, px: 7, fs: 12 } : { h: 24, px: 9, fs: 12.5 };
-  return (
-    <span
-      style={{
-        display: 'inline-flex',
-        alignItems: 'center',
-        gap: 5,
-        height: s.h,
-        padding: `0 ${s.px}px`,
-        background: 'var(--cr-ink-2)',
-        border: '1px solid var(--cr-line-1)',
-        borderRadius: 0,
-        color: info.color,
-        fontSize: s.fs,
-        fontWeight: 500,
-      }}
-    >
-      <Icon name={info.icon} size={s.fs - 1} />
-      <span style={{ color: 'var(--cr-fg-1)' }}>{info.label}</span>
-    </span>
-  );
+  return <Chip icon={info.icon} size={size}>{info.label}</Chip>;
 }
 
-// ────────────────────────────── Avatar (project monogram) ──────────────────────────────
+// ────────────────────────────── Avatar (monogram) ──────────────────────────────
 interface AvatarProps {
   name: string;
   size?: number;
 }
+
+const AVATAR_TONES = ['claude', 'opencode', 'codex', 'agy', 'cursor', 'pi'];
 
 export function Avatar({ name, size = 28 }: AvatarProps) {
   const initials = (name || '?')
@@ -274,31 +198,18 @@ export function Avatar({ name, size = 28 }: AvatarProps) {
     .slice(0, 2)
     .map((s) => s[0].toUpperCase())
     .join('');
-  const hues = [18, 200, 150, 280, 35, 330];
-  const hue = hues[(name || '').length % hues.length];
+  const tone = AVATAR_TONES[(name || '').length % AVATAR_TONES.length];
   return (
-    <div
+    <span
       style={{
-        width: size,
-        height: size,
-        borderRadius: 0,
-        background: `hsl(${hue} 35% 22%)`,
-        color: `hsl(${hue} 70% 75%)`,
-        display: 'inline-flex',
-        alignItems: 'center',
-        justifyContent: 'center',
-        // 12px floor. The ratio alone gave 11px at the default 28px size, and
-        // the initials are the only thing identifying a person on a row that
-        // carries no name beside them — functional text, not decoration.
-        fontSize: Math.max(12, Math.round(size * 0.4)),
-        fontWeight: 600,
-        letterSpacing: '-0.02em',
-        border: '1px solid rgba(255,255,255,0.04)',
-        flexShrink: 0,
+        width: size, height: size, borderRadius: '50%', flexShrink: 0,
+        display: 'inline-flex', alignItems: 'center', justifyContent: 'center',
+        background: `var(--cr-tool-${tone}-surf)`, color: `var(--cr-tool-${tone})`,
+        fontSize: Math.max(13, Math.round(size * 0.4)), fontWeight: 700,
       }}
     >
       {initials}
-    </div>
+    </span>
   );
 }
 
@@ -309,27 +220,10 @@ interface LogoProps {
 
 export function Logo({ size = 24 }: LogoProps) {
   return (
-    <div
-      style={{
-        width: size,
-        height: size,
-        background: 'var(--cr-ink-2)',
-        border: '1px solid var(--cr-line-1)',
-        borderRadius: 0,
-        display: 'inline-flex',
-        alignItems: 'center',
-        justifyContent: 'center',
-        flexShrink: 0,
-        position: 'relative',
-      }}
-    >
-      <svg width={size * 0.62} height={size * 0.62} viewBox="0 0 16 16" fill="none">
-        <path
-          d="M13 5.5C13 5.22 12.78 5 12.5 5h-9C3.22 5 3 5.22 3 5.5v6c0 .28.22.5.5.5H5v2l2.5-2H12.5c.28 0 .5-.22.5-.5v-6z"
-          fill="var(--cr-brand-500)"
-        />
-      </svg>
-    </div>
+    <svg width={size} height={size} viewBox="0 0 32 32" aria-hidden="true" style={{ flexShrink: 0 }}>
+      <rect width="32" height="32" rx="8" fill="var(--cr-brand-500)" />
+      <path d="M7 7h4c3.5 0 3.5 9 7 9M7 16h18M7 25h4c3.5 0 3.5-9 7-9" fill="none" stroke="var(--cr-on-brand)" strokeWidth="3.4" strokeLinecap="round" />
+    </svg>
   );
 }
 
@@ -341,110 +235,13 @@ interface ButtonProps extends React.ButtonHTMLAttributes<HTMLButtonElement> {
   iconRight?: string;
 }
 
-export function Button({
-  variant = 'secondary',
-  size = 'md',
-  icon,
-  iconRight,
-  disabled,
-  children,
-  onClick,
-  style,
-  ...rest
-}: ButtonProps) {
-  const [hov, setHov] = useState(false);
-  const [active, setActive] = useState(false);
-
-  const sizes = {
-    sm: { h: 28, px: 10, fs: 13, gap: 6, iconSize: 14 },
-    md: { h: 34, px: 12, fs: 13, gap: 7, iconSize: 15 },
-    lg: { h: 40, px: 16, fs: 14, gap: 8, iconSize: 16 },
-  };
-  const s = sizes[size];
-
-  const palettes: Record<string, { bg: string; bgHov: string; bgAct: string; fg: string; border: string; shadow: string }> = {
-    primary: {
-      bg: 'var(--cr-brand-500)',
-      bgHov: 'var(--cr-brand-600)',
-      bgAct: 'var(--cr-brand-700)',
-      fg: 'var(--cr-on-brand)',
-      border: 'transparent',
-      shadow: '0 1px 2px rgba(0,0,0,0.3), 0 0 0 1px rgba(255,255,255,0.06) inset',
-    },
-    secondary: {
-      bg: 'var(--cr-ink-2)',
-      bgHov: 'var(--cr-ink-3)',
-      bgAct: 'var(--cr-ink-4)',
-      fg: 'var(--cr-fg-1)',
-      border: 'var(--cr-line-2)',
-      shadow: '0 0 0 1px rgba(255,255,255,0.02) inset',
-    },
-    ghost: {
-      bg: 'transparent',
-      bgHov: 'var(--cr-ink-2)',
-      bgAct: 'var(--cr-ink-3)',
-      fg: 'var(--cr-fg-2)',
-      border: 'transparent',
-      shadow: 'none',
-    },
-    outline: {
-      bg: 'transparent',
-      bgHov: 'var(--cr-ink-2)',
-      bgAct: 'var(--cr-ink-3)',
-      fg: 'var(--cr-fg-1)',
-      border: 'var(--cr-line-2)',
-      shadow: 'none',
-    },
-    danger: {
-      bg: 'var(--cr-err-500)',
-      bgHov: '#D55862',
-      bgAct: '#C14852',
-      fg: 'var(--cr-on-danger)',
-      border: 'transparent',
-      shadow: '0 1px 2px rgba(0,0,0,0.3), 0 0 0 1px rgba(255,255,255,0.06) inset',
-    },
-  };
-  const p = palettes[variant];
-  const bg = disabled ? p.bg : active ? p.bgAct : hov ? p.bgHov : p.bg;
-
+export function Button({ variant = 'secondary', size = 'md', icon, iconRight, children, className, ...rest }: ButtonProps) {
+  const iconSize = size === 'sm' ? 15 : 17;
   return (
-    <button
-      disabled={disabled}
-      onClick={onClick}
-      onMouseEnter={() => setHov(true)}
-      onMouseLeave={() => {
-        setHov(false);
-        setActive(false);
-      }}
-      onMouseDown={() => setActive(true)}
-      onMouseUp={() => setActive(false)}
-      style={{
-        height: s.h,
-        padding: `0 ${s.px}px`,
-        display: 'inline-flex',
-        alignItems: 'center',
-        justifyContent: 'center',
-        gap: s.gap,
-        background: bg,
-        color: p.fg,
-        border: `1px solid ${p.border}`,
-        borderRadius: 0,
-        fontFamily: 'inherit',
-        fontSize: s.fs,
-        fontWeight: 'var(--cr-fw-medium)',
-        letterSpacing: '-0.005em',
-        cursor: disabled ? 'not-allowed' : 'pointer',
-        opacity: disabled ? 0.5 : 1,
-        transition: 'background var(--cr-dur-fast) var(--cr-ease), border-color var(--cr-dur-fast) var(--cr-ease)',
-        boxShadow: p.shadow,
-        whiteSpace: 'nowrap',
-        ...style,
-      }}
-      {...rest}
-    >
-      {icon && <Icon name={icon} size={s.iconSize} />}
+    <button className={className ? `cr-btn ${className}` : 'cr-btn'} data-variant={variant} data-size={size} {...rest}>
+      {icon && <Icon name={icon} size={iconSize} />}
       {children}
-      {iconRight && <Icon name={iconRight} size={s.iconSize} />}
+      {iconRight && <Icon name={iconRight} size={iconSize} />}
     </button>
   );
 }
@@ -455,50 +252,15 @@ interface IconButtonProps extends React.ButtonHTMLAttributes<HTMLButtonElement> 
   size?: number;
 }
 
-export function IconButton({ icon, size = 34, onClick, style, title, ...rest }: IconButtonProps) {
-  const [hov, setHov] = useState(false);
+/** `size` is the drawn size. The style sheet widens the target to 44px. */
+export function IconButton({ icon, size = 40, style, className, ...rest }: IconButtonProps) {
   return (
     <button
-      onClick={onClick}
-      title={title}
-      onMouseEnter={() => setHov(true)}
-      onMouseLeave={() => setHov(false)}
-      style={{
-        // DRAWN SIZE AND TAPPABLE SIZE ARE NOT THE SAME NUMBER.
-        //
-        // `size` is the button's ink: 34 by default, 26 for the banner's
-        // dismiss. Every one of them was also its whole hit area, so the app
-        // shipped icon buttons a thumb misses — the mobile menu at 34x34 and
-        // the security banner's dismiss at 26x26, on every view, because both
-        // live in shared chrome.
-        //
-        // The box stays `size` so no layout moves; the touch area is widened to
-        // 44 with padding that reaches outside the box. WCAG 2.5.8 measures the
-        // target, not the ink.
-        width: size,
-        height: size,
-        // The pad reaches outside the box and the negative margin gives the
-        // space back, so the row's spacing is byte-identical to before. Without
-        // `background-clip` the hover fill would grow to 44 too and every icon
-        // button in the app would visibly change on hover.
-        boxSizing: 'content-box',
-        padding: size < 44 ? (44 - size) / 2 : 0,
-        margin: size < 44 ? -(44 - size) / 2 : undefined,
-        backgroundClip: 'content-box',
-        display: 'inline-flex',
-        alignItems: 'center',
-        justifyContent: 'center',
-        background: hov ? 'var(--cr-ink-2)' : 'transparent',
-        color: hov ? 'var(--cr-fg-1)' : 'var(--cr-fg-2)',
-        border: 'none',
-        borderRadius: 0,
-        cursor: 'pointer',
-        transition: 'background var(--cr-dur-fast), color var(--cr-dur-fast)',
-        ...style,
-      }}
+      className={className ? `cr-iconbtn ${className}` : 'cr-iconbtn'}
+      style={{ width: size, height: size, ...style }}
       {...rest}
     >
-      <Icon name={icon} size={size * 0.47} />
+      <Icon name={icon} size={Math.max(16, Math.round(size * 0.5))} />
     </button>
   );
 }
@@ -509,62 +271,48 @@ interface SegmentedControlProps {
   value: string;
   onChange: (v: string) => void;
   size?: 'sm' | 'md';
+  /** What the choice sets, for a screen reader. */
+  label?: string;
 }
 
-export function SegmentedControl({ options, value, onChange, size = 'md' }: SegmentedControlProps) {
-  const h = size === 'sm' ? 28 : 32;
+/** One choice of two to four that changes the scope of the page. */
+export function SegmentedControl({ options, value, onChange, size = 'md', label }: SegmentedControlProps) {
   return (
-    <div
-      // cr-segmented lets the coarse-pointer rule in index.css grow this to a
-      // 44px touch target. The inline height below is why that rule needs
-      // !important.
-      className="cr-segmented"
-      style={{
-        display: 'inline-flex',
-        padding: 3,
-        background: 'var(--cr-ink-2)',
-        border: '1px solid var(--cr-line-1)',
-        borderRadius: 0,
-        gap: 2,
-        height: h,
-        boxSizing: 'border-box',
-      }}
-    >
-      {options.map((o) => {
-        const on = o.value === value;
-        return (
-          <button
-            key={o.value}
-            onClick={() => onChange(o.value)}
-            style={{
-              padding: '0 12px',
-              background: on ? 'var(--cr-ink-4)' : 'transparent',
-              color: on ? 'var(--cr-fg-1)' : 'var(--cr-fg-2)',
-              border: 'none',
-              borderRadius: 0,
-              fontFamily: 'inherit',
-              fontSize: 13,
-              fontWeight: on ? 500 : 400,
-              cursor: 'pointer',
-              whiteSpace: 'nowrap',
-              display: 'inline-flex',
-              alignItems: 'center',
-              gap: 6,
-              transition: 'background var(--cr-dur-fast), color var(--cr-dur-fast)',
-              boxShadow: on ? '0 1px 2px rgba(0,0,0,0.3), 0 0 0 1px rgba(255,255,255,0.03) inset' : 'none',
-            }}
-          >
-            {o.icon && <Icon name={o.icon} size={13} />}
-            {o.label}
-          </button>
-        );
-      })}
+    <div className="cr-segmented" data-size={size} role="group" aria-label={label}>
+      {options.map((o) => (
+        <button key={o.value} type="button" aria-pressed={o.value === value} onClick={() => onChange(o.value)}>
+          {o.icon && <Icon name={o.icon} size={16} />}
+          {o.label}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+/** A row of views of the same thing. It scrolls sideways on a phone. */
+export function Tabs({ options, value, onChange, label }: SegmentedControlProps) {
+  const row = useRef<HTMLDivElement | null>(null);
+  // Bring the selected view into the row. Only the row moves, never the page.
+  useEffect(() => {
+    const el = row.current;
+    const on = el?.querySelector<HTMLElement>('[aria-pressed="true"]');
+    if (el && on) el.scrollLeft = on.offsetLeft - (el.clientWidth - on.offsetWidth) / 2;
+  }, [value]);
+  return (
+    <div ref={row} className="cr-tabs cr-hscroll" role="group" aria-label={label}>
+      {options.map((o) => (
+        <button key={o.value} type="button" aria-pressed={o.value === value} onClick={() => onChange(o.value)}>
+          {o.icon && <Icon name={o.icon} size={16} />}
+          {o.label}
+        </button>
+      ))}
     </div>
   );
 }
 
 // ────────────────────────────── Input ──────────────────────────────
 interface InputProps extends Omit<React.InputHTMLAttributes<HTMLInputElement>, 'size'> {
+  /** An icon says what the field is for, so there is no default. */
   icon?: string;
   onClear?: () => void;
   kbd?: string;
@@ -572,175 +320,87 @@ interface InputProps extends Omit<React.InputHTMLAttributes<HTMLInputElement>, '
 }
 
 export const Input = React.forwardRef<HTMLInputElement, InputProps>(
-  // NO DEFAULT ICON. This used to default to 'search', so every call site that
-  // did not pass one — a password field, a one-time-code box, a display-name
-  // field — rendered a magnifier. An icon is a claim about what the field is
-  // for; it has to be asked for.
-  ({ value, onChange, placeholder, icon, onClear, kbd, inputSize = 'md', style, ...rest }, ref) => {
-    const [focused, setFocused] = useState(false);
-    const h = inputSize === 'sm' ? 32 : inputSize === 'lg' ? 44 : 36;
-
+  ({ value, icon, onClear, kbd, inputSize = 'md', style, className, ...rest }, ref) => {
+    const clearable = Boolean(value && onClear);
     return (
       <div
-        style={{
-          position: 'relative',
-          display: 'flex',
-          alignItems: 'center',
-          height: h,
-          background: 'var(--cr-ink-1)',
-          border: `1px solid ${focused ? 'var(--cr-line-3)' : 'var(--cr-line-1)'}`,
-          borderRadius: 0,
-          transition: 'border-color var(--cr-dur-fast), box-shadow var(--cr-dur-fast)',
-          boxShadow: focused ? 'var(--cr-focus-ring)' : 'none',
-          flex: 1,
-          minWidth: 0,
-          ...style,
-        }}
+        className="cr-field"
+        data-size={inputSize}
+        data-icon={icon ? '' : undefined}
+        data-tail={clearable || (!value && kbd) ? '' : undefined}
+        style={style}
       >
-        {icon && (
-          <Icon
-            name={icon}
-            size={15}
-            style={{
-              position: 'absolute',
-              left: 12,
-              top: '50%',
-              transform: 'translateY(-50%)',
-              color: 'var(--cr-fg-3)',
-            }}
-          />
-        )}
-        <input
-          ref={ref}
-          value={value}
-          onChange={onChange}
-          placeholder={placeholder}
-          onFocus={() => setFocused(true)}
-          onBlur={() => setFocused(false)}
-          style={{
-            width: '100%',
-            height: '100%',
-            padding: icon ? '0 12px 0 36px' : '0 12px',
-            paddingRight: (value && onClear) || kbd ? 40 : 12,
-            background: 'transparent',
-            border: 'none',
-            outline: 'none',
-            fontFamily: 'inherit',
-            fontSize: 14,
-            color: 'var(--cr-fg-1)',
-            letterSpacing: '-0.005em',
-          }}
-          {...rest}
-        />
-        {value && onClear && (
-          <button
-            onClick={onClear}
-            style={{
-              position: 'absolute',
-              right: 8,
-              top: '50%',
-              transform: 'translateY(-50%)',
-              width: 22,
-              height: 22,
-              display: 'inline-flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              background: 'transparent',
-              border: 'none',
-              borderRadius: 0,
-              color: 'var(--cr-fg-3)',
-              cursor: 'pointer',
-            }}
-          >
-            <Icon name="x" size={13} />
-          </button>
-        )}
-        {!value && kbd && (
-          <Kbd
-            className="cr-kbd-hint"
-            style={{
-              position: 'absolute',
-              right: 10,
-              top: '50%',
-              transform: 'translateY(-50%)',
-            }}
-          >
-            {kbd}
-          </Kbd>
-        )}
+        {icon && <Icon name={icon} size={18} />}
+        <input ref={ref} value={value} {...rest} className={className ? `cr-input-el ${className}` : 'cr-input-el'} />
+        {clearable && <IconButton type="button" icon="x" size={32} onClick={onClear} aria-label="Clear" />}
+        {!value && kbd && <Kbd className="cr-kbd-hint" style={{ position: 'absolute', right: 11 }}>{kbd}</Kbd>}
       </div>
     );
   }
 );
 
-
-// ═════════════════════════════════════════════════════════════════════════════
-// DRAWING FURNITURE
-//
-// The public site is an engineering drawing set; this app is the same world in
-// Operate mode. The metaphor ports as furniture and discipline — plates,
-// schedules, balloons, notes, dimensions — never as literal figures. Nobody
-// draws an exploded view of a dashboard.
-//
-// These five components exist so the ~45 feature components inherit the world
-// instead of each re-implementing it. Reach for one of these before writing a
-// bordered <div> with a heading in it.
-//
-// The class definitions live in index.css under "DRAWING FURNITURE", with the
-// four rules a later edit must not undo.
-// ═════════════════════════════════════════════════════════════════════════════
-
 // ────────────────────────────── Balloon ──────────────────────────────
-// A circled number: the join between a figure and its schedule row, or between
-// a row and the detail that proves it. THE REFERENT RULE — a balloon number
-// refers to something. A number with nothing on the other end of it is a card
-// wearing a number, and cards are what this world replaced.
+// A number that another part of the screen refers to.
 interface BalloonProps {
   n: number | string;
-  /** Semantic hue rides the RING and the NUMBER, never a bar on a box edge. */
   tone?: 'brand' | 'ok' | 'warn' | 'err' | 'info';
   size?: 'md' | 'lg';
   style?: React.CSSProperties;
 }
 
-const BALLOON_TONES: Record<string, string> = {
-  brand: 'var(--cr-brand-500)',
-  ok: 'var(--cr-ok-500)',
-  warn: 'var(--cr-warn-500)',
-  err: 'var(--cr-err-500)',
-  info: 'var(--cr-info-500)',
-};
-
 export function Balloon({ n, tone = 'brand', size = 'md', style }: BalloonProps) {
   return (
     <span
       className={size === 'lg' ? 'cr-balloon cr-balloon-lg' : 'cr-balloon'}
-      style={{ ['--cr-bl' as string]: BALLOON_TONES[tone], ...style }}
+      style={{ ['--cr-bl' as string]: `var(--cr-${tone}-500)`, ['--cr-bl-surf' as string]: `var(--cr-${tone}-surf)`, ...style }}
     >
-      {typeof n === 'number' ? String(n).padStart(2, '0') : n}
+      {n}
     </span>
   );
 }
 
+// ────────────────────────────── Page ──────────────────────────────
+interface PageProps {
+  title: React.ReactNode;
+  /** One sentence, only when the title and the content do not say it. */
+  lead?: React.ReactNode;
+  /** The control that sets the scope of the whole page. */
+  tools?: React.ReactNode;
+  /** A reading column for forms and single lists. */
+  narrow?: boolean;
+  children?: React.ReactNode;
+  'data-testid'?: string;
+}
+
+/** A scrolling page: its name, its scope control, then its panels. */
+export function Page({ title, lead, tools, narrow, children, 'data-testid': testId }: PageProps) {
+  return (
+    <div className="cr-page" data-testid={testId}>
+      <div className="cr-page-in" data-narrow={narrow ? '' : undefined}>
+        <header className="cr-page-top">
+          <div style={{ minWidth: 0 }}>
+            <h1>{title}</h1>
+            {lead && <p>{lead}</p>}
+          </div>
+          {tools}
+        </header>
+        {children}
+      </div>
+    </div>
+  );
+}
+
 // ────────────────────────────── Plate ──────────────────────────────
-// A framed panel with a header rule and, where it earns one, a caption strip.
-// Replaces every card in the app.
-//
-// Plates STACK FLUSH: two in a row share one edge, so a column of them reads as
-// one drawn object. That is the whole reason this is not a card grid — put
-// plates in a gapped grid and you have rebuilt the card grid in heavier ink.
-// For side-by-side panels use <Plates cols={n}>, which shares one frame.
+// A panel: a name, its own controls, its content, and a caption that states the
+// limit of what it shows.
 interface PlateProps {
-  /** Panel name. Grotesk, not mono — a name is not an annotation. */
   title?: React.ReactNode;
-  /** A balloon number, when something else on the screen refers to this plate. */
+  /** A number, when something else on the screen refers to this panel. */
   no?: number | string;
   tone?: BalloonProps['tone'];
-  /** Controls that belong to this plate, right-aligned in the header. */
   tools?: React.ReactNode;
-  /** The caption strip: what this is a view of, or the limit of what it shows. */
   caption?: React.ReactNode;
-  /** Drop the body padding — for a table, a list or a chart that owns its edges. */
+  /** The content is a table, a list or a chart that owns its edges. */
   flush?: boolean;
   children?: React.ReactNode;
   style?: React.CSSProperties;
@@ -752,12 +412,12 @@ interface PlateProps {
 
 export function Plate({ title, no, tone, tools, caption, flush, children, style, className, id, 'data-testid': testId }: PlateProps) {
   return (
-    <div id={id} className={className ? `cr-plate ${className}` : 'cr-plate'} style={style} data-testid={testId}>
+    <section id={id} className={className ? `cr-plate ${className}` : 'cr-plate'} style={style} data-testid={testId}>
       {(title || tools || no !== undefined) && (
         <div className="cr-plate-h">
           <span style={{ display: 'inline-flex', alignItems: 'center', gap: 10, minWidth: 0 }}>
             {no !== undefined && <Balloon n={no} tone={tone} />}
-            <span className="cr-plate-t">{title}</span>
+            {title && <h2 className="cr-plate-t">{title}</h2>}
           </span>
           {tools && <span className="cr-plate-tools">{tools}</span>}
         </div>
@@ -766,41 +426,16 @@ export function Plate({ title, no, tone, tools, caption, flush, children, style,
         <div className={flush ? 'cr-plate-b-flush' : 'cr-plate-b'}>{children}</div>
       )}
       {caption && <div className="cr-plate-cap">{caption}</div>}
-    </div>
-  );
-}
-
-// Several plates sharing ONE frame, divided by rules. `cols` is explicit rather
-// than auto-fit because the border resets are per-column-count: an auto-fit grid
-// cannot know which child ends a row, so it leaves a stray rule down the middle.
-interface PlatesProps {
-  cols: 2 | 3 | 4;
-  children?: React.ReactNode;
-  style?: React.CSSProperties;
-  className?: string;
-}
-
-export function Plates({ cols, children, style, className }: PlatesProps) {
-  return (
-    <div className={className ? `cr-plates ${className}` : 'cr-plates'} data-cols={cols} style={style}>
-      {children}
-    </div>
+    </section>
   );
 }
 
 // ────────────────────────────── Schedule ──────────────────────────────
-// The parts list, and the shape every table and every list in this app takes.
-//
-// It also replaces the stat-tile row — big number, small label, coloured top
-// edge, four across. That template is this system's named refusal: it turns six
-// unrelated measurements into six equally-loud boxes and answers no question.
-// Six rows of a schedule answer "which is biggest" at a glance, and the labels
-// stay readable. See <Metrics> below.
+// Rows with columns that line up. Each table and each list of records uses it.
 export type ScheduleCol = {
   key: string;
-  /** Column header. Annotation type, 12px, uppercase — the floor, not below it. */
   head?: React.ReactNode;
-  /** `pn` part name · `val` measured value · `no` balloon · `cmd` command · `rt` right-aligned. */
+  /** `pn` part name · `val` measured value · `no` number · `cmd` command · `rt` right-aligned. */
   kind?: 'pn' | 'val' | 'val-q' | 'no' | 'cmd' | 'rt';
   width?: string;
   /** Dropped below 768px instead of forcing the whole schedule to pan. */
@@ -812,7 +447,7 @@ export type ScheduleCol = {
 export type ScheduleRow = {
   id: string;
   cells: Record<string, React.ReactNode>;
-  /** A ruled band inside the schedule, not a second table. */
+  /** A heading inside the table. */
   group?: boolean;
   onSelect?: () => void;
   current?: boolean;
@@ -839,9 +474,7 @@ export function Schedule({ caption, cols, rows, empty, scroll, stack, style, cla
   const table = (
     <table
       className={['cr-schedule', stack ? 'cr-sched-stack' : '', className ?? ''].filter(Boolean).join(' ')}
-      style={style}
     >
-      {caption && <caption>{caption}</caption>}
       {cols.some((c) => c.head !== undefined) && (
         <thead>
           <tr>
@@ -891,122 +524,29 @@ export function Schedule({ caption, cols, rows, empty, scroll, stack, style, cla
       </tbody>
     </table>
   );
-  return scroll ? <div className="cr-sched-scroll">{table}</div> : table;
-}
-
-// ────────────────────────────── Metrics ──────────────────────────────
-// What a stat-tile row becomes. One schedule, one frame, one scan.
-//
-// Deliberately NOT balloon-numbered: nothing refers to "metric 03", and a
-// number with no referent is the card idiom wearing drawing costume.
-export interface Metric {
-  label: string;
-  /** A node, not just a string: a measured value is sometimes two toned
-   *  numbers ("+12 / −9"), and splitting those into a second schedule to
-   *  satisfy a `string` type is worse than widening the type. */
-  value: React.ReactNode;
-  /** The qualifier that makes the number mean something. */
-  sub?: React.ReactNode;
-  tone?: 'neutral' | 'brand' | 'cost' | 'savings' | 'ok' | 'err' | 'warn';
-  icon?: string;
-}
-
-const METRIC_TONES: Record<string, string> = {
-  neutral: 'var(--cr-fg-1)',
-  brand: 'var(--cr-brand-500)',
-  cost: 'var(--cr-warn-500)',
-  warn: 'var(--cr-warn-500)',
-  savings: 'var(--cr-ok-500)',
-  ok: 'var(--cr-ok-500)',
-  err: 'var(--cr-err-500)',
-};
-
-interface MetricsProps {
-  caption?: React.ReactNode;
-  items: Metric[];
-  style?: React.CSSProperties;
-}
-
-export function Metrics({ caption, items, style }: MetricsProps) {
   return (
-    <Schedule
-      caption={caption}
-      style={style}
-      cols={[
-        { key: 'name', kind: 'pn' },
-        { key: 'value', kind: 'val' },
-      ]}
-      rows={items.map((m) => ({
-        id: m.label,
-        cells: {
-          name: (
-            <>
-              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
-                {m.icon && <Icon name={m.icon} size={14} style={{ color: 'var(--cr-fg-3)' }} />}
-                {m.label}
-              </span>
-              {m.sub && <span className="pn-sub">{m.sub}</span>}
-            </>
-          ),
-          value: (
-            <span style={{ color: METRIC_TONES[m.tone || 'neutral'], fontSize: 15 }}>{m.value}</span>
-          ),
-        },
-      }))}
-    />
+    <section className="cr-sched" style={style}>
+      {caption && <h2 className="cr-sched-cap">{caption}</h2>}
+      {scroll ? <div className="cr-sched-scroll">{table}</div> : table}
+    </section>
   );
 }
 
 // ────────────────────────────── Note ──────────────────────────────
-// A boxed drawing note. Two jobs, and only these two: carry a command you can
-// copy, or state a limit beside the claim it limits.
+// A command to copy, or a limit beside the claim it limits.
 interface NoteProps {
-  /** Header strip. Annotation type belongs here, not above the note. */
   title?: React.ReactNode;
-  /** A shell command. Rendered with its own `$` and a copy control. */
+  /** A shell command, with a copy control. */
   cmd?: string;
   children?: React.ReactNode;
-  /** The line below the rule: the caveat, the limit, the "what this costs". */
+  /** The last line: the caveat, the limit, the "what this costs". */
   footer?: React.ReactNode;
   style?: React.CSSProperties;
   className?: string;
 }
 
-/** Copies `text`, and says so for a moment. */
-export function CopyButton({ text, label = 'Copy', title, className }: { text: string; label?: string; title?: string; className?: string }) {
-  const [copied, setCopied] = useState(false);
-  const copy = () => {
-    const done = () => {
-      setCopied(true);
-      window.setTimeout(() => setCopied(false), 1600);
-    };
-    // navigator.clipboard is undefined on a page served over plain http from
-    // anything but localhost, which is how a self-hosted server is reached.
-    if (navigator.clipboard?.writeText) {
-      navigator.clipboard.writeText(text).then(done, () => undefined);
-      return;
-    }
-    const ta = document.createElement('textarea');
-    ta.value = text;
-    ta.style.position = 'fixed';
-    ta.style.opacity = '0';
-    document.body.appendChild(ta);
-    ta.select();
-    try {
-      document.execCommand('copy');
-      done();
-    } finally {
-      document.body.removeChild(ta);
-    }
-  };
-  return (
-    <button type="button" className={className} title={title} data-copied={copied ? '' : undefined} onClick={copy}>
-      {copied ? 'Copied' : label}
-    </button>
-  );
-}
-
 export function Note({ title, cmd, children, footer, style, className }: NoteProps) {
+  const [copied, setCopied] = useState(false);
   return (
     <div className={className ? `cr-note ${className}` : 'cr-note'} style={style}>
       {title && (
@@ -1017,31 +557,23 @@ export function Note({ title, cmd, children, footer, style, className }: NotePro
       {cmd && (
         <div className="cr-note-b">
           <code>{cmd}</code>
-<CopyButton text={cmd} />
+          <button
+            type="button"
+            data-copied={copied ? '' : undefined}
+            onClick={() => {
+              void copyText(cmd).then((ok) => {
+                if (!ok) return;
+                setCopied(true);
+                window.setTimeout(() => setCopied(false), 1600);
+              });
+            }}
+          >
+            {copied ? 'Copied' : 'Copy'}
+          </button>
         </div>
       )}
       {children && <div className="cr-note-p">{children}</div>}
       {footer && <div className="cr-note-f">{footer}</div>}
-    </div>
-  );
-}
-
-// ────────────────────────────── Dimension ──────────────────────────────
-// A measured span with a label, for a boundary that matters. One per screen at
-// most: a dimension on every edge measures nothing.
-interface DimensionProps {
-  children: React.ReactNode;
-  /** The value at the far end of the span. */
-  value?: React.ReactNode;
-  style?: React.CSSProperties;
-}
-
-export function Dimension({ children, value, style }: DimensionProps) {
-  return (
-    <div className="cr-dimension" style={style}>
-      <span>{children}</span>
-      <i />
-      {value && <span>{value}</span>}
     </div>
   );
 }

@@ -23,7 +23,7 @@ test('clicking a session does not loop the body fetch', async ({ page }) => {
     convoFetches.set(id, (convoFetches.get(id) ?? 0) + 1);
   });
 
-  await page.goto('/');
+  await page.goto('/?view=search');
   await page.waitForLoadState('networkidle');
 
   const row = page.locator('[data-session-id]').first();
@@ -34,8 +34,8 @@ test('clicking a session does not loop the body fetch', async ({ page }) => {
 
   await row.click();
   await page.waitForLoadState('networkidle');
-  // Click Full to force the auto-load codepath in ConversationViewer.
-  const fullBtn = page.getByRole('button', { name: /^Full$/ });
+  // Click Transcript to force the auto-load codepath in ConversationViewer.
+  const fullBtn = page.getByRole('button', { name: /^Transcript$/ });
   if (await fullBtn.isVisible().catch(() => false)) await fullBtn.click();
 
   // Sit on the session for 5 s. The bug fired once per render tick (~10/s).

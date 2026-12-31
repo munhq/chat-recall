@@ -2,7 +2,7 @@
 
 ## Users
 
-Three user states arrive inside the authenticated web app (`/app`, served from `/data/build/desk-work/chat-recall-app-ux/packages/server/client`) [App.tsx]:
+Three user states arrive inside the authenticated web app (`/app`, served from `packages/server/client`) [App.tsx]:
 
 - **Brand-new signup (0 synced sessions, 0 devices):** just completed email OTP verification (`ConfirmEmailScreen`) and workspace creation (`SubscribeScreen`) [AccountPage.tsx]. Needs one unmistakable step to connect a machine and see proof that transcripts arrived. Does not yet know what `Decisions`, `Sessions`, `Skills & tools`, or `Hotspot files` mean.
 - **Activated solo developer (1+ machines, 1–500+ sessions):** uses the app intermittently to find a past decision, recover a session after compaction, check whether a pasted API key is live, or review ranked code findings. Primary daily interaction still happens over MCP inside the coding assistant; the web app is the audit, browse, and management console.
@@ -23,8 +23,8 @@ Deployment modes share one shell: **hosted EU cloud** (billing/trial/Stripe enab
 
 ## Constraints
 
-- **No site/marketing rewrite here:** scope is the post-login React client under `/data/build/desk-work/chat-recall-app-ux/packages/server/client`.
-- **Shared token contract:** colours (`--cr-brand-500`, `--cr-ink-*`, `--cr-fg-*`, `--cr-err/ok/warn/info-500`, `--cr-tool-*`), zero border radius, and typography (`Archivo`, `Hanken Grotesk`, `Martian Mono`, `JetBrains Mono`) ship in both dark and light themes [src/index.css; DESIGN.md].
+- **No site/marketing rewrite here:** scope is the post-login React client under `packages/server/client`.
+- **Shared token contract:** colours (`--cr-brand-500`, `--cr-ink-*`, `--cr-fg-*`, `--cr-err/ok/warn/info-500`, `--cr-tool-*`), corner radii, and typography (`Figtree`, `JetBrains Mono`) ship in both dark and light themes [src/index.css; DESIGN.md].
 - **Server-enforced capabilities and entitlements:** the UI must never expose a door that 402s or 403s (`admin`, `team`, `toolkit`, `tasks`, `insights`) [App.tsx:215-269].
 - **Canonical deep links:** existing `?view=` and `?session=` URLs and `data-testid` attributes (`nav-<id>`, `sync-chip`, `plan-chip`, `search-input`, `open-mobile-menu`, `first-run-checklist`) are wired to e2e tests and must keep working or redirect cleanly [App.tsx:144; Sidebar.tsx:157; FirstRunChecklist.tsx:33].
 - **Honest evidence ceiling:** no fabricated activity, placeholder charts, or invented session counts; empty states must tell the user what exists and the exact next command.

@@ -32,7 +32,7 @@ const authPageSrc = readFileSync(
   resolve(import.meta.dirname, '../../client/src/components/AuthPage.tsx'), 'utf8',
 );
 const cardSrc = readFileSync(
-  resolve(import.meta.dirname, '../../client/src/components/TwoFactorCard.tsx'), 'utf8',
+  resolve(import.meta.dirname, '../../client/src/components/AccountPage.tsx'), 'utf8',
 );
 
 describe('the plugin is registered, on the server', () => {
@@ -153,14 +153,13 @@ describe('sign-in cannot be completed by a password alone', () => {
 
 describe('recovery codes are treated as shown-once', () => {
   test('the panel says they cannot be shown again', () => {
-    expect(cardSrc).toMatch(/only time they are shown/i);
-    expect(cardSrc).toMatch(/hashed/i);
+    expect(cardSrc).toMatch(/We show them only now/i);
   });
 
   test('turning it on is blocked until the user confirms they saved them', () => {
     // A checkbox is weak protection generally; here it is the last moment the
     // codes exist in readable form anywhere.
-    expect(cardSrc).toMatch(/savedCodes/);
-    expect(cardSrc).toMatch(/disabled=\{[^}]*!savedCodes[^}]*\}/);
+    expect(cardSrc).toMatch(/I saved the codes/);
+    expect(cardSrc).toMatch(/disabled=\{[^}]*!kept[^}]*\}/);
   });
 });

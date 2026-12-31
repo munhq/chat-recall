@@ -23,7 +23,7 @@ test('every top-level view renders and reaches a usable state', async ({ page })
   await page.screenshot({ path: '/tmp/ui-1-conversations.png', fullPage: false });
 
   // Click each view in turn and screenshot.
-  for (const name of ['Activity', 'Memory', 'Toolkit', 'Insights', 'Conversations']) {
+  for (const name of ['Home', 'Projects', 'Tasks', 'Tokens', 'Decisions', 'Security', 'Skills & tools', 'Live sessions', 'Computers', 'Settings', 'History']) {
     const btn = page.getByRole('button', { name: new RegExp(`^${name}$`) });
     if (!(await btn.isVisible().catch(() => false))) {
       allErrors.push(`[nav] button "${name}" not visible`);
@@ -41,7 +41,7 @@ test('every top-level view renders and reaches a usable state', async ({ page })
   }
 
   // Click first conversation to test the viewer.
-  await page.getByRole('button', { name: /^Conversations$/ }).click();
+  await page.getByRole('button', { name: /^History$/ }).click();
   await page.waitForLoadState('networkidle').catch(() => {});
   const firstRow = page.locator('[data-session-id]').first();
   if (await firstRow.isVisible().catch(() => false)) {

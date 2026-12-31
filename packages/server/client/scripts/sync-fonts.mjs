@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Vendor the three brand webfonts into public/fonts/ and emit src/fonts.css.
+ * Vendor the two webfonts into public/fonts/ and emit src/fonts.css.
  *
  * WHY VENDOR AT ALL
  * index.css used to open with `@import url('https://fonts.googleapis.com/...')`.
@@ -24,7 +24,7 @@
  * files Google offers for these families.
  *
  * LICENCE
- * All three families are SIL Open Font License 1.1, which permits redistribution
+ * Both families are SIL Open Font License 1.1, which permits redistribution
  * with the licence text. See public/fonts/OFL.txt.
  *
  * Re-run after changing a weight in the FAMILIES query below:
@@ -40,18 +40,12 @@ const CLIENT = resolve(HERE, '..');
 const FONT_DIR = resolve(CLIENT, 'public/fonts');
 const OUT_CSS = resolve(CLIENT, 'src/fonts.css');
 
-// The exact weights the design system uses. Adding a weight here without using
-// it ships bytes nobody renders; using one that is not here silently synthesises
-// a fake bold, which looks subtly wrong and is hard to attribute later.
-// Archivo is a VARIABLE font on both axes, which is why the parser below reads
-// a weight RANGE and a font-stretch. It is the marketing site's display voice:
-// chatrecall.dev sets its sheet titles in Archivo at ~84-88% width, which is a
-// single axis position rather than a second file.
+// Figtree carries every sentence, name and number. JetBrains Mono carries code
+// and commands. Figtree is variable on weight, so the parser below reads a
+// weight RANGE. A weight that is absent here renders as a synthesised bold.
 const QUERY =
-  'family=Martian+Mono:wght@500;700' +
-  '&family=Hanken+Grotesk:wght@400;500;600;700' +
+  'family=Figtree:wght@300..900' +
   '&family=JetBrains+Mono:wght@400;500;600' +
-  '&family=Archivo:wdth,wght@62..125,400..900' +
   '&display=swap';
 
 const KEEP_SUBSETS = new Set(['latin', 'latin-ext']);

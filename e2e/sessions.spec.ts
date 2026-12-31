@@ -50,14 +50,15 @@ test('a session that a reboot stopped shows how to open it, until it starts agai
   expect(await stopped.json()).toEqual({ stopped: 1 });
 
   await page.goto('/?view=sessions');
-  const row = page.getByTestId('stopped-plate').locator('tr').filter({ hasText: sessionId });
+  const row = page.getByTestId('stopped-session-row').filter({ hasText: sessionId });
   await expect(row).toBeVisible({ timeout: 10_000 });
   await expect(row).toContainText('zellij work');
   await expect(row.getByRole('button', { name: 'Copy command' }))
     .toHaveAttribute('title', `cd '/home/user/code/example-app' && claude --resume ${sessionId}`);
 
   await event('SessionStart');
-  await page.getByTestId('sessions-refresh').click();
+  await page.reload();
+  await expect(page.getByTestId('sessions-plate')).not.toContainText('Loading', { timeout: 10_000 });
   await expect(row).toHaveCount(0);
   await event('SessionEnd');
 });

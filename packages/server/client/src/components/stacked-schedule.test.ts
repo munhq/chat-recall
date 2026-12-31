@@ -77,21 +77,20 @@ describe('a schedule on a phone', () => {
     expect(PRIMITIVES).toContain('c.wide ? \'wide\' : \'\'');
   });
 
-  test('the session table and the first-run table opt in', () => {
-    expect(SESSIONS).toMatch(/<Schedule\s+scroll\s+stack/);
-    expect(SESSIONS).toContain("{ key: 'doing', head: 'Doing', wide: true }");
-    expect(FIRST_RUN).toMatch(/<Schedule\s+stack/);
+  test('the session list gives its description a whole line', () => {
+    expect(CSS).toMatch(/\.cr-live-doing \{ grid-column: 1 \/ -1/);
   });
 });
 
 describe('a thread that did not load', () => {
-  test('the plate says so instead of counting zero messages', () => {
+  test('the plate says so, and the empty text needs an answer of the server', () => {
     // The caption read "0 messages, oldest first." under a failure notice.
-    expect(SESSIONS).toContain("? 'The messages did not load.'");
+    expect(SESSIONS).toContain("'The messages of this session did not load.'");
+    expect(SESSIONS).toContain('messages?.length === 0');
   });
 
   test('the reader can ask again', () => {
-    expect(SESSIONS).toMatch(/loadDetail\(selected\.sessionId\)[^>]*>Try again</);
+    expect(SESSIONS).toMatch(/void load\(\)\}>Try again</);
   });
 
   test('the message carries the server text, not an empty status text', () => {

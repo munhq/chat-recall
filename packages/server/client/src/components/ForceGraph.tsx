@@ -119,6 +119,19 @@ export function forceLayout(
   return pos.map((p) => ({ x: p.x, y: p.y }));
 }
 
+/** Scale the layout so that every node and its label stay inside the frame. */
+function fit(points: Array<{ x: number; y: number }>, W: number, H: number): Array<{ x: number; y: number }> {
+  if (points.length === 0) return points;
+  const xs = points.map((p) => p.x), ys = points.map((p) => p.y);
+  const x0 = Math.min(...xs), y0 = Math.min(...ys);
+  const w = Math.max(...xs) - x0, h = Math.max(...ys) - y0;
+  const padX = Math.min(60, W * 0.14), padTop = 44, padBottom = 28;
+  return points.map((p) => ({
+    x: w < 1 ? W / 2 : padX + ((p.x - x0) / w) * (W - 2 * padX),
+    y: h < 1 ? H / 2 : padTop + ((p.y - y0) / h) * (H - padTop - padBottom),
+  }));
+}
+
 /** Movement (in CSS px) before a press counts as a pan rather than a click.
  *  Below this the pointer is never captured, so the click still reaches the
  *  node handler. */
@@ -142,8 +155,18 @@ export default function ForceGraph({
   width?: number;
   height?: number;
 }) {
-  const W = width, H = height;
-  const pos = useMemo(() => forceLayout(nodes, edges, W, H, layout), [nodes, edges, W, H, layout]);
+  // The frame has the width of its panel, so a label keeps its size on a phone.
+  const box = useRef<HTMLDivElement | null>(null);
+  const [W, setW] = useState(width);
+  useEffect(() => {
+    const el = box.current;
+    if (!el) return;
+    const watch = new ResizeObserver(([entry]) => { const w = Math.round(entry.contentRect.width); if (w > 0) setW(w); });
+    watch.observe(el);
+    return () => watch.disconnect();
+  }, []);
+  const H = Math.min(height, Math.max(320, Math.round(W * 0.8)));
+  const pos = useMemo(() => fit(forceLayout(nodes, edges, W, H, layout), W, H), [nodes, edges, W, H, layout]);
   const idx = useMemo(() => new Map(nodes.map((n, i) => [n.id, i])), [nodes]);
   const [view, setView] = useState({ k: 1, x: 0, y: 0 });
   const svgRef = useRef<SVGSVGElement | null>(null);
@@ -203,17 +226,12 @@ export default function ForceGraph({
     onUp();
   };
 
-  const btn = {
-    background: 'var(--cr-ink-2)', border: '1px solid var(--cr-line-1)', borderRadius: 0,
-    color: 'var(--cr-fg-2)', cursor: 'pointer', width: 26, height: 24, fontSize: 13,
-  } as React.CSSProperties;
-
   return (
-    <div style={{ position: 'relative' }}>
-      <div className="cr-graph-ctl" style={{ position: 'absolute', top: 8, right: 8, display: 'flex', gap: 4, zIndex: 2 }}>
-        <button style={btn} title="Zoom in" aria-label="Zoom in" onClick={() => setView((v) => ({ ...v, k: Math.min(9, v.k * 1.3) }))}>+</button>
-        <button style={btn} title="Zoom out" aria-label="Zoom out" onClick={() => setView((v) => ({ ...v, k: Math.max(0.4, v.k / 1.3) }))}>−</button>
-        <button style={{ ...btn, width: 'auto', padding: '0 8px' }} title="Reset view" onClick={() => setView({ k: 1, x: 0, y: 0 })}>reset</button>
+    <div ref={box} className="cr-graph">
+      <div className="cr-graph-ctl">
+        <button type="button" aria-label="Zoom in" onClick={() => setView((v) => ({ ...v, k: Math.min(9, v.k * 1.3) }))}>+</button>
+        <button type="button" aria-label="Zoom out" onClick={() => setView((v) => ({ ...v, k: Math.max(0.4, v.k / 1.3) }))}>−</button>
+        <button type="button" onClick={() => setView({ k: 1, x: 0, y: 0 })}>Reset</button>
       </div>
       <svg
         ref={svgRef}
@@ -223,7 +241,7 @@ export default function ForceGraph({
         /* aspectRatio + height:auto, NOT a fixed height: with a fixed 520px box
          * the viewBox scales to the narrow width and letterboxes ~283px of dead
          * space on a phone. maxHeight keeps the desktop size unchanged. */
-        style={{ maxWidth: '100%', width: '100%', height: 'auto', aspectRatio: `${W} / ${H}`, maxHeight: H, background: 'var(--cr-ink-1)', borderRadius: 0, cursor: grabbing ? 'grabbing' : 'grab', touchAction: 'pan-y', userSelect: 'none' }}
+        style={{ maxWidth: '100%', width: '100%', height: 'auto', aspectRatio: `${W} / ${H}`, maxHeight: H, background: 'var(--cr-ink-1)', borderRadius: 'var(--cr-radius-sm)', cursor: grabbing ? 'grabbing' : 'grab', touchAction: 'pan-y', userSelect: 'none' }}
         onWheel={onWheel} onPointerDown={onDown} onPointerMove={onMove} onPointerUp={onUp} onPointerCancel={onCancel} onPointerLeave={onUp}
       >
         <g transform={`translate(${view.x} ${view.y}) scale(${view.k})`}>
@@ -235,13 +253,13 @@ export default function ForceGraph({
               <g key={i}>
                 <line
                   x1={pos[a].x} y1={pos[a].y} x2={pos[b].x} y2={pos[b].y}
-                  stroke={e.color || 'var(--cr-line-1)'}
+                  stroke={e.color || 'var(--cr-fg-3)'}
                   strokeWidth={(e.width ?? 1) / view.k}
                   opacity={e.opacity ?? 0.4}
                   strokeDasharray={e.dashed ? '4 3' : undefined}
                 />
                 {e.label && (
-                  <text x={mx} y={my} textAnchor="middle" fontSize={Math.max(6, 8 / view.k)} fill="var(--cr-fg-3)" style={{ pointerEvents: 'none' }}>
+                  <text x={mx} y={my} textAnchor="middle" fontSize={12 / view.k} fill="var(--cr-fg-3)" style={{ pointerEvents: 'none' }}>
                     {e.label}
                   </text>
                 )}
@@ -265,9 +283,9 @@ export default function ForceGraph({
                   x={pos[i].x}
                   y={pos[i].y - n.r - (n.labelGap ?? 5)}
                   textAnchor="middle"
-                  fontSize={Math.max(7, (n.labelSize ?? 10) / view.k)}
+                  fontSize={(n.labelSize ?? 13) / view.k}
                   fill={n.labelColor || 'var(--cr-fg-2)'}
-                  style={{ fontFamily: 'var(--cr-font-annot)', pointerEvents: 'none' }}
+                  style={{ fontWeight: 550, pointerEvents: 'none' }}
                 >
                   {n.label}
                 </text>

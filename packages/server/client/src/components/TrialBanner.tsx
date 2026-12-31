@@ -1,179 +1,54 @@
+// The plan bar: an address to confirm, the last days of the trial, or the Free plan.
+// The plan chip in the top bar shows the days before that.
 import { useEffect, useState } from 'react';
-import { getEntitlement } from '../services/api';
-import { Button } from './primitives';
-import { FREE_PLAN_KEEPS, freePlanSummary } from '@chat-recall/engine/core/free-plan.js';
+import { freePlanFacts } from '@chat-recall/engine/core/free-plan.js';
+import { getEntitlement, type Entitlement } from '../services/api';
+import { Button, IconButton } from './primitives';
+import { plural } from './WorkParts';
 
-/**
- * The trial countdown — and, once the trial is spent, the FREE-PLAN state —
- * in the app rather than in an inbox.
- *
- * This exists before the reminder emails matter, because an active user of a
- * developer tool sees the app far more often than they read mail from it — and
- * this costs nothing to deliver and cannot land in spam. Email covers the user
- * who has drifted away; this covers the one still working.
- *
- * A tenant with no live trial or subscription is on the FREE plan: sync
- * and search continue inside the limits of packages/engine/src/core/free-plan.ts.
- * The banner states what the plan includes and what Solo adds.
- *
- * Dismissal:
- *  - Trial countdown: per remaining-days value — dismissing at 7 days hides it
- *    until the number changes. The final two days are NOT dismissible; that is
- *    the whole point of a deadline.
- *  - Free: per calendar day. It is a standing offer with no deadline, so it
- *    can be dismissed until tomorrow.
- */
-const DISMISS_KEY = 'cr-trialbanner-dismissed-at-days';
-const FREE_DISMISS_KEY = 'cr-freebanner-dismissed-day';
+/** The Free bar returns the next day. */
+const FREE_KEY = 'cr-freebanner-dismissed-day';
+const LAST_DAYS = 3;
+const today = () => new Date().toLocaleDateString('en-CA');
+const hiddenToday = () => { try { return localStorage.getItem(FREE_KEY) === today(); } catch { return false; } };
 
+export default function TrialBanner({ onSubscribe }: { onSubscribe: () => void }) {
+  const [ent, setEnt] = useState<Entitlement | null>(null);
+  const [hidden, setHidden] = useState(hiddenToday);
+  useEffect(() => { getEntitlement().then(setEnt).catch(() => { /* no bar without an answer */ }); }, []);
+  if (!ent?.billingEnabled) return null;
 
-export default function TrialBanner({
-  onSubscribe,
-  windowDays,
-}: {
-  onSubscribe: () => void;
-  /** Was the free plan's applied search window. Accepted and ignored since the
-   *  window was removed on 2026-08-22; kept so call sites need no edit. */
-  windowDays?: number | null;
-}) {
-  const [ent, setEnt] = useState<
-    { onTrial: boolean; daysLeft: number | null; status: string; entitled: boolean; free: string } | null
-  >(null);
-  const [freeDismissed, setFreeDismissed] = useState(false);
+  const free = freePlanFacts(ent.freePlan);
+  const limits = `${plural(free.machines, 'computer')}, and search in the last ${plural(free.searchDays, 'day')}`;
 
-  useEffect(() => {
-    getEntitlement()
-      .then((e) => {
-        if (!e.billingEnabled) return;   // self-host: no trials, no banner
-        setEnt({
-          onTrial: !!e.onTrial,
-          daysLeft: e.trialDaysLeft ?? null,
-          status: e.status,
-          // Read the server's answer; never recompute it here.
-          entitled: e.entitled !== false,
-          free: freePlanSummary(e.freePlan),
-        });
-      })
-      .catch(() => {});
-  }, []);
-
-  if (!ent) return null;
-
-  // Not entitled = the server resolves this tenant to the FREE plan, whatever
-  // the status string says (an expired trial still reads status='trialing', so
-  // deriving this from the status would tell someone already on the free plan
-  // that their trial "ends today").
-  const onFree = !ent.entitled;
-  if (!onFree && !ent.onTrial) return null;   // paying and current: nothing to say
-
-  const days = ent.daysLeft ?? 0;
-
-  // status 'none' = the tenant has NO entitlement row: their address was never
-  // confirmed, so no trial was granted and every sync is refused. Promising
-  // "syncing continues" here contradicts what the server actually does — the
-  // needed banner is "confirm your email", not the free-plan offer.
-  if (onFree && ent.status === 'none') {
+  if (ent.entitled !== false) {
+    const days = ent.trialDaysLeft ?? 0;
+    if (!ent.onTrial || days > LAST_DAYS) return null;
     return (
-      <div className="cr-trialbanner urgent" role="status" data-testid="confirm-email-nudge">
-        <style>{CSS}</style>
-        <span className="cr-trialbanner-dot" />
-        <span className="cr-trialbanner-text">
-          <strong>Confirm your email</strong> — your trial starts (and syncing begins) once you
-          click the link we sent. Nothing is counting down until you do.
-        </span>
+      <div className="cr-bar" data-tone="warn" role="status" data-testid="trial-banner">
+        <span><strong>{days <= 0 ? 'Your trial ends today.' : `Your trial ends in ${plural(days, 'day')}.`}</strong> Then you are on the Free plan: {limits}. Nothing is deleted.</span>
+        <Button variant="primary" size="sm" onClick={onSubscribe}>See plans</Button>
       </div>
     );
   }
-
-  if (onFree) {
-    // LOCAL day, not UTC: "it returns tomorrow" must mean the user's tomorrow.
-    // en-CA formats as YYYY-MM-DD, which makes a stable storage key.
-    const today = new Date().toLocaleDateString('en-CA');
-    let hidden = freeDismissed;
-    try { hidden = hidden || localStorage.getItem(FREE_DISMISS_KEY) === today; } catch { /* no storage */ }
-    if (hidden) return null;
-    const dismiss = () => {
-      try { localStorage.setItem(FREE_DISMISS_KEY, today); } catch { /* no storage */ }
-      setFreeDismissed(true);
-    };
+  // No plan at all: the address is not confirmed, so the server refuses each sync.
+  if (ent.status === 'none') {
     return (
-      <div className="cr-trialbanner free" role="status" data-testid="free-plan-banner">
-        <style>{CSS}</style>
-        <span className="cr-trialbanner-dot" />
-        <span className="cr-trialbanner-text">
-          <strong>You are on the Free plan:</strong> {ent.free}.{' '}
-          <span className="muted">{FREE_PLAN_KEEPS}</span>
-        </span>
-        <Button variant="primary" size="sm" onClick={onSubscribe}>Upgrade</Button>
-        <button className="cr-trialbanner-x" onClick={dismiss} aria-label="Dismiss">×</button>
+      <div className="cr-bar" data-tone="warn" role="status" data-testid="confirm-email-nudge">
+        <span><strong>Confirm your email.</strong> Your trial and the sync start when you type the code from our email.</span>
       </div>
     );
   }
-
-  const urgent = days <= 2;
-  if (!urgent) {
-    let dismissedAt: string | null = null;
-    try { dismissedAt = localStorage.getItem(DISMISS_KEY); } catch { /* no storage */ }
-    if (dismissedAt === String(days)) return null;
-  }
-
-  const dismiss = () => {
-    try { localStorage.setItem(DISMISS_KEY, String(days)); } catch { /* no storage */ }
-    setEnt(null);
+  if (hidden) return null;
+  const hide = () => {
+    try { localStorage.setItem(FREE_KEY, today()); } catch { /* it returns on the next load */ }
+    setHidden(true);
   };
-
   return (
-    <div className={`cr-trialbanner ${urgent ? 'urgent' : 'info'}`} role="status">
-      <style>{CSS}</style>
-      <span className="cr-trialbanner-dot" />
-      <span className="cr-trialbanner-text">
-        {days <= 0 ? (
-          <>
-            <strong>Your trial ends today.</strong> You then move to the Free plan: {ent.free}.{' '}
-            {FREE_PLAN_KEEPS}
-          </>
-        ) : (
-          <>
-            <strong>{days} day{days === 1 ? '' : 's'} left</strong> on your trial.{' '}
-            <span className="muted">
-              You then move to the Free plan: {ent.free}. {FREE_PLAN_KEEPS}
-            </span>
-          </>
-        )}
-      </span>
-      <Button variant="primary" size="sm" onClick={onSubscribe}>Subscribe</Button>
-      {!urgent && (
-        <button className="cr-trialbanner-x" onClick={dismiss} aria-label="Dismiss">×</button>
-      )}
+    <div className="cr-bar" role="status" data-testid="free-plan-banner">
+      <span><strong>You are on the Free plan:</strong> {limits}. Older conversations are kept, and Solo makes them searchable.</span>
+      <Button variant="primary" size="sm" onClick={onSubscribe}>See plans</Button>
+      <IconButton icon="x" size={32} onClick={hide} aria-label="Hide until tomorrow" title="Hide until tomorrow" />
     </div>
   );
 }
-
-/* Tokens only (--cr-*): the previous --border/--panel/--muted names existed in
- * no stylesheet, so every colour fell through to its hardcoded dark fallback and
- * ignored the theme — the exact bug the tasks board had (see cf4f5dc). */
-const CSS = `
-.cr-trialbanner {
-  display: flex; align-items: center; gap: 10px;
-  padding: 9px 12px; margin: 0 0 12px; border-radius: var(--cr-radius-md);
-  border: 1px solid var(--cr-line-2);
-  background: var(--cr-ink-1);
-  color: var(--cr-fg-1);
-  font-size: 13px; line-height: 1.4;
-}
-.cr-trialbanner.urgent { border-color: var(--cr-warn-line); background: var(--cr-warn-surf); }
-.cr-trialbanner.free { border-color: var(--cr-brand-line); background: var(--cr-brand-surf); }
-.cr-trialbanner-dot {
-  width: 7px; height: 7px; border-radius: 50%; flex: 0 0 auto;
-  background: var(--cr-fg-3);
-}
-.cr-trialbanner.urgent .cr-trialbanner-dot { background: var(--cr-warn-500); }
-.cr-trialbanner.free .cr-trialbanner-dot { background: var(--cr-brand-500); }
-.cr-trialbanner-text { flex: 1 1 auto; }
-.cr-trialbanner-text .muted { color: var(--cr-fg-2); }
-.cr-trialbanner-x {
-  flex: 0 0 auto; background: none; border: 0; cursor: pointer;
-  color: var(--cr-fg-3); font-size: 17px; line-height: 1; padding: 0 2px;
-}
-.cr-trialbanner-x:hover { color: var(--cr-fg-1); }
-`;

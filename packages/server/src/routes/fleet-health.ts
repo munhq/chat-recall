@@ -58,115 +58,84 @@ export function classifyDevice(
   };
 
   const warnings: string[] = [];
+  const count = (n: number, one: string) => `${n} ${one}${n === 1 ? '' : 's'}`;
   if (folders.pending > 0) {
     const n = mine.filter((s) => s.decision === 'pending').reduce((sum, s) => sum + (s.sessions || 0), 0);
     warnings.push(
-      `${folders.pending} transcript folder${folders.pending === 1 ? '' : 's'} waiting for a decision` +
-      (n > 0 ? ` (${n} session${n === 1 ? '' : 's'} not being synced)` : ''),
+      `${count(folders.pending, 'folder')} ${folders.pending === 1 ? 'waits' : 'wait'} for your decision`
+      + (n > 0 ? ` (${count(n, 'conversation')} not synced)` : ''),
     );
   }
   if (d.lastSeenAt == null) {
-    warnings.push('never connected — the collector has not run on this device');
+    warnings.push('never connected: chat-recall has not run on this computer');
   } else if (now - d.lastSeenAt > STALE_AFTER_MS) {
     warnings.push(`no contact for ${Math.floor((now - d.lastSeenAt) / 86_400_000)} days`);
   }
-  // Heard from but storing nothing is a DISTINCT failure from being offline, and
-  // the one that looks fine in every other view.
+  // A computer that calls and stores nothing looks fine in every other view.
   if (d.lastSeenAt != null && now - d.lastSeenAt <= STALE_AFTER_MS && !activity) {
-    warnings.push('connected but has not stored any sessions');
+    warnings.push('connected, but it has not sent any conversation');
   }
   if (mine.length === 0 && d.lastSeenAt != null) {
-    warnings.push('has not reported which transcript folders it can see — CLI may predate folder reporting');
+    warnings.push('has not said which folders it reads. An old version of chat-recall does not report them');
   }
 
-  // ── What only the device knows ──────────────────────────────────────────
-  //
-  // Each of these completes a sync successfully from the server's point of view,
-  // which is why none of them was visible before. Phrased as what is wrong AND
-  // what it costs, in the same voice as the warnings above — a number the reader
-  // has to interpret is a number that gets skipped.
+  // What only the computer knows: the server sees each of these as a good sync.
+  // Each line says what is wrong and what it costs.
   if (telemetry) {
     if (telemetry.breakerTrips > 0) {
-      // WHICH target, in the only terms this endpoint has: private address or
-      // public one. "823 trips" for a LAN box somebody switched off is a very
-      // different fact from the same number against the hosted service, and the
-      // reader cannot tell them apart from a count.
-      const where = telemetry.breakerTripsAllLocal ? 'a sync target on your own network' : 'a sync target';
-      const streak = telemetry.worstFailureStreak > 0
-        ? ` (worst run: ${telemetry.worstFailureStreak} consecutive failures)` : '';
+      const where = telemetry.breakerTripsAllLocal ? 'a server on your own network' : 'a server';
+      const streak = telemetry.worstFailureStreak > 0 ? ` (up to ${telemetry.worstFailureStreak} in a row)` : '';
       warnings.push(
-        `stopped trying ${where} ${telemetry.breakerTrips} time${telemetry.breakerTrips === 1 ? '' : 's'} `
-        + `after repeated failures${streak} — anything it holds is not reaching that server`,
+        `stopped sending to ${where} ${count(telemetry.breakerTrips, 'time')} after repeated failures${streak}. `
+        + 'That server misses the new conversations',
       );
     }
     const rateLimited = telemetry.failuresByClass.rate_limited ?? 0;
     if (rateLimited > 0) {
-      warnings.push(
-        `${rateLimited} upload${rateLimited === 1 ? '' : 's'} rate-limited — this device's sync is `
-        + 'slower than it needs to be, and a first sync will take much longer',
-      );
+      warnings.push(`${count(rateLimited, 'upload')} slowed down by the server, so a first sync takes much longer`);
     }
     const auth = telemetry.failuresByClass.auth ?? 0;
     if (auth > 0) {
-      warnings.push(`${auth} upload${auth === 1 ? '' : 's'} rejected for authentication — this device's token may be revoked`);
+      warnings.push(`${count(auth, 'upload')} refused, because this computer is not signed in. Run "chat-recall login" on it`);
     }
-    // BILLING. This is the one the panel used to hide completely: 270 of these
-    // were reported by a device whose only visible warning claimed a TLS problem
-    // it did not have. A paused meter is the most actionable condition here —
-    // nobody has to debug it, somebody has to decide.
     const payment = telemetry.failuresByClass.payment_required ?? 0;
     if (payment > 0) {
       warnings.push(
-        `${payment} upload${payment === 1 ? '' : 's'} refused for billing — that server has paused this `
-        + 'tenant\'s sync until the meter resets or the plan changes',
+        `${count(payment, 'upload')} refused by the limit of the plan. The sync is paused until next month or a change of plan`,
       );
     }
     const transport = telemetry.failuresByClass.insecure_transport ?? 0;
     if (transport > 0) {
-      warnings.push('refusing to sync to a server over plain HTTP — nothing from this device is reaching it');
+      warnings.push('sends nothing, because the address of the server is not secure (http://)');
     }
-    // A class nobody wrote a sentence for must still be visible. Every class
-    // above was added after a silent failure was found by hand; this line is so
-    // the NEXT one does not need that.
+    // A class without a sentence of its own still shows.
     const NAMED = new Set(['rate_limited', 'auth', 'payment_required', 'insecure_transport']);
     const others = Object.entries(telemetry.failuresByClass)
       .filter(([cls, n]) => n > 0 && !NAMED.has(cls))
       .sort((a, b) => b[1] - a[1]);
     if (others.length > 0) {
-      warnings.push(
-        `${others.map(([cls, n]) => `${n}× ${cls.replace(/_/g, ' ')}`).join(', ')} — `
-        + 'sync attempts this device could not complete',
-      );
+      warnings.push(`could not sync: ${others.map(([cls, n]) => `${failureWords(cls)}, ${count(n, 'time')}`).join('; ')}`);
     }
     if (telemetry.oversizedSessions > 0) {
       warnings.push(
-        `${telemetry.oversizedSessions} session${telemetry.oversizedSessions === 1 ? '' : 's'} too large to archive `
-        + `(largest ${telemetry.oversizedWorstMb}MB) — searchable, but their raw transcript is not stored`,
+        `${count(telemetry.oversizedSessions, 'conversation')} too large to keep the original file `
+        + `(largest ${telemetry.oversizedWorstMb} MB). You can still search ${telemetry.oversizedSessions === 1 ? 'it' : 'them'}`,
       );
     }
     if (telemetry.autoUpdateProblems > 0) {
-      warnings.push(
-        `self-update did not run ${telemetry.autoUpdateProblems} time${telemetry.autoUpdateProblems === 1 ? '' : 's'} `
-        + '— this device cannot pick up fixes on its own',
-      );
+      warnings.push(`could not update itself ${count(telemetry.autoUpdateProblems, 'time')}. Run "chat-recall update" on it`);
     }
   }
   // A server with no event store has no counts. The last failure of the device
   // is in `device_state`, so the page still names it.
   if (!telemetry && state?.lastFailureAt != null && now - state.lastFailureAt <= TELEMETRY_WINDOW_MS) {
-    const what = state.lastFailureKind.replace(/_/g, ' ');
-    const why = state.lastFailureClass ? ` (${state.lastFailureClass.replace(/_/g, ' ')})` : '';
-    warnings.push(`last problem this device reported: ${what}${why}, ${ago(now - state.lastFailureAt)}`);
+    const why = state.lastFailureClass ? failureWords(state.lastFailureClass) : state.lastFailureKind.replace(/_/g, ' ');
+    warnings.push(`last problem, ${ago(now - state.lastFailureAt)}: ${why}`);
   }
-  // VERSION DRIFT, the failure that hides behind every other one: a device
-  // running old code has already missed whatever the newer releases fixed, and
-  // no amount of correct telemetry from it can say so. Compared against what
-  // THIS server ships, which is the version the device would install.
+  // A computer with old code misses every later fix, and its own reports cannot
+  // say so. The yardstick is the version that this server ships.
   if (d.cliVersion && offeredCli && compareCliVersions(d.cliVersion, offeredCli) < 0) {
-    warnings.push(
-      `on CLI ${d.cliVersion} while this server ships ${offeredCli} — this device is not `
-      + 'running the current collector',
-    );
+    warnings.push(`runs version ${d.cliVersion}. The current version is ${offeredCli}`);
   }
 
   return {
@@ -181,6 +150,13 @@ export function classifyDevice(
     ...(telemetry ? { telemetry } : {}),
   };
 }
+
+/** The words of a failure class of the collector. */
+const FAILURE_WORDS: Record<string, string> = {
+  refused: 'no server answered', dns: 'the server name was not found', timeout: 'the server took too long',
+  rate_limited: 'the server slowed it down', auth: 'not signed in', payment_required: 'the limit of the plan',
+};
+const failureWords = (cls: string): string => FAILURE_WORDS[cls] ?? cls.replace(/_/g, ' ');
 
 function ago(ms: number): string {
   const hours = Math.floor(ms / 3_600_000);

@@ -10,6 +10,7 @@
  * upsert-preserving-user-state) — exactly what the store methods implement.
  */
 
+import { excludedKinds } from '../util/sync-kinds.js';
 import express from 'express';
 import { gunzipSync } from 'zlib';
 import { createStore, buildRecommendations, cachedRecentEdits, detectTool } from '../imports.js';
@@ -42,6 +43,10 @@ router.post('/index', async (req, res) => {
   const project = body.project as CodeProjectInput | undefined;
   if (!project || !project.projectId) {
     return res.status(400).json({ error: 'project (with projectId) is required' });
+  }
+  // The owner turned the code scan off. An older CLI still sends it.
+  if (req.tenant && (await excludedKinds(req.tenant)).has('code')) {
+    return res.json({ ok: true, projectId: project.projectId, findings: 0, hotspots: 0, actions: 0, excluded: true });
   }
   const findings = Array.isArray(body.findings) ? (body.findings as CodeFindingInput[]) : [];
   const hotspots = Array.isArray(body.hotspots) ? (body.hotspots as CodeHotspotInput[]) : [];

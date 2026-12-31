@@ -1,45 +1,53 @@
-/**
- * useCodeProject — resolve the code-intelligence project for a workspace id and
- * load its recommendations + action plan + behaviour signal. Centralizes the
- * match rule (exact projectId OR rootPath.includes) that CodeExplorer and the
- * old Pulse tab each duplicated.
- */
-import { useState, useEffect, useCallback } from 'react';
-import { getCodeProjects, getCodeRecommendations, getCodeActions, type CodeProjectListed, type CodeRecommendation, type CodeAction } from '../services/api';
+/** Everything the server knows about the code of one project. */
+import { useCallback, useEffect, useState } from 'react';
+import {
+  getCodeActions, getCodeFindings, getCodeHotspots, getCodeProject, getCodeProjects, getCodeRecommendations,
+  type CodeAction, type CodeFinding, type CodeHotspot, type CodeProject, type CodeRecommendation, type DismissedRecommendation,
+} from '../services/api';
+import { matchProject } from '../utils/code-words';
 
-export interface UseCodeProject {
-  project: CodeProjectListed | null;
+export interface CodeIntel {
+  project: CodeProject;
   recs: CodeRecommendation[];
+  dismissed: DismissedRecommendation[];
   actions: CodeAction[];
+  findings: CodeFinding[];
+  hotspots: CodeHotspot[];
   behavior: { failedOrAbandoned: number; totalSessions: number } | null;
+}
+export interface UseCodeProject {
+  /** `null` when the code of this project is not scanned. */
+  code: CodeIntel | null;
   loading: boolean;
+  failed: boolean;
   reload: () => void;
 }
 
-export function useCodeProject(projectId: string): UseCodeProject {
-  const [project, setProject] = useState<CodeProjectListed | null>(null);
-  const [recs, setRecs] = useState<CodeRecommendation[]>([]);
-  const [actions, setActions] = useState<CodeAction[]>([]);
-  const [behavior, setBehavior] = useState<{ failedOrAbandoned: number; totalSessions: number } | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [nonce, setNonce] = useState(0);
+async function load(projectId: string, projectPath?: string): Promise<CodeIntel | null> {
+  const listed = matchProject(await getCodeProjects(), projectId, projectPath);
+  if (!listed) return null;
+  const id = listed.projectId;
+  const [project, advice, actions, findings, hotspots] = await Promise.all([
+    getCodeProject(id), getCodeRecommendations(id), getCodeActions(id, { limit: 200 }), getCodeFindings(id, { limit: 1000 }), getCodeHotspots(id),
+  ]);
+  if (!project) throw new Error('The project did not load.');
+  return { project, recs: advice.recommendations, dismissed: advice.dismissed, actions, findings, hotspots, behavior: advice.behavior };
+}
+
+export function useCodeProject(projectId: string, projectPath?: string): UseCodeProject {
+  const [state, setState] = useState<{ id: string; code: CodeIntel | null; loading: boolean; failed: boolean }>({ id: projectId, code: null, loading: true, failed: false });
+  const [turn, setTurn] = useState(0);
 
   useEffect(() => {
     let on = true;
-    setLoading(true);
-    getCodeProjects().then((ps) => {
-      if (!on) return;
-      const match = ps.find((p) => p.projectId === projectId || p.rootPath.includes(projectId)) ?? null;
-      setProject(match);
-      if (match) {
-        getCodeRecommendations(match.projectId).then((r) => { if (on) { setRecs(r.recommendations); setBehavior(r.behavior); } });
-        getCodeActions(match.projectId, { limit: 200 }).then((a) => { if (on) setActions(a); });
-      } else { setRecs([]); setActions([]); setBehavior(null); }
-      setLoading(false);
-    });
+    // A reload keeps the numbers on the screen. Another project starts empty.
+    setState((s) => ({ id: projectId, code: s.id === projectId ? s.code : null, loading: true, failed: false }));
+    load(projectId, projectPath)
+      .then((code) => { if (on) setState({ id: projectId, code, loading: false, failed: false }); })
+      .catch(() => { if (on) setState((s) => ({ ...s, loading: false, failed: true })); });
     return () => { on = false; };
-  }, [projectId, nonce]);
+  }, [projectId, projectPath, turn]);
 
-  const reload = useCallback(() => setNonce((n) => n + 1), []);
-  return { project, recs, actions, behavior, loading, reload };
+  const reload = useCallback(() => setTurn((n) => n + 1), []);
+  return { code: state.code, loading: state.loading, failed: state.failed, reload };
 }

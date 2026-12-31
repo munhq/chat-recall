@@ -11,7 +11,7 @@ import { readFileSync } from 'fs';
 import { join } from 'path';
 
 const CLIENT = join(__dirname, '../../client/src/components');
-const FILES = ['AccountPage.tsx', 'ProfileCard.tsx', 'TwoFactorCard.tsx'];
+const FILES = ['AccountPage.tsx', 'PlanPicker.tsx', 'ComputersPage.tsx', 'ConnectMachine.tsx', 'GatePages.tsx'];
 
 /** Source with every comment removed, so only text a user can see remains. */
 function visibleSource(file: string): string {
@@ -42,7 +42,7 @@ describe('Account copy', () => {
 
   test('the account page groups its cards instead of listing them flat', () => {
     const src = readFileSync(join(CLIENT, 'AccountPage.tsx'), 'utf8');
-    for (const id of ['sec-profile', 'sec-security', 'sec-billing', 'sec-machines', 'sec-data']) {
+    for (const id of ['account-profile', 'account-two-factor', 'account-plan', 'account-computers', 'account-data']) {
       expect(src).toContain(id);
     }
   });

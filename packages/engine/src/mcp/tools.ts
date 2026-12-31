@@ -1120,7 +1120,7 @@ const RecallToolkitSyncSchema = z.object({
   name: z.string().optional()
     .describe('Install ONE named artifact. Requires exactly one entry in `types`.'),
   from_device: z.string().optional()
-    .describe('Only pull artifacts uploaded by this source device (e.g. "adi-pc"). Omit to pull from every device on the account.'),
+    .describe('Only pull artifacts uploaded by this source device (e.g. "desktop"). Omit to pull from every device on the account.'),
   device: z.string().optional()
     .describe('Hostname/device id of the machine to install on. Omit to sync THIS machine immediately (local MCP) or target every device (remote MCP).'),
   tools: z.array(z.enum(TOOLKIT_TOOLS)).optional()
@@ -2118,7 +2118,7 @@ secret. The dismissal syncs across devices.`,
         name: 'recall_toolkit_status',
         description: `Which MCP servers, skills, commands, agents, and instruction files (CLAUDE.md, GEMINI.md, AGENTS.md) exist, on which AI tool, and on which device.
 
-Use it before recall_toolkit_sync to see what is on another PC (e.g. adi-pc) vs
+Use it before recall_toolkit_sync to see what is on another PC (e.g. desktop) vs
 this machine, and after, to confirm what landed. Counts are per (type, tool) and
 by device, and report how many rows carry full rebuildable payloads (MCP specs,
 skill bodies + aux files, agent/command bodies, and global user instruction files).`,
@@ -2140,11 +2140,11 @@ TWO OPERATIONS — pick with \`scope\`:
                     tools (claude → agy → codex → opencode …). Single machine only.
 
 Examples:
-  sync everything from my PC onto this laptop   { from_device: 'adi-pc' }
-  preview what would sync from my PC            { from_device: 'adi-pc', dry_run: true }
-  sync only skills and global instructions      { types: ['skill', 'instructions'], from_device: 'adi-pc' }
+  sync everything from my PC onto this laptop   { from_device: 'desktop' }
+  preview what would sync from my PC            { from_device: 'desktop', dry_run: true }
+  sync only skills and global instructions      { types: ['skill', 'instructions'], from_device: 'desktop' }
   sync one cross-platform MCP from Linux to Mac { types: ['mcp'], name: 'deckview', explicit_mcps: ['deckview'] }
-  queue a pull on another machine               { device: 'adi-pc', types: ['skill'] }
+  queue a pull on another machine               { device: 'desktop', types: ['skill'] }
   fan this machine's own tools out              { scope: 'fan_out' }
 
 On a local stdio MCP server targeting this machine (default), this runs IMMEDIATELY
@@ -5333,7 +5333,7 @@ async function dispatchTool(request: { params: { name: string; arguments?: unkno
           }
           lines.push('');
         }
-        lines.push('Sync onto this machine (or queue for another device) with `recall_toolkit_sync` (pass `from_device` to pull from one PC, e.g. `from_device: "adi-pc"`).');
+        lines.push('Sync onto this machine (or queue for another device) with `recall_toolkit_sync` (pass `from_device` to pull from one PC, e.g. `from_device: "desktop"`).');
         return { content: [{ type: 'text', text: lines.join('\n') }] };
       }
 

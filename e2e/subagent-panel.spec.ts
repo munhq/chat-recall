@@ -3,9 +3,8 @@
  * that have hidden Explore/aside/compact transcripts on disk.
  *
  * Picks the first session in /api/conversations/recent that the API reports
- * as having subagents, opens it in the UI, switches to Full view, and asserts:
- *  - the "+N in M subagent(s)" suffix shows up next to "Showing X of Y"
- *  - the SUBAGENT CONVERSATIONS section renders with a clickable accordion
+ * as having subagents, opens it in the UI, switches to the transcript, and asserts:
+ *  - the "Subagent conversations" section renders with a clickable accordion
  */
 import { test, expect } from '@playwright/test';
 
@@ -92,18 +91,10 @@ test.describe('Subagent panel', () => {
     await expect(card).toBeVisible({ timeout: 20_000 });
     await card.click();
     await page.waitForTimeout(800);
-    // Switch to Full view
-    await page.getByRole('button', { name: 'Full' }).click();
+    // Switch to the transcript
+    await page.getByRole('button', { name: 'Transcript', exact: true }).click();
     await page.waitForTimeout(2000);
 
-    // The "Showing X of Y" header and the "+N in M subagent" suffix sit in
-    // sibling spans; innerText puts a newline between them. So we assert each
-    // separately rather than requiring them on the same logical line.
-    const body = await page.evaluate(() => document.body.innerText);
-    // Two legitimate forms: the whole session is loaded ("of N messages"), or
-    // only a page is ("of N loaded · M in session").
-    expect(body).toMatch(/Showing \d+ of \d+ (messages|loaded)/);
-    expect(body).toMatch(/\+\d+ in \d+ subagent/);
-    expect(body).toMatch(/SUBAGENT CONVERSATIONS \(\d+\)/);
+    await expect(page.getByText(/^Subagent conversations \(\d+\)$/)).toBeVisible();
   });
 });

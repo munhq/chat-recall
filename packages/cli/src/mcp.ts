@@ -224,7 +224,7 @@ async function runLocalToolkitSync(req: ToolkitSyncRequest): Promise<string | nu
   if (req.device && req.device !== localHost && req.device !== 'local') {
     // Also tolerate short-hostname vs `.local` macOS Bonjour suffix differences
     // (e.g. `Adrians-MacBook-Air.local` vs `MacBook-Air.local`) only on exact
-    // match or base match; anything else (e.g. `adi-pc`) queues remotely.
+    // match or base match; anything else (e.g. `desktop`) queues remotely.
     const stripLocal = (s: string) => s.replace(/\.local$/i, '').toLowerCase();
     if (stripLocal(req.device) !== stripLocal(localHost)) {
       return null;

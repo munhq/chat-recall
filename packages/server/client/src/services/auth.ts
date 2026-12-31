@@ -310,6 +310,18 @@ export async function getSessionUser(): Promise<SessionUser | null> {
   }
 }
 
+/** How this person signs in: 'credential' is a password, the others are services. Null when the server does not say. */
+export async function signInMethods(): Promise<string[] | null> {
+  try {
+    const res = await fetch(authUrl('/list-accounts'), { credentials: 'include', headers: { accept: 'application/json' } });
+    const list: unknown = res.ok ? await res.json() : null;
+    if (!Array.isArray(list) || list.length === 0) return null;
+    return list.map((a: { providerId?: unknown }) => String(a.providerId ?? ''));
+  } catch {
+    return null;
+  }
+}
+
 /** Rename yourself. The only profile field that is ours to change without
  *  re-verifying something — the address is not, because changing it needs the
  *  new one confirmed first. */
@@ -439,7 +451,13 @@ function postSignInPath(): string {
   // mid-authorization, and landing them on '/app' drops the request: the client
   // waits for a code that is never issued, while the user sees a working
   // dashboard and no error. See utils/oauth-resume.ts.
-  return postAuthorizeSignInPath() ?? checkoutReturnPath() ?? '/app';
+  return postAuthorizeSignInPath() ?? checkoutReturnPath() ?? invitationPath() ?? '/app';
+}
+
+/** An invited person comes back to the invitation after the sign-in. */
+function invitationPath(): string | null {
+  const invite = new URLSearchParams(window.location.search).get('invite');
+  return invite ? `/app?view=team&invite=${encodeURIComponent(invite)}` : null;
 }
 
 export async function signInSocial(provider: string): Promise<AuthResult> {

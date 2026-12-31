@@ -112,6 +112,9 @@ router.post('/:teamId/invite', async (req, res) => {
     if (!seat.ok) {
       return res.status(402).json({
         error: `licence covers ${seat.seats} seat(s), all in use`,
+        // `feature` marks a limit of this one action. The client shows the
+        // full-screen paywall for a 402 without it.
+        feature: 'seats',
         used: seat.used, seats: seat.seats,
         hint: 'Add seats: https://chatrecall.dev/pricing',
       });
@@ -133,6 +136,7 @@ router.post('/:teamId/invite', async (req, res) => {
       if (bought != null && used >= bought) {
         return res.status(402).json({
           error: `your plan covers ${bought} seat(s), all in use`,
+          feature: 'seats',
           used, seats: bought,
           hint: 'Add a seat from the billing portal, then invite again.',
         });

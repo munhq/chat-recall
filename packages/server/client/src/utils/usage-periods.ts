@@ -1,5 +1,5 @@
-/** Hours, days and weeks of the reader's own time zone, and the short form of a token count. */
-export type UsagePeriod = 'hour' | 'day' | 'week';
+/** Hours, days, weeks and months of the reader's own time zone, and the short form of a token count. */
+export type UsagePeriod = 'hour' | 'day' | 'week' | 'month';
 
 const HOUR_MS = 3_600_000;
 
@@ -9,6 +9,7 @@ export function periodStart(by: UsagePeriod, at: number): number {
   if (by === 'hour') return d.setMinutes(0, 0, 0);
   d.setHours(0, 0, 0, 0);
   if (by === 'week') d.setDate(d.getDate() - ((d.getDay() + 6) % 7));
+  if (by === 'month') d.setDate(1);
   return d.getTime();
 }
 
@@ -19,7 +20,8 @@ export function periodStarts(by: UsagePeriod, count: number, now: number): numbe
     const back = count - 1 - i;
     if (by === 'hour') return last - back * HOUR_MS;
     const d = new Date(last);
-    d.setDate(d.getDate() - back * (by === 'week' ? 7 : 1));
+    if (by === 'month') d.setMonth(d.getMonth() - back);
+    else d.setDate(d.getDate() - back * (by === 'week' ? 7 : 1));
     return d.getTime();
   });
 }
@@ -38,6 +40,7 @@ export function fillPeriods<T extends { at: number }>(starts: number[], values: 
 
 export function periodLabel(by: UsagePeriod, at: number, long = false): string {
   const d = new Date(at);
+  if (by === 'month') return d.toLocaleDateString(undefined, long ? { month: 'long', year: 'numeric' } : { month: 'short' });
   const day = d.toLocaleDateString(undefined, { ...(long ? { weekday: 'short' } : {}), day: 'numeric', month: 'short' });
   if (by === 'hour') return `${day}, ${d.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' })}`;
   return by === 'week' && long ? `Week of ${d.toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' })}` : day;
@@ -54,11 +57,4 @@ export function formatTokens(n: number): string {
     if (Number(v.toPrecision(3)) < 1000) break;
   }
   return `${v < 100 ? Number(v.toFixed(1)) : Math.round(v)}${unit}`;
-}
-
-/** The top of the axis: 1, 2, 2.5 or 5 times a power of ten, at or above the largest value. */
-export function axisTop(max: number): number {
-  if (!(max > 0)) return 1;
-  const p = 10 ** Math.floor(Math.log10(max));
-  return (([1, 2, 2.5, 5].find((m) => m * p >= max)) ?? 10) * p;
 }

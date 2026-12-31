@@ -4,12 +4,12 @@
  * PostgreSQL of its own on Linux x64.
  */
 import { afterAll, beforeAll, describe, expect, test } from 'vitest';
-import { closePgPools, ensurePgSchema } from '@chat-recall/engine/core/store/pg-pool.js';
+import { closePgPools, ensurePgSchema, openPgPool, tenantQuery } from '@chat-recall/engine/core/store/pg-pool.js';
 import { runWithAuthor } from '@chat-recall/engine/core/store/tenant-context.js';
 import { pgTestUrl } from '@chat-recall/engine/test-support/pg-urls.js';
 import { canEmbedPostgres, embeddedPostgres } from '../../../../test/embedded-postgres.js';
-import { describeSessions, packDay, parseUsageUpload, readBuckets, unpackDay, writeUsage } from '../data/token-usage.js';
-import { largestSessions, periodStarter, summarise } from './usage.js';
+import { describeSessions, packDay, parseUsageUpload, projectsOfSessions, readBuckets, unpackDay, writeUsage } from '../data/token-usage.js';
+import { periodStarter, readQuery, summarise, tasksOf, withProjects } from './usage.js';
 
 const GIVEN = pgTestUrl();
 const TENANT = `usage_${process.pid}`;
@@ -30,7 +30,7 @@ test('a report with a part that is not valid is refused whole', () => {
 });
 
 test('a filter keeps the other rows of its own breakdown', () => {
-  const row = { hour: HOUR, session: 's1', device: 'laptop', tool: 'claude' as const, accountId: 'a', account: 'claude', origin: 'person' as const, provider: 'anthropic', model: 'claude-opus-5-6',
+  const row = { hour: HOUR, project: 'example-app', session: 's1', device: 'laptop', tool: 'claude' as const, accountId: 'a', account: 'claude', origin: 'person' as const, provider: 'anthropic', model: 'claude-opus-5-6',
     replies: 1, input: 1_000_000, output: 0, cacheRead: 0, cacheWrite: 0, reasoning: 0 };
   const s = summarise([row, { ...row, model: 'unknown-model', input: 50 }], { model: 'claude-opus-5-6' }, (hour) => hour);
   expect(s.totals).toMatchObject({ input: 1_000_000, costUsd: 4, unpricedTokens: 0 });
@@ -45,13 +45,14 @@ test('a packed day gives the same buckets back', () => {
 });
 
 test('a period starts on the clock of the time zone', () => {
-  const start = (by: 'hour' | 'day' | 'week', zone: string, at: string) => new Date(periodStarter(by, zone)(Date.parse(at))).toISOString();
+  const start = (by: 'hour' | 'day' | 'week' | 'month', zone: string, at: string) => new Date(periodStarter(by, zone)(Date.parse(at))).toISOString();
   expect(start('day', 'UTC', '2026-12-29T23:00:00Z')).toBe('2026-12-29T00:00:00.000Z');
   expect(start('day', 'Europe/Paris', '2026-12-29T23:00:00Z')).toBe('2026-12-29T23:00:00.000Z');
   expect(start('hour', 'Asia/Kolkata', '2026-12-29T23:00:00Z')).toBe('2026-12-29T22:30:00.000Z');
   // 2026-12-28 is a Monday.
   expect(start('week', 'UTC', '2026-12-28T00:00:00Z')).toBe('2026-12-28T00:00:00.000Z');
   expect(start('week', 'UTC', '2026-12-27T23:00:00Z')).toBe('2026-12-21T00:00:00.000Z');
+  expect(start('month', 'Europe/Paris', '2026-07-31T23:00:00Z')).toBe('2026-07-31T22:00:00.000Z');
   // The clock of Paris moves at 01:00 UTC on 2026-03-29 and on 2026-10-25.
   expect(start('day', 'Europe/Paris', '2026-03-29T12:00:00Z')).toBe('2026-03-28T23:00:00.000Z');
   expect(start('day', 'Europe/Paris', '2026-03-30T12:00:00Z')).toBe('2026-03-29T22:00:00.000Z');
@@ -59,13 +60,46 @@ test('a period starts on the clock of the time zone', () => {
   expect(start('week', 'Europe/Paris', '2026-10-30T12:00:00Z')).toBe('2026-10-25T23:00:00.000Z');
 });
 
-test('the largest sessions come first, with the subagents of a session apart', () => {
-  const rows = upload([
-    bucket({ input: 10 }), bucket({ input: 900, origin: 'subagent' }),
-    bucket({ input: 50, origin: 'subagent', model: 'claude-haiku-5-5' }), bucket({ input: 500, session: 's2' }), bucket({ input: 9_000, session: '' }),
-  ]).buckets.map((b) => ({ ...b, device: 'laptop' }));
-  expect(largestSessions(rows, {}, 2).map((s) => [s.session, s.origin, s.input, s.synced])).toEqual([['s1', 'subagent', 950, false], ['s2', 'person', 500, false]]);
-  expect(largestSessions(rows, { origin: 'person', account: 'claude:src_aaaaaaaaaaaa' }).map((s) => s.session)).toEqual(['s2', 's1']);
+const known = new Map([['s1', { title: 'Move the billing worker', project: 'example-app' }]]);
+const rowsOf = (...list: object[]) => withProjects(upload(list.map((o) => bucket(o))).buckets.map((b) => ({ ...b, device: 'laptop' })), new Map([['s1', 'example-app']]));
+
+test('a task holds the subagents of its session, and the largest comes first', () => {
+  const rows = rowsOf({ input: 10 }, { input: 900, origin: 'subagent' }, { input: 50, origin: 'subagent', model: 'claude-haiku-5-5' }, { input: 500, session: 's2' }, { input: 9_000, session: '' });
+  const all = tasksOf(rows, {}, known);
+  expect(all.total).toBe(2);
+  expect(all.tasks.map((t) => [t.session, t.input, t.synced, t.project])).toEqual([['s1', 960, true, 'example-app'], ['s2', 500, false, '']]);
+  expect(all.tasks[0].origins).toEqual([{ name: 'subagent', tokens: 1150 }, { name: 'person', tokens: 110 }]);
+  expect(tasksOf(rows, { origin: 'person' }, known).tasks.map((t) => t.session)).toEqual(['s2', 's1']);
+  expect(tasksOf(rows, {}, known, 'BILLING example').tasks.map((t) => t.session)).toEqual(['s1']);
+  expect(tasksOf(rows, {}, known, '', 1)).toMatchObject({ total: 2, tasks: [{ session: 's1' }] });
+});
+
+test('a focus keeps the periods of the range and counts one period', () => {
+  const rows = rowsOf({ output: 0, input: 100 }, { output: 0, input: 40, hour: HOUR - 86_400_000, session: 's2' });
+  const s = summarise(rows, {}, periodStarter('day', 'UTC'), { focus: Date.parse('2026-12-29T00:00:00Z') });
+  expect(s.periods.map((p) => p.input)).toEqual([40, 100]);
+  expect(s.totals).toMatchObject({ input: 100, sessions: 1, activeHours: 1 });
+  expect(s.before).toBeNull();
+  expect(s.series['claude:src_aaaaaaaaaaaa'].map((p) => p.tokens)).toEqual([40, 100]);
+  expect(s.breakdown.project.map((g) => [g.id, g.before])).toEqual([['example-app', null]]);
+});
+
+test('the time before gives the comparison, the hour and the length of the conversation', () => {
+  const rows = rowsOf({ output: 0, input: 100_000 }, { output: 0, input: 400_000, session: 's2' });
+  const s = summarise(rows, {}, periodStarter('day', 'UTC'), { earlier: rowsOf({ output: 0, input: 25, hour: HOUR - 5 * 86_400_000 }) });
+  expect(s.before).toMatchObject({ input: 25 });
+  expect(s.breakdown.project.map((g) => [g.id, g.before])).toEqual([['', 0], ['example-app', 25]]);
+  expect(s.busiestHour).toEqual({ at: HOUR, sessions: 2 });
+  // 2026-12-29 is a Tuesday.
+  expect(s.weekHours).toEqual([{ day: 1, hour: 23, tokens: 500_000, sessions: 2 }]);
+  expect(s.readSizes.map((x) => x.tokens)).toEqual([0, 100_000, 0, 400_000]);
+});
+
+test('a query with a part that is not valid is refused', () => {
+  expect(readQuery({}, 1e12)).toMatchObject({ by: 'day', split: 'account', focus: null, filters: {} });
+  for (const bad of [{ by: 'year' }, { from: '5', to: '4' }, { tz: 'Nowhere/None' }, { split: 'title' }, { focus: 'x' }, { by: 'hour', from: '1', to: '9000000000' }]) {
+    expect(typeof readQuery(bad, 1e12)).toBe('string');
+  }
 });
 
 (GIVEN || canEmbedPostgres ? describe : describe.skip)('token_usage (postgres)', () => {
@@ -117,6 +151,17 @@ test('the largest sessions come first, with the subagents of a session apart', (
 
   test('a session that the server does not have gets no title', async () => {
     expect((await as('u1', () => describeSessions(TENANT, ['s1']))).size).toBe(0);
+  });
+
+  test('each session has its project, and one with no project has its folder', async () => {
+    const row = (id: string, author: string, project: string) => as(author, async () => tenantQuery(await openPgPool(), TENANT,
+      `INSERT INTO memory_metadata (tenant, id, source_type, title, project_id, project_path, author_sub, indexed_at) VALUES ($1, $2, 'session', 'A title', $3, '/home/user/code/example', $4, 1)`,
+      [TENANT, id, project, author]));
+    await row('p1', 'u1', 'example-app');
+    await row('p2', 'u1', 'example-app');
+    await row('p3', 'u1', '');
+    await row('p4', 'u2', 'acme');
+    expect(await as('u1', () => projectsOfSessions(TENANT))).toEqual(new Map([['p1', 'example-app'], ['p2', 'example-app'], ['p3', '/home/user/code/example']]));
   });
 
   test('a member and another workspace do not see the rows', async () => {

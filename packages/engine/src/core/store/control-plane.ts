@@ -211,6 +211,8 @@ export interface ControlPlane {
   peekInvite(rawInvite: string): Promise<{ team_slug: string; role: 'owner' | 'member' } | null>;
   redeemInvite(userSub: string, email: string | null, rawInvite: string): Promise<Membership | null>;
   listMembers(teamSlug: string): Promise<TeamMember[]>;
+  /** Take one person out of a team. The team and its data stay. */
+  removeMember(teamSlug: string, userSub: string): Promise<void>;
 
   /**
    * Does this team have at least one member whose email address is confirmed?
@@ -262,7 +264,7 @@ export interface ControlPlane {
    * would strand tenant rows nothing can reach. Delete the tenants, then the
    * account — and the refusal says so rather than half-doing it.
    */
-  deleteAccount(email: string): Promise<{ deleted: boolean; reason?: string; tenants?: string[] }>;
+  deleteAccount(email: string, userSub?: string): Promise<{ deleted: boolean; reason?: string; tenants?: string[] }>;
 
   /** All tenant slugs. For cross-tenant background sweeps (e.g. the vector
    *  backfill worker), since RLS hides other tenants from a scoped query. */
@@ -647,6 +649,10 @@ class SqliteControlPlane implements ControlPlane {
     this.db.prepare(`UPDATE cp_invites SET used_at = ? WHERE token_hash = ?`).run(Date.now(), sha256(rawInvite));
     const team = this.db.prepare(`SELECT name FROM cp_teams WHERE slug = ?`).get(inv.team_slug) as { name: string } | undefined;
     return { team_slug: inv.team_slug, name: team?.name ?? inv.team_slug, role: inv.role };
+  }
+
+  async removeMember(teamSlug: string, userSub: string): Promise<void> {
+    this.db.prepare(`DELETE FROM cp_memberships WHERE team_slug = ? AND user_sub = ?`).run(teamSlug, userSub);
   }
 
   async listMembers(teamSlug: string): Promise<TeamMember[]> {
@@ -1127,6 +1133,10 @@ class PgControlPlane implements ControlPlane {
     return { team_slug: inv.team_slug, name: team?.name ?? inv.team_slug, role: inv.role };
   }
 
+  async removeMember(teamSlug: string, userSub: string): Promise<void> {
+    await this.q(`DELETE FROM memberships WHERE team_slug = $1 AND user_sub = $2`, [teamSlug, userSub]);
+  }
+
   async listMembers(teamSlug: string): Promise<TeamMember[]> {
     return this.q(
       `SELECT user_sub, email, role, created_at FROM memberships WHERE team_slug = $1 ORDER BY role DESC, created_at`,
@@ -1387,48 +1397,56 @@ class PgControlPlane implements ControlPlane {
     // The tables of the workspace, in one transaction: all rows go, or none. FORCE
     // RLS applies to the owner too, and the transaction has the scope of this tenant.
     await tenantTx(this.pool, tenant, async (client) => {
-      for (const t of [
+      const tables = [
         'memory_metadata', 'memory_links', 'content_cache', 'kv_store', 'memory_chunks',
         'secret_findings', 'secret_rules', 'secret_dismissals', 'session_metadata',
         'summary_errors', 'compute_cache', 'session_outcome_cache', 'kg_entities',
         'kg_triples', 'wal_log', 'diary_entries', 'team_tasks', 'team_task_comments',
         'live_sessions', 'session_messages', 'device_state', 'token_usage',
-      ]) {
+      ];
+      // `memory_vectors` exists only with pgvector.
+      const vectors = (await client.query(`SELECT to_regclass('memory_vectors') IS NOT NULL AS there`)).rows[0]?.there;
+      if (vectors) tables.push('memory_vectors');
+      // One read finds the tables with rows of this workspace. Most accounts use a few of them.
+      const held = await client.query(
+        tables.map((t) => `SELECT '${t}' AS name WHERE EXISTS (SELECT 1 FROM ${t} WHERE tenant = $1)`).join(' UNION ALL '), [tenant]);
+      for (const { name: t } of held.rows as Array<{ name: string }>) {
         await client.query(`DELETE FROM ${t} WHERE tenant = $1`, [tenant]); // desk: allow Q-PERF-5 the list of tables is fixed, and the database stops a statement after 30 s, so each table has its own
       }
     });
-    try { await tenantQuery(this.pool, tenant, `DELETE FROM memory_vectors WHERE tenant = $1`, [tenant]); } catch { /* table absent without pgvector */ }
     // A release before 2026-12 made this table of samples. No code writes it, and a newer database does not have it.
     if ((await this.q(`SELECT to_regclass('request_cost') IS NOT NULL AS there`))[0]?.there) {
       await this.q(`DELETE FROM request_cost   WHERE tenant = $1`, [tenant]);
     }
-    // Control-plane rows (not RLS-walled).
-    await this.q(`DELETE FROM agent_tokens     WHERE tenant = $1`, [tenant]);
-    await this.q(`DELETE FROM memberships      WHERE team_slug = $1`, [tenant]);
-    await this.q(`DELETE FROM invites          WHERE team_slug = $1`, [tenant]);
-    await this.q(`DELETE FROM team_artifacts   WHERE team_slug = $1`, [tenant]);
-    await this.q(`DELETE FROM team_project_shares WHERE team_slug = $1`, [tenant]);
-    await this.q(`DELETE FROM entitlements     WHERE tenant = $1`, [tenant]);
-    await this.q(`DELETE FROM sync_usage       WHERE tenant = $1`, [tenant]);
-    await this.q(`DELETE FROM tenant_settings  WHERE tenant = $1`, [tenant]);
-    await this.q(`DELETE FROM teams            WHERE slug = $1`, [tenant]);
-    await this.q(`DELETE FROM tenants          WHERE tenant = $1`, [tenant]);
+    // Control-plane rows (not RLS-walled), in one statement: all go, or none.
+    await this.q(`
+      WITH d1 AS (DELETE FROM agent_tokens        WHERE tenant = $1),
+           d2 AS (DELETE FROM memberships         WHERE team_slug = $1),
+           d3 AS (DELETE FROM invites             WHERE team_slug = $1),
+           d4 AS (DELETE FROM team_artifacts      WHERE team_slug = $1),
+           d5 AS (DELETE FROM team_project_shares WHERE team_slug = $1),
+           d6 AS (DELETE FROM entitlements        WHERE tenant = $1),
+           d7 AS (DELETE FROM sync_usage          WHERE tenant = $1),
+           d8 AS (DELETE FROM tenant_settings     WHERE tenant = $1),
+           d9 AS (DELETE FROM teams               WHERE slug = $1)
+      DELETE FROM tenants WHERE tenant = $1`, [tenant]);
     return true;
   }
 
-  async deleteAccount(email: string): Promise<{ deleted: boolean; reason?: string; tenants?: string[] }> {
+  async deleteAccount(email: string, userSub?: string): Promise<{ deleted: boolean; reason?: string; tenants?: string[] }> {
     const addr = email.trim().toLowerCase();
     if (!addr) return { deleted: false, reason: 'no email given' };
 
     // better-auth stores the address as entered; compare case-insensitively so
     // "Adrian@..." and "adrian@..." are the same person, which is how every mail
     // provider treats it and how the user typed it on a different day.
+    // A signed-in person gives their id, and an index holds it. An operator has the address only.
     const rows = (await this.q(
-      `SELECT id FROM "user" WHERE lower(email) = $1`, [addr])) as Array<{ id: string }>;
+      `SELECT id FROM "user" WHERE ${userSub ? 'id' : 'lower(email)'} = $1`, [userSub ?? addr])) as Array<{ id: string }>;
     if (!rows.length) return { deleted: false, reason: 'no such account' };
 
     const owned = (await this.q(
-      `SELECT team_slug FROM memberships WHERE lower(email) = $1`, [addr])) as Array<{ team_slug: string }>;
+      `SELECT team_slug FROM memberships WHERE ${userSub ? 'user_sub' : 'lower(email)'} = $1`, [userSub ?? addr])) as Array<{ team_slug: string }>;
     if (owned.length) {
       return {
         deleted: false,
@@ -1437,30 +1455,13 @@ class PgControlPlane implements ControlPlane {
       };
     }
 
-    // One transaction: a half-deleted identity (sessions gone, user row left) is
-    // worse than either end state, because the next login half-works.
-    const client = await this.pool.connect();
-    try {
-      await client.query('BEGIN');
-      for (const id of rows.map((r) => r.id)) {
-        // Child rows first. These tables are better-auth's; a missing one means
-        // a plugin is not installed, which is not an error here.
-        for (const t of ['session', 'account']) {
-          try { await client.query(`DELETE FROM "${t}" WHERE "userId" = $1`, [id]); }
-          catch { /* table absent for this deployment's plugin set */ }
-        }
-      }
-      try { await client.query(`DELETE FROM "verification" WHERE identifier = $1`, [addr]); }
-      catch { /* ditto */ }
-      const del = await client.query(`DELETE FROM "user" WHERE lower(email) = $1`, [addr]);
-      await client.query('COMMIT');
-      return { deleted: (del.rowCount ?? 0) > 0 };
-    } catch (err) {
-      await client.query('ROLLBACK').catch(() => {});
-      throw err;
-    } finally {
-      client.release();
-    }
+    // One statement: the sign-in rows and the person go together, or none goes.
+    const del = await this.pool.query(`
+      WITH s AS (DELETE FROM "session" WHERE "userId" = ANY($1::text[])),
+           a AS (DELETE FROM "account" WHERE "userId" = ANY($1::text[])),
+           v AS (DELETE FROM "verification" WHERE identifier = $2)
+      DELETE FROM "user" WHERE id = ANY($1::text[])`, [rows.map((r) => r.id), addr]);
+    return { deleted: (del.rowCount ?? 0) > 0 };
   }
 
   async close(): Promise<void> { /* shared pool — see pg-pool.ts closePgPools */ }

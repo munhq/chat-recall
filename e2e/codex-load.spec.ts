@@ -68,7 +68,7 @@ for (const { tool, label } of TOOLS) {
     await page.waitForLoadState('networkidle');
 
     // 5. Click each tab and assert no error rendered.
-    for (const tabName of ['Summary', 'Outcome', 'First Prompt', 'Full', 'Files', 'Diff', 'Commits', 'Raw']) {
+    for (const tabName of ['Overview', 'Summary', 'Transcript', 'Changes']) {
       const tab = page.getByRole('button', { name: new RegExp(`^${tabName}$`, 'i') });
       const visible = await tab.isVisible().catch(() => false);
       if (!visible) {

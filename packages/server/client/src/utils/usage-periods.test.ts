@@ -1,5 +1,5 @@
 import { expect, test } from 'vitest';
-import { axisTop, fillPeriods, formatTokens, periodStart, periodStarts } from './usage-periods';
+import { fillPeriods, formatTokens, periodStart, periodStarts } from './usage-periods';
 
 const at = (y: number, m: number, d: number, h = 0, min = 0) => new Date(y, m - 1, d, h, min).getTime();
 
@@ -16,6 +16,11 @@ test('days stay at local midnight over a whole year', () => {
   for (const d of days) expect(periodStart('day', d)).toBe(d);
 });
 
+test('a month starts on its first day, and twelve months have no gap', () => {
+  const months = periodStarts('month', 12, at(2026, 12, 31, 12));
+  expect(months).toEqual(Array.from({ length: 12 }, (_, i) => at(2026, i + 1, 1)));
+});
+
 test('each value goes to its period, and an empty period stays', () => {
   const starts = periodStarts('day', 3, at(2026, 12, 30, 12));
   const got = fillPeriods(starts, [{ at: at(2026, 12, 30), n: 2 }, { at: at(2026, 12, 28), n: 1 }, { at: at(2026, 12, 1), n: 9 }]);
@@ -24,8 +29,4 @@ test('each value goes to its period, and an empty period stays', () => {
 
 test('token counts are short', () => {
   expect([0, 999, 1500, 999_960, 2_340_000, 207_400_000_000].map(formatTokens)).toEqual(['0', '999', '1.5K', '1M', '2.3M', '207B']);
-});
-
-test('the axis ends at a round number', () => {
-  expect([0, 7, 180, 2_100_000].map(axisTop)).toEqual([1, 10, 200, 2_500_000]);
 });

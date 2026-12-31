@@ -60,6 +60,7 @@ const ROUTES: RequestBudgetOptions['routes'] = {
   '/api/live-sessions/messages': { limit: 20, repeats: 5, reason: READS },
   '/api/live-sessions/register': { limit: 17, repeats: 5, reason: READS },
   '/api/live-sessions/wait': { limit: Infinity, repeats: Infinity, rows: Infinity, databaseMs: Infinity, reason: 'the long poll reads the inbox until a message arrives, up to 25 s' },
+  '/api/me': { limit: 22, reason: 'the deletion of an account opens the workspace that it deletes, and each read opens its own transaction (#80)' },
   '/api/memory/item/:sourceType/:id/content': { limit: 16, repeats: 5, reason: READS },
   '/api/memory/search': { limit: 24, repeats: 9, reason: READS },
   '/api/memory/status': { limit: 15, repeats: 5, reason: READS },

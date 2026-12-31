@@ -124,8 +124,8 @@ export function failuresOf(result) {
     const name = s.cls ? `${s.tag}.${String(s.cls).split(/\s+/)[0]}` : s.tag;
     f.push(`text ${s.fs}px ${name} "${s.txt}"`);
   }
-  for (const r of result.audit?.radius ?? []) f.push(`radius ${r.radius}px ${r.where}`);
-  for (const s of result.audit?.shadow ?? []) f.push(`shadow ${s.where}`);
+  for (const r of result.audit?.radius ?? []) f.push(`radius ${r.r} ${r.tag}.${r.cls}`);
+  for (const s of result.audit?.shadow ?? []) f.push(`shadow ${s.tag}.${s.cls}`);
   for (const p of result.audit?.panning ?? []) {
     const name = p.cls ? `${p.tag}.${String(p.cls).split(/\s+/)[0]}` : p.tag;
     f.push(`lost control: pans ${p.over}px ${name}`);

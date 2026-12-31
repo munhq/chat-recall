@@ -115,12 +115,6 @@ export interface IndexStats {
   vectorError?: string | null;
 }
 
-export interface ProjectInfo {
-  path: string;
-  name: string;
-  count: number;
-}
-
 // Local mode proxies '/api' to the local server (vite proxy). Cloud mode sets
 // VITE_API_BASE to the cloud API origin (e.g. https://chatrecall.dev/api)
 // and every request carries the Keycloak Bearer.
@@ -278,7 +272,6 @@ export type CodeProjectListed = Omit<CodeProject, 'map'>;
 export interface CodeFinding { id: string; projectId: string; category: string; severity: string; file: string; line: number | null; rule: string; title: string; snippet: string; why: string; agentPrompt: string; status: string; }
 export interface CodeHotspot { id: string; file: string; churn: number; complexity: number; score: number; aiAuthored: boolean; lines: number; suggestion?: string; }
 export interface CodeAction { id: string; pri: number; category: string; title: string; fix: string; loc: Array<{ file: string; line?: number | null }>; agentPrompt: string; status: string; queued: boolean; }
-export interface CodeFindingsSummary { total: number; bySeverity: Record<string, number>; byCategory: Record<string, number>; }
 
 const qs = (params: Record<string, string | number | boolean | undefined>) => {
   const p = Object.entries(params).filter(([, v]) => v !== undefined && v !== '').map(([k, v]) => `${k}=${encodeURIComponent(String(v))}`);
@@ -293,10 +286,6 @@ export async function getCodeProjects(): Promise<CodeProjectListed[]> {
 export async function getCodeProject(id: string): Promise<CodeProject | null> {
   const r = await fetchWithTimeout(`${API_BASE}/code/projects/${encodeURIComponent(id)}`);
   return r.ok ? r.json() : null;
-}
-export async function getCodeSummary(project?: string): Promise<CodeFindingsSummary> {
-  const r = await fetchWithTimeout(`${API_BASE}/code/summary${qs({ project })}`);
-  return r.ok ? r.json() : { total: 0, bySeverity: {}, byCategory: {} };
 }
 export async function getCodeFindings(project?: string, opts: { severity?: string; category?: string; limit?: number } = {}): Promise<CodeFinding[]> {
   const r = await fetchWithTimeout(`${API_BASE}/code/findings${qs({ project, ...opts })}`);
@@ -460,9 +449,8 @@ export async function getDecisions(opts: { project?: string; workspace?: string;
     workspace: opts.workspace,
     include_candidates: opts.includeCandidates ? '1' : '0',
   })}`);
-  return r.ok
-    ? r.json()
-    : { scope: 'account', project: null, workspace: null, chain: [], decisions: [], gaps: [], candidates: [], areas: [] };
+  if (!r.ok) await throwForResponse(r, 'Could not load the decisions');
+  return r.json();
 }
 /** Confirm a guess into a decision, or discard it. Both retire the guess. */
 export async function resolveCandidate(body: {
@@ -580,20 +568,6 @@ export interface RecentSessionsPage {
 }
 
 /**
- * Backwards-compatible: returns just the page's sessions array. Existing
- * callers that don't care about pagination keep working unchanged.
- */
-export async function getRecentSessions(
-  limit = 20,
-  projectFilter?: string,
-  toolFilter?: string,
-  sinceHours?: number,
-): Promise<SessionInfo[]> {
-  const page = await getRecentSessionsPage({ limit, offset: 0, projectFilter, toolFilter, sinceHours });
-  return page.sessions;
-}
-
-/**
  * Paginated variant — use this for infinite-scroll/load-more flows.
  * Returns the full pagination metadata (`total`, `hasMore`, `offset`).
  */
@@ -648,11 +622,6 @@ export interface ConversationPage {
 }
 
 const CONVERSATION_PAGE_SIZE = 500;
-
-export async function getConversation(sessionId: string): Promise<Message[]> {
-  const page = await getConversationPage(sessionId, 0, CONVERSATION_PAGE_SIZE);
-  return page.messages;
-}
 
 export async function getConversationWithSubagents(
   sessionId: string,
@@ -897,6 +866,8 @@ export interface TenantSyncConfig {
   excludeSources: string[];
   /** Homes approved in the dashboard, by client-reported id. */
   approveSources: string[];
+  /** Kinds of data that stay on the computer: plan, task, claude_md, history, paste, diary, code. */
+  excludeKinds: string[];
 }
 
 /** A transcript source a collector reported finding on its machine. Paths only
@@ -1044,130 +1015,67 @@ export async function saveSyncConfig(cfg: TenantSyncConfig): Promise<TenantSyncC
   return await res.json();
 }
 
-export function subscribeToStatus(
-  onUpdate: (stats: IndexStats) => void,
-  onError?: (error: Error) => void
-): () => void {
-  const eventSource = new EventSource(`${API_BASE}/status/stream`);
-
-  eventSource.onmessage = (event) => {
-    try {
-      const stats = JSON.parse(event.data);
-      onUpdate(stats);
-    } catch (error) {
-      onError?.(error as Error);
-    }
-  };
-
-  eventSource.onerror = (error) => {
-    onError?.(new Error('SSE connection failed'));
-  };
-
-  return () => {
-    eventSource.close();
-  };
-}
-
-// --- Analytics API ---
-
-export interface AnalyticsData {
-  summary: {
-    totalSessions: number;
-    totalCostUsd: number;
-    totalInputTokens: number;
-    totalOutputTokens: number;
-    totalCacheReadTokens: number;
-    totalDurationMin: number;
-    hoursPerWeek: number;
-    avgCostPerSession: number;
-    avgDurationMin: number;
-    sessionsWithoutPricing: number;
-  };
-  topByDuration: Array<{ id: string; slug: string; project: string; durationMin: number }>;
-  topByCost: Array<{ id: string; slug: string; project: string; cost: number }>;
-  topByTokens: Array<{ id: string; slug: string; project: string; tokensM: number }>;
-  languages: Array<{ language: string; files: number }>;
-  tools: Array<{ tool: string; sessions: number }>;
-  models: Array<{ model: string; sessions: number }>;
-  dailyCost: Array<{ day: string; cost: number }>;
-  projects: Array<{
-    path: string;
-    name: string;
-    sessions: number;
-    totalCost: number;
-    totalDurationMin: number;
-    languages: Array<{ language: string; files: number }>;
-    models: string[];
-    description: string;
-    weeklyVelocity: number[];
-  }>;
-  activityHeatmap: number[][];
-  weeklyTrends: Array<{ week: string; cost: number; sessions: number; cacheRate: number }>;
-  outcomes: Array<{ reason: string; count: number }>;
-  sessionsByTool: Array<{ tool: string; count: number }>;
-  toolDetails: Record<string, {
-    sessions: number;
-    cost: number;
-    inputTokens: number;
-    outputTokens: number;
-    durationMin: number;
-    languages: Array<{ language: string; files: number }>;
-    models: Array<{ model: string; count: number }>;
-    projects: Array<{ project: string; count: number }>;
-    tools: Array<{ tool: string; count: number }>;
-  }>;
-  fileHotspots: Array<{ file: string; count: number; projects: string[] }>;
-  costByModel: Array<{ model: string; cost: number; sessions: number; tokensM: number }>;
-  contextExhausted: Array<{ id: string; slug: string; project: string; peakK: number }>;
-  contextUtilization: Array<{ range: string; count: number }>;
-  periodComparison: {
-    thisWeek: { sessions: number; cost: number; tokens: number; cacheRate: number };
-    lastWeek: { sessions: number; cost: number; tokens: number; cacheRate: number };
-  };
-}
-
-export async function getAnalytics(tool?: 'all' | 'claude' | 'opencode' | 'codex' | 'agy' | 'cursor' | 'hermes' | 'pi'): Promise<AnalyticsData> {
-  const url = tool && tool !== 'all'
-    ? `${API_BASE}/analytics?tool=${encodeURIComponent(tool)}`
-    : `${API_BASE}/analytics`;
-  const res = await fetchWithTimeout(url, {}, 30000);
-  if (!res.ok) {
-    throw new Error(`Failed to get analytics: ${res.statusText}`);
-  }
-  return await res.json();
-}
-
 // --- Token usage ---
 
-export type UsageDimension = 'account' | 'origin' | 'model' | 'tool' | 'device';
+export type UsageDimension = 'account' | 'project' | 'model' | 'origin' | 'tool' | 'device';
+export type UsageFilters = Partial<Record<UsageDimension, string>>;
 export interface UsageTotals {
   replies: number; input: number; output: number; cacheRead: number; cacheWrite: number; reasoning: number;
   costUsd: number;
   /** Tokens of models with no known price. `costUsd` does not hold them. */
   unpricedTokens: number;
 }
-export interface UsageGroup extends UsageTotals { id: string; name: string; tool?: string }
-export interface UsageSession extends UsageTotals {
-  session: string; title: string; project: string;
-  /** The server has the session, so the page can open it. */
-  synced: boolean;
-  tool: string; account: string; origin: string;
+export interface UsageStats extends UsageTotals { sessions: number; activeHours: number }
+export interface UsageGroup extends UsageStats {
+  id: string; name: string; tool?: string;
+  /** Tokens of the same length of time before. Null when that time has no record. */
+  before: number | null;
 }
 export interface UsageReport {
   from: number; to: number;
-  totals: UsageTotals;
+  totals: UsageStats;
+  before: UsageStats | null;
   periods: Array<UsageTotals & { at: number }>;
+  /** The periods of each row of the `split` breakdown, by its id. */
+  series: Record<string, Array<{ at: number; tokens: number }>>;
   breakdown: Record<UsageDimension, UsageGroup[]>;
-  sessions: UsageSession[];
+  readSizes: Array<{ upTo: number | null; replies: number; tokens: number }>;
+  /** Day 0 is Monday. */
+  weekHours: Array<{ day: number; hour: number; tokens: number; sessions: number }>;
+  busiestHour: { at: number; sessions: number } | null;
 }
+export interface UsageShare { name: string; tokens: number }
+export interface UsageTask extends UsageStats {
+  session: string; title: string; project: string;
+  /** The server has the session, so the page can open it. */
+  synced: boolean;
+  first: number; last: number;
+  accounts: UsageShare[]; models: UsageShare[]; origins: UsageShare[];
+}
+export interface UsageQuery { by: UsagePeriod; from: number; to: number; focus: number | null; filters: UsageFilters }
 
-export async function getUsage(q: { by: UsagePeriod; from: number; to: number; filters: Partial<Record<UsageDimension, string>> }): Promise<UsageReport> {
-  const params = new URLSearchParams({
+function usageParams(q: UsageQuery): URLSearchParams {
+  return new URLSearchParams({
     by: q.by, from: String(q.from), to: String(q.to),
     tz: Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC',
+    ...(q.focus === null ? {} : { focus: String(q.focus) }),
     ...q.filters,
   });
+}
+
+export async function getUsage(q: UsageQuery & { split: UsageDimension }): Promise<UsageReport> {
+  const params = usageParams(q);
+  params.set('split', q.split);
   const res = await fetchWithTimeout(`${API_BASE}/usage?${params}`);
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  return await res.json();
+}
+
+export async function getUsageTasks(q: UsageQuery & { search?: string; limit: number }): Promise<{ total: number; tasks: UsageTask[] }> {
+  const params = usageParams(q);
+  if (q.search) params.set('q', q.search);
+  params.set('limit', String(q.limit));
+  const res = await fetchWithTimeout(`${API_BASE}/usage/tasks?${params}`);
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
   return await res.json();
 }
@@ -1365,28 +1273,6 @@ export async function searchMemory(
   return data.results;
 }
 
-export interface ProviderModel { id: string; label?: string }
-
-/** List the models a provider offers (cheapest-first when pricing is known),
- *  to populate model dropdowns. */
-export async function fetchProviderModels(opts: {
-  kind: 'summary' | 'embedding';
-  provider: string;
-  baseUrl?: string;
-  apiKey?: string;
-}): Promise<{ models: ProviderModel[]; error?: string }> {
-  const q = new URLSearchParams({ kind: opts.kind, provider: opts.provider });
-  if (opts.baseUrl) q.set('baseUrl', opts.baseUrl);
-  if (opts.apiKey) q.set('apiKey', opts.apiKey);
-  try {
-    const res = await fetchWithTimeout(`${API_BASE}/settings/models?${q.toString()}`);
-    if (!res.ok) return { models: [], error: `HTTP ${res.status}` };
-    return await res.json();
-  } catch (err) {
-    return { models: [], error: (err as Error).message };
-  }
-}
-
 export async function getMemoryStatus(): Promise<MemoryStatus> {
   const res = await fetchWithTimeout(`${API_BASE}/memory/status`);
 
@@ -1471,184 +1357,6 @@ export async function reindexMemory(
   return await res.json();
 }
 
-// --- Settings API (settings.json-backed, structured) ---
-
-export type EmbedderProvider = 'ollama' | 'gemini' | 'openai' | 'nvidia' | 'openai-compat' | 'none';
-export type SummaryProvider =
-  | 'none'
-  | 'cli'
-  | 'ollama'
-  | 'ollama-cloud'
-  | 'gemini'
-  | 'openai'
-  | 'nvidia'
-  | 'openai-compat'
-  | 'claude';
-
-export interface EmbeddingSettings {
-  provider: EmbedderProvider;
-  ollamaHost?: string;
-  ollamaModel?: string;
-  geminiApiKey?: string;
-  openaiApiKey?: string;
-  openaiModel?: string;
-  nvidiaApiKey?: string;
-  nvidiaModel?: string;
-  openaiCompatBaseUrl?: string;
-  openaiCompatModel?: string;
-  openaiCompatApiKey?: string;
-  openaiCompatDimension?: number;
-}
-
-export interface SummarySettings {
-  provider: SummaryProvider;
-  cliCommand?: string;
-  cliPreset?: string;
-  cliTimeoutMs?: number;
-  geminiModel?: string;
-  claudeModel?: string;
-  ollamaModel?: string;
-  anthropicApiKey?: string;
-  // OpenAI-compatible HTTP providers (openai-compat / ollama-cloud / openai / nvidia)
-  apiBaseUrl?: string;
-  apiModel?: string;
-  apiKey?: string;
-}
-
-// --- v2 source/privacy/sync blocks (mirror src/core/settings.ts) ----------
-
-export interface SourcesEnabled {
-  claude:   { sessions: boolean; plans: boolean; tasks: boolean; pasteCache: boolean;
-              history: boolean; skills: boolean; agents: boolean; commands: boolean;
-              hooks: boolean; plugins: boolean };
-  opencode: { sessions: boolean; plans: boolean; todos: boolean; skills: boolean };
-  codex:    { sessions: boolean; plugins: boolean; skills: boolean };
-  agy:      { sessions: boolean; plans: boolean; brain: boolean; extensions: boolean };
-  cursor:   { sessions: boolean; skills: boolean; agents: boolean; commands: boolean };
-  hermes:   { sessions: boolean };
-  pi:       { sessions: boolean; skills: boolean; commands: boolean };
-  common:   { mcps: boolean; agentMd: boolean };
-}
-
-export interface SourceSettings {
-  claudeHome?: string;
-  geminiHome?: string;
-  codexHome?: string;
-  agyHome?: string;
-  cursorHome?: string;
-  /** The Cursor DESKTOP app's user-data dir (~/.config/Cursor — capital C). */
-  cursorIdeHome?: string;
-  /** Hermes Agent root (~/.hermes). */
-  hermesHome?: string;
-  /** Pi coding agent config root (~/.pi/agent). */
-  piHome?: string;
-  opencodeDbPath?: string;
-  extraClaudeHomes?: string[];
-  enabled: SourcesEnabled;
-}
-
-export interface UserRedactionRule {
-  label: string;
-  pattern: string;
-}
-
-export interface PrivacySettings {
-  redactIndex: boolean;
-  redactionRules?: UserRedactionRule[];
-  projectDenylist: string[];
-  projectAllowlist?: string[];
-  redactToolOutputs: boolean;
-  redactPasteCache: boolean;
-  redactFilePaths: boolean;
-}
-
-export interface SyncSettings {
-  enabled: boolean;
-  endpoint?: string;
-  tokenRef?: string;
-  upload: {
-    raw?: boolean;
-    findings: boolean;
-    sessionMeta: boolean;
-    dismissals: boolean;
-    customRules: boolean;
-  };
-  excludeTools: Array<'claude' | 'opencode' | 'codex' | 'agy' | 'cursor' | 'hermes' | 'pi'>;
-  excludeProjects: string[];
-  excludePreviewPatterns?: string[];
-}
-
-export interface AppSettings {
-  v: number;
-  embedding: EmbeddingSettings;
-  summary: SummarySettings;
-  sources: SourceSettings;
-  privacy: PrivacySettings;
-  sync: SyncSettings;
-}
-
-export interface SettingsResponse {
-  settings: AppSettings;
-  presets: {
-    embeddingProviders: EmbedderProvider[];
-    summaryProviders: SummaryProvider[];
-    summaryCliPresets: string[];
-    summaryCliPresetCommands: Record<string, string>;
-    embeddingHints: Record<string, { label: string; requires: string }>;
-    summaryHints: Record<string, { label: string; requires: string }>;
-  };
-  status: {
-    ollama?: { reachable: boolean; models?: string[]; error?: string };
-    cli?: { available: boolean };
-    /** preset name → whether its binary is on PATH */
-    cliDetected?: Record<string, boolean>;
-  };
-}
-
-export interface TestResult {
-  ok: boolean;
-  error?: string;
-  note?: string;
-  models?: string[];
-  dimension?: number;
-  version?: string;
-}
-
-export async function getSettings(): Promise<SettingsResponse> {
-  const res = await fetchWithTimeout(`${API_BASE}/settings`);
-  if (!res.ok) throw new Error(`Failed to load settings: ${res.statusText}`);
-  return await res.json();
-}
-
-export async function saveSettings(update: Partial<AppSettings>): Promise<{
-  ok: boolean;
-  settings: AppSettings;
-  restartHint: string;
-}> {
-  const res = await fetchWithTimeout(`${API_BASE}/settings`, {
-    method: 'PUT',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(update),
-  });
-  if (!res.ok) {
-    const body = await res.text();
-    throw new Error(`Failed to save settings: ${res.statusText} ${body}`);
-  }
-  return await res.json();
-}
-
-export async function testSettings(
-  kind: 'embedding' | 'summary',
-  config: EmbeddingSettings | SummarySettings,
-): Promise<TestResult> {
-  const res = await fetchWithTimeout(`${API_BASE}/settings/test`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ kind, config }),
-  }, 15000);
-  return await res.json();
-}
-
 // --- Patterns / cross-session insights ---
 
 export interface PatternsHotFile {
@@ -1691,18 +1399,8 @@ export async function getPatterns(): Promise<PatternsResponse> {
 
 export type ToolkitType = 'skill' | 'mcp' | 'command' | 'agent' | 'hook' | 'plugin';
 
-export interface ToolkitStatus {
-  counts: Record<ToolkitType, Record<'claude' | 'agy' | 'opencode' | 'codex' | 'cursor' | 'hermes' | 'pi', number>>;
-}
-
-export async function getToolkitStatus(): Promise<ToolkitStatus> {
-  const res = await fetchWithTimeout(`${API_BASE}/toolkit/status`);
-  if (!res.ok) throw new Error(`Failed to load toolkit status: ${res.statusText}`);
-  return await res.json();
-}
-
 export async function browseToolkit(
-  type: ToolkitType,
+  type: ToolkitType | 'instructions',
   opts: { limit?: number; offset?: number; tool?: 'all' | 'claude' | 'opencode' | 'codex' | 'agy' | 'cursor' } = {},
 ): Promise<MemoryMetadataRow[]> {
   const params = new URLSearchParams();
@@ -1715,76 +1413,11 @@ export async function browseToolkit(
   return data.items;
 }
 
-export async function getToolkitItem(type: ToolkitType, id: string): Promise<MemoryMetadataRow> {
-  const res = await fetchWithTimeout(`${API_BASE}/toolkit/item/${type}/${encodeURIComponent(id)}`);
-  if (!res.ok) throw new Error(`Failed to get toolkit item: ${res.statusText}`);
-  return await res.json();
-}
-
-export async function promoteToolkitItem(
-  type: ToolkitType,
-  sourceId: string,
-  toTool: 'claude' | 'opencode' | 'codex' | 'agy' | 'cursor',
-): Promise<{ ok: boolean; targetPath?: string; error?: string }> {
-  const res = await fetchWithTimeout(`${API_BASE}/toolkit/promote`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ type, sourceId, toTool }),
-  }, 30000);
-  const data = await res.json();
-  if (!res.ok) return { ok: false, error: data.error || res.statusText };
-  return data;
-}
-
 // --- Sync-all (bulk promote across tools) ---
 
 export type SyncTool = 'claude' | 'agy' | 'opencode' | 'codex' | 'cursor' | 'hermes' | 'pi';
 /** Toolkit primitives with a clean cross-tool sync matrix. */
 export type SyncType = 'skill' | 'mcp' | 'command' | 'agent' | 'instructions';
-
-export interface SyncPlanEntry {
-  type: SyncType;
-  name: string;
-  source: SyncTool;
-  presentIn: SyncTool[];
-  copyTo: SyncTool[];
-}
-
-export interface SyncResultEntry extends SyncPlanEntry {
-  copied: { tool: SyncTool; targetPath?: string }[];
-  skipped: { tool: SyncTool; reason: string }[];
-  errors: { tool: SyncTool; error: string }[];
-}
-
-export interface SyncDryRunResponse {
-  dryRun: true;
-  plan: SyncPlanEntry[];
-  tool: SyncTool;
-  action: 'add' | 'remove';
-}
-
-export interface SyncResult {
-  ok: boolean;
-  total: number;
-  copied: { tool: string; path?: string }[];
-  skipped: { tool: string; reason: string }[];
-  errors: { tool: string; error: string }[];
-}
-
-export async function bulkSyncToolkit(
-  opts: { types?: SyncType[]; dryRun?: boolean } = {},
-): Promise<SyncResult> {
-  const res = await fetchWithTimeout(`${API_BASE}/toolkit/sync-all`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(opts),
-  }, 60_000);
-  if (!res.ok) {
-    const err = await res.json().catch(() => ({}));
-    throw new Error(err.error || `Sync failed: ${res.statusText}`);
-  }
-  return await res.json();
-}
 
 // --- Matrix view: name × tool presence ---
 
@@ -1957,7 +1590,7 @@ export async function getToolkitMatrix(): Promise<ToolkitMatrix> {
 export interface SyncIntentRow {
   id: string;
   device_id: string | null;
-  kind: 'copy' | 'sync_all' | 'remove';
+  kind: 'copy' | 'sync_all' | 'remove' | 'pull';
   artifact_type: string | null;
   name: string | null;
   from_tool: string | null;
@@ -1981,7 +1614,7 @@ export type SyncIntentBody =
   // machine, reading that machine's disk — which is why they can never set up
   // a second machine. `pull` installs what the ACCOUNT has onto the target
   // device, sourced from the server. deviceId null = every device.
-  | { kind: 'pull'; types?: SyncType[]; name?: string | null; deviceId?: string | null };
+  | { kind: 'pull'; types?: SyncType[]; name?: string | null; tools?: SyncTool[]; deviceId?: string | null };
 
 /** Queue a cross-tool sync intent. The user's local CLI agent drains + executes it. */
 export async function enqueueSyncIntent(body: SyncIntentBody): Promise<{ ok: boolean; id?: string; error?: string }> {
@@ -2097,23 +1730,6 @@ export async function getActivitySummary(opts: { sinceHours?: number; project?: 
   const res = await fetchWithTimeout(`${API_BASE}/edits/summary?${params}`, {}, 60000);
   if (!res.ok) throw new Error(`Failed to load activity summary: ${res.statusText}`);
   return await res.json();
-}
-
-
-export async function updateItemProjectPath(
-  sourceType: string,
-  id: string,
-  projectPath: string
-): Promise<void> {
-  const res = await fetchWithTimeout(`${API_BASE}/memory/item/${sourceType}/${id}`, {
-    method: 'PATCH',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ project_path: projectPath }),
-  });
-
-  if (!res.ok) {
-    throw new Error(`Failed to update project path: ${res.statusText}`);
-  }
 }
 
 // ── Diff / Commits / Outcome / Markers / Turns ─────────────────────────
@@ -2379,21 +1995,6 @@ export async function getSessionOutcomeBadge(sessionId: string): Promise<Session
   });
 }
 
-export interface SessionMarkersResponse {
-  sessionId: string;
-  prompts: MarkedPrompt[];
-  summary: SessionMarkerCounts;
-}
-
-export async function getSessionMarkers(sessionId: string): Promise<SessionMarkersResponse> {
-  const res = await fetchWithTimeout(`${API_BASE}/conversations/${sessionId}/markers`, {}, 30000);
-  if (!res.ok) {
-    if (res.status === 404) throw new Error('Session not found');
-    throw new Error(`Failed to load markers: ${res.statusText}`);
-  }
-  return await res.json();
-}
-
 // ── Secret findings ────────────────────────────────────────────────
 export interface SecretFinding {
   detector: string;
@@ -2575,47 +2176,6 @@ export async function testCustomSecretRule(sample: string, regex: string): Promi
   return res.ok ? { ok: true, ...j } : { ok: false, error: j.error || 'test failed' };
 }
 
-/* ────────────────────────────────────────────────────────────────
- * Projects: workspaces, declared overrides, dossier rendering.
- * Backend: /api/projects (see web/server/src/routes/projects.ts).
- * ──────────────────────────────────────────────────────────────── */
-
-export interface DeclaredSubProject { id: string; name?: string; path: string }
-export interface DeclaredProject {
-  id: string;
-  name?: string;
-  root: string;
-  workspace?: boolean;
-  children?: DeclaredSubProject[];
-}
-export interface ProjectsConfig {
-  projects?: DeclaredProject[];
-  ignore?: Array<{ match: string }>;
-  autoWorkspaceMinRepos?: number;
-}
-export interface AggregatedProject {
-  project_id: string;
-  display_name: string;
-  source: 'git-remote' | 'git-local' | 'auto-workspace' | 'path' | 'user' | 'ignored';
-  items: number;
-  last_mtime: number;
-  workspace_id?: string;
-  is_workspace?: boolean;
-}
-export interface ProjectsResponse {
-  config_path: string;
-  config: ProjectsConfig;
-  workspaces: AggregatedProject[];
-  standalone: AggregatedProject[];
-  all: AggregatedProject[];
-}
-
-export async function getProjects(): Promise<ProjectsResponse> {
-  const res = await fetchWithTimeout(`${API_BASE}/projects`);
-  if (!res.ok) throw new Error(`getProjects failed: ${res.statusText}`);
-  return await res.json();
-}
-
 /**
  * Hierarchical project tree shape returned by /api/projects/tree.
  * Workspaces nest projects; an `untracked:*` node holds the path-only
@@ -2647,19 +2207,6 @@ export async function getProjectTree(): Promise<ProjectTreeResponse> {
   return await res.json();
 }
 
-export async function saveProjectsConfig(config: ProjectsConfig): Promise<{ ok: boolean; changed_rows: number }> {
-  const res = await fetchWithTimeout(`${API_BASE}/projects`, {
-    method: 'PUT',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ config }),
-  }, 60000);
-  if (!res.ok) {
-    const err = await res.text();
-    throw new Error(`saveProjectsConfig failed: ${res.statusText} — ${err}`);
-  }
-  return await res.json();
-}
-
 // GET /api/projects/:id/dossier has no client caller: the dossier is consumed
 // by the CLI (`chat-recall dossier`) and by MCP (recall_project_context), not
 // by this UI. The route stays; the unused fetch wrapper does not.
@@ -2667,6 +2214,9 @@ export async function saveProjectsConfig(config: ProjectsConfig): Promise<{ ok: 
 // ── Live sessions (sessions that send messages to each other) ────────────
 
 export type LiveSessionState = 'working' | 'idle' | 'ended';
+
+/** A question without an answer, and the session at its other end. */
+export interface LiveAsk { id: string; session: string; label: string | null; kind: string; topic: string | null; createdAt: number }
 
 /** One session as the live-sessions API reports it. `waitingFor`, `owes` and
  *  `cards` are optional because only `GET /live-sessions` attaches them. */
@@ -2689,8 +2239,10 @@ export interface LiveSession {
   pane?: string | null;
   /** When a reboot or a crash stopped it. Null when it runs, or when it ended by itself. */
   stoppedAt?: number | null;
-  waitingFor?: unknown[];
-  owes?: unknown[];
+  waitingFor?: LiveAsk[];
+  owes?: LiveAsk[];
+  /** The board tasks in progress that name this session. */
+  cards?: Array<{ id: string; title: string; status: string }>;
 }
 
 /** One message in a session thread. The server returns both directions of the
@@ -2741,12 +2293,12 @@ export async function getLiveSession(address: string, messages = 50): Promise<Li
   return await res.json();
 }
 
-/** The messages of one thread, oldest first. */
-export async function getLiveThread(threadId: string): Promise<SessionMessage[]> {
-  const res = await fetchWithTimeout(`${API_BASE}/live-sessions/thread/${encodeURIComponent(threadId)}`);
-  if (!res.ok) throw new Error(`getLiveThread failed: ${res.statusText}`);
-  const body = await res.json();
-  return Array.isArray(body.messages) ? body.messages : [];
+/** A message from the person who is signed in to one of their sessions. */
+export async function sendLiveMessage(to: string, body: string): Promise<void> {
+  const res = await fetchWithTimeout(`${API_BASE}/live-sessions/messages`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ to, body }),
+  });
+  if (!res.ok) await throwForResponse(res, 'The message was not sent');
 }
 
 // ── Account / billing / alerts (cloud) ───────────────────────────────────
@@ -2841,31 +2393,9 @@ export interface DeviceInfo {
   os?: string | null;
 }
 
-/** semver-ish compare, mirroring the CLI's — -1 (a<b), 0, 1. Prereleases ignored. */
-export function compareVersions(a: string, b: string): number {
-  const pa = String(a).split('-')[0].split('.').map((n) => parseInt(n, 10) || 0);
-  const pb = String(b).split('-')[0].split('.').map((n) => parseInt(n, 10) || 0);
-  for (let i = 0; i < Math.max(pa.length, pb.length); i++) {
-    const d = (pa[i] ?? 0) - (pb[i] ?? 0);
-    if (d) return d < 0 ? -1 : 1;
-  }
-  return 0;
-}
-
 /** A device is "offline" once it hasn't authenticated for 24h — the watch
  *  daemon heartbeats far more often than that, so silence this long is real. */
 export const DEVICE_OFFLINE_MS = 24 * 3600 * 1000;
-
-export type DeviceHealth = 'ok' | 'outdated' | 'offline' | 'unknown' | 'revoked';
-
-/** Health of one device against the CLI release the server serves. */
-export function deviceHealth(d: DeviceInfo, serverCli?: string | null, now = Date.now()): DeviceHealth {
-  if (d.revoked) return 'revoked';
-  if (!d.lastSeenAt) return 'unknown';
-  if (now - d.lastSeenAt > DEVICE_OFFLINE_MS) return 'offline';
-  if (serverCli && d.cliVersion && compareVersions(serverCli, d.cliVersion) > 0) return 'outdated';
-  return 'ok';
-}
 
 /** Mint (or rotate) a device sync token. The raw token is shown ONCE. */
 export async function mintDeviceToken(teamSlug: string, deviceId: string): Promise<{ token: string; device_id: string }> {
@@ -2931,17 +2461,28 @@ export async function getTeamActivity(opts: { project?: string; member?: string;
 // resolved from the request), so no team slug is threaded — the active-team
 // header selects the team, exactly like every other data route.
 
+/** A link token for one new member. Only the owner of the team can make one. */
+export async function inviteToTeam(teamSlug: string): Promise<{ inviteToken: string; expiresAt: string }> {
+  const res = await fetchWithTimeout(`${API_BASE}/team/${encodeURIComponent(teamSlug)}/invite`, {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}',
+  });
+  if (!res.ok) await throwForResponse(res, 'The link was not made');
+  return await res.json();
+}
+
+/** Use an invitation. The person who is signed in becomes a member. */
+export async function joinTeam(inviteToken: string): Promise<{ id: string; name: string }> {
+  const res = await fetchWithTimeout(`${API_BASE}/team/join`, {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ inviteToken }),
+  });
+  if (!res.ok) await throwForResponse(res, 'You did not join the team');
+  return (await res.json()).team;
+}
+
 /** Every share in the team (all members) — the "who shares what" overview. */
 export async function listTeamShares(): Promise<ProjectShare[]> {
   const res = await fetchWithTimeout(`${API_BASE}/shares/all`);
   if (!res.ok) await throwForResponse(res, 'Could not load the team\u2019s shares');
-  return (await res.json()).shares ?? [];
-}
-
-/** Just the caller's own shares (what YOU expose to the team). */
-export async function listMyShares(): Promise<ProjectShare[]> {
-  const res = await fetchWithTimeout(`${API_BASE}/shares`);
-  if (!res.ok) await throwForResponse(res, 'Could not load your shares');
   return (await res.json()).shares ?? [];
 }
 
@@ -3148,6 +2689,24 @@ export async function deleteConversation(id: string): Promise<{ deleted: string;
 }
 
 /** The server's retention window, plus what a candidate window would delete. */
+/** A deleted conversation. Only its id is left. */
+export interface Tombstone { session_id: string; deleted_at: number }
+
+export async function getTombstones(limit: number): Promise<{ total: number; tombstones: Tombstone[] }> {
+  const res = await fetchWithTimeout(`${API_BASE}/data/tombstones?limit=${limit}`);
+  if (!res.ok) await throwForResponse(res, 'Could not load the deleted conversations');
+  return await res.json();
+}
+
+/** Let a later sync bring these back. Returns how many the server allowed. */
+export async function restoreConversations(ids: string[]): Promise<number> {
+  const res = await fetchWithTimeout(`${API_BASE}/data/restore`, {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ session_ids: ids }),
+  }, 60_000);
+  if (!res.ok) await throwForResponse(res, 'Could not allow them again');
+  return (await res.json()).restored;
+}
+
 export interface RetentionState {
   days: number;
   previewDays: number;
@@ -3180,6 +2739,15 @@ export async function setRetention(days: number, acknowledge: boolean): Promise<
 
 /** The phrase /api/data/delete-all demands. Shown to the user to type. */
 export const DELETE_ALL_PHRASE = 'delete everything';
+export const DELETE_ACCOUNT_PHRASE = 'delete my account';
+
+/** Delete the person, the workspace that only they use, and its data. */
+export async function deleteAccount(confirm: string): Promise<void> {
+  const res = await fetchWithTimeout(`${API_BASE}/me`, {
+    method: 'DELETE', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ confirm }),
+  }, 300_000);
+  if (!res.ok) await throwForResponse(res, 'The account was not deleted');
+}
 
 /** Current subscription/entitlement for the caller's tenant. Throws with the
  *  server's error message (e.g. "no team yet …") so the gate can branch on it. */

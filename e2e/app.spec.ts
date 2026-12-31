@@ -71,13 +71,13 @@ test.describe('Project sidebar', () => {
     await waitForLoad(page);
   });
 
-  test('shows "All Projects" option', async ({ page }) => {
+  test('shows "All projects" option', async ({ page }) => {
     const allProjects = page.getByTestId('project-all');
     await expect(allProjects).toBeVisible();
-    await expect(allProjects).toContainText('All Projects');
+    await expect(allProjects).toContainText('All projects');
   });
 
-  test('"All Projects" is selected by default', async ({ page }) => {
+  test('"All projects" is selected by default', async ({ page }) => {
     // Selection state is exposed via aria-current="true" rather than a class.
     const allProjects = page.getByTestId('project-all');
     await expect(allProjects).toHaveAttribute('aria-current', 'true');
@@ -87,7 +87,7 @@ test.describe('Project sidebar', () => {
     const projectItems = page.getByTestId('project-item');
     const count = await projectItems.count();
 
-    // Should have at least the "All Projects" entry
+    // Should have at least the "All projects" entry
     // (actual project count depends on the user's data)
     expect(count).toBeGreaterThanOrEqual(0);
   });
@@ -100,13 +100,13 @@ test.describe('Project sidebar', () => {
       await projectItems.first().click();
       await expect(projectItems.first()).toHaveAttribute('aria-current', 'true');
 
-      // All Projects should no longer be active
+      // All projects should no longer be active
       const allProjects = page.getByTestId('project-all');
       await expect(allProjects).not.toHaveAttribute('aria-current', 'true');
     }
   });
 
-  test('clicking "All Projects" clears project filter', async ({ page }) => {
+  test('clicking "All projects" clears project filter', async ({ page }) => {
     const projectItems = page.getByTestId('project-item');
     const count = await projectItems.count();
 
@@ -114,7 +114,7 @@ test.describe('Project sidebar', () => {
       // Select a project first
       await projectItems.first().click();
 
-      // Then click All Projects
+      // Then click All projects
       await page.getByTestId('project-all').click();
       await expect(page.getByTestId('project-all')).toHaveAttribute('aria-current', 'true');
     }
@@ -161,7 +161,7 @@ test.describe('Conversations list', () => {
 
     if (count > 0) {
       await sessionItems.first().click();
-      await expect(sessionItems.first()).toHaveClass(/selected/);
+      await expect(sessionItems.first()).toHaveAttribute('aria-current', 'true');
     }
   });
 });
@@ -190,7 +190,7 @@ test.describe('Search', () => {
 
   test('performing a search shows results', async ({ page }) => {
     await page.getByTestId('search-input').fill('the');
-    await page.getByTestId('search-button').click();
+    await page.getByTestId('search-input').press('Enter');
 
     // Wait for search to complete (may take a moment for embeddings)
     await page.waitForTimeout(5000);
@@ -209,10 +209,12 @@ test.describe('Search', () => {
       // Select a project
       await projectItems.first().click();
 
-      // Check that search placeholder mentions the project
-      const searchInput = page.getByTestId('search-input');
-      const placeholder = await searchInput.getAttribute('placeholder');
-      expect(placeholder).toContain('Search in');
+      // The search request carries the project.
+      const request = page.waitForRequest((r) => /\/api\/(memory\/)?search/.test(r.url()));
+      await page.getByTestId('search-input').fill('the');
+      await page.getByTestId('search-input').press('Enter');
+      const sent = await request;
+      expect(sent.url() + (sent.postData() ?? '')).toMatch(/project/i);
     }
   });
 

@@ -372,6 +372,19 @@ export const CONCURRENT_INDEXES: ReadonlyArray<{ name: string; create: string; d
     drops: ['idx_kgt_object'],
   },
   {
+    // The invitations of one team. The primary key is the hash of the token.
+    name: 'idx_invites_team',
+    create: 'CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_invites_team ON invites (team_slug)',
+    drops: [],
+  },
+  {
+    // The change log of one workspace: its audit page, and its deletion. With no index by
+    // workspace, both read the log of every workspace.
+    name: 'idx_wal_log_tenant',
+    create: 'CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_wal_log_tenant ON wal_log (tenant, id)',
+    drops: [],
+  },
+  {
     // The lookup of imported facts; see SAME_FACT in knowledge-graph.ts. The byte order
     // makes this the only index that the lookup can use. The planner gave the same cost to
     // idx_kgt_object_newest, which reads each fact of the object: 37 new facts of an object

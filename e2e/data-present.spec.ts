@@ -8,12 +8,12 @@ import { test, expect } from '@playwright/test';
  * "everything works".
  */
 
-test('memory + toolkit sidebar show non-zero counts', async ({ page }) => {
+test('history and toolkit show non-zero counts', async ({ page }) => {
   await page.goto('/');
   await page.waitForLoadState('networkidle');
 
-  // Memory view
-  await page.getByRole('button', { name: /^Memory$/ }).click();
+  // History
+  await page.getByRole('button', { name: /^History$/ }).click();
   await page.waitForLoadState('networkidle');
   await page.waitForTimeout(800);
 
@@ -43,7 +43,7 @@ test('memory + toolkit sidebar show non-zero counts', async ({ page }) => {
     const total = (t.counts?.[type]?.claude ?? 0) +
                   (t.counts?.[type]?.opencode ?? 0) +
                   (t.counts?.[type]?.codex ?? 0) +
-                  (t.counts?.[type]?.gemini ?? 0);
+                  (t.counts?.[type]?.agy ?? 0);
     console.log(' toolkit.', type, '=', total);
     expect(total, `toolkit.${type} > 0`).toBeGreaterThan(0);
   }

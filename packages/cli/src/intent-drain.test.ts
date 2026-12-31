@@ -124,8 +124,8 @@ describe('pull intent helpers', () => {
   test('parsePullIntentOptions decodes JSON pull options and ignores plain strings', () => {
     expect(parsePullIntentOptions(null)).toEqual({});
     expect(parsePullIntentOptions('claude')).toEqual({});
-    expect(parsePullIntentOptions(JSON.stringify({ fromDevice: 'adi-pc', tools: ['claude', 'agy'], allTools: true, explicit: ['deckview'] }))).toEqual({
-      fromDevice: 'adi-pc',
+    expect(parsePullIntentOptions(JSON.stringify({ fromDevice: 'desktop', tools: ['claude', 'agy'], allTools: true, explicit: ['deckview'] }))).toEqual({
+      fromDevice: 'desktop',
       tools: ['claude', 'agy'],
       allTools: true,
       explicit: ['deckview'],

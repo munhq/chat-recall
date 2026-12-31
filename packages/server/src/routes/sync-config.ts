@@ -12,9 +12,10 @@
 
 import express from 'express';
 import { createControlPlane } from '../imports.js';
+import { isSyncKind, type SyncKind } from '@chat-recall/engine/core/sync-kinds.js';
+import { SYNC_CONFIG_KEY } from '../util/sync-kinds.js';
 
 const router = express.Router();
-const SYNC_CONFIG_KEY = 'sync_config';
 
 const VALID_TOOLS = ['claude', 'gemini', 'codex', 'opencode', 'agy', 'cursor', 'hermes', 'pi'] as const;
 
@@ -30,6 +31,8 @@ export interface TenantSyncConfig {
    *  each back to a home IT discovered, so this can answer the pending question
    *  without ever letting the server name a filesystem path. */
   approveSources: string[];
+  /** Kinds of data that stay on the computer (engine core/sync-kinds.ts). */
+  excludeKinds: SyncKind[];
 }
 
 /** Sources the collectors have reported seeing, so the dashboard can render a
@@ -62,11 +65,14 @@ function sanitize(body: unknown): TenantSyncConfig | null {
   const approve = Array.isArray(b.approveSources) ? b.approveSources : [];
   if (tools.some((t) => typeof t !== 'string' || !VALID_TOOLS.includes(t as never))) return null;
   if (projects.some((p) => typeof p !== 'string')) return null;
+  const kinds: unknown[] = Array.isArray(b.excludeKinds) ? b.excludeKinds : [];
+  if (!kinds.every(isSyncKind)) return null;
   // Ids only. Rejecting anything path-shaped here is the server-side half of
   // the guarantee that this endpoint can never widen what a collector reads.
   if (sources.some((x) => typeof x !== 'string' || !/^src_[0-9a-f]{12}$/.test(x))) return null;
   if (approve.some((x) => typeof x !== 'string' || !/^src_[0-9a-f]{12}$/.test(x))) return null;
   return {
+    excludeKinds: [...new Set(kinds)],
     approveSources: [...new Set(approve as string[])].slice(0, 100),
     excludeSources: [...new Set(sources as string[])].slice(0, 100),
     excludeTools: [...new Set(tools as string[])],
@@ -82,7 +88,7 @@ router.get('/', async (req, res) => {
   const cp = await createControlPlane();
   try {
     const raw = await cp.getTenantSetting(tenant, SYNC_CONFIG_KEY);
-    let cfg: TenantSyncConfig = { excludeTools: [], excludeProjects: [], excludeSources: [], approveSources: [] };
+    let cfg: TenantSyncConfig = { excludeTools: [], excludeProjects: [], excludeSources: [], approveSources: [], excludeKinds: [] };
     if (raw) {
       try { cfg = sanitize(JSON.parse(raw)) ?? cfg; } catch { /* corrupt setting → defaults */ }
     }

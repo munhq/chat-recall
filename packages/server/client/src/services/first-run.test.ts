@@ -8,7 +8,7 @@ describe('deriveFirstRun', () => {
     const items = deriveFirstRun({ devices: [], sessions: 0, tools: [], firstRecallAt: null, projects: [] });
     expect(items).toHaveLength(4);
     expect(stateOf(items)).toEqual(['machine:open', 'sessions:open', 'tools:open', 'search:open']);
-    expect(items.map((i) => i.title)).toEqual(['Machine connected', 'Sessions synced', 'AI tools connected', 'First search']);
+    expect(items.map((i) => i.title)).toEqual(['Computer connected', 'Conversations synced', 'AI tools connected', 'First search']);
     expect(firstRunDone(items)).toBe(false);
   });
 

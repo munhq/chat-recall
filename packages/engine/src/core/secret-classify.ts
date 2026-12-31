@@ -33,105 +33,105 @@ export function classifySecret(detector: string, rule: string): SecretType {
   const r = (rule || '').toLowerCase();
   // ── CRITICAL: full-account or root-equivalent credentials ─────
   if (r.includes('private-key') || r.includes('rsa') || r === 'ssh' || r.includes('ssh')) {
-    return { label: 'Private key (SSH/RSA)', severity: 'critical', glyph: '🔑',
-      impact: 'Full server access wherever this key is authorized. Treat as root credential.',
+    return { label: 'Private key', severity: 'critical', glyph: '🔑',
+      impact: 'It opens every server that accepts this key. Replace it on each one.',
       rotateUrl: undefined };
   }
   if (r === 'aws-session-token' || r.includes('aws-session') || r === 'awssessionkey') {
     return { label: 'AWS session token', severity: 'critical', glyph: '☁️',
-      impact: 'Temporary AWS session credentials — same blast radius as an access key until they expire. Invalidate the session and rotate the underlying access key.',
+      impact: 'It gives access to AWS until it expires. End the session and replace the access key behind it.',
       rotateUrl: 'https://console.aws.amazon.com/iam/home#/security_credentials' };
   }
   if (r === 'aws-access-token' || r === 'aws' || (r.includes('aws') && r.includes('secret'))) {
     return { label: 'AWS access key', severity: 'critical', glyph: '☁️',
-      impact: 'Programmatic AWS access — IAM, S3, EC2, billing. Active keys can spin up paid resources or read every S3 bucket.',
+      impact: 'It can read your files, start paid servers and change your AWS account, as far as its permissions allow.',
       rotateUrl: 'https://console.aws.amazon.com/iam/home#/security_credentials' };
   }
   if (r.includes('kucoin')) {
-    return { label: 'KuCoin exchange API key', severity: 'critical', glyph: '💱',
-      impact: 'Exchange API key — depending on its scope it can place trades or withdraw funds. Financial impact; revoke immediately.',
+    return { label: 'KuCoin API key', severity: 'critical', glyph: '💱',
+      impact: 'It can place trades or move funds, depending on its permissions. Replace it now.',
       rotateUrl: 'https://www.kucoin.com/account/api' };
   }
   // ── HIGH: named live-service tokens ───────────────────────────
   if (r.includes('github')) {
     return { label: 'GitHub token', severity: 'high', glyph: '🐙',
-      impact: 'Repo read/write, workflow trigger, package publish. Scope depends on token type but classic PATs are usually broad.',
+      impact: 'It can read and change your repositories, start workflows and publish packages, as far as its permissions allow.',
       rotateUrl: 'https://github.com/settings/tokens' };
   }
   if (r === 'gitlab' || r.includes('gitlab-pat')) {
     return { label: 'GitLab token', severity: 'high', glyph: '🦊',
-      impact: 'GitLab repo and CI access.',
+      impact: 'It can read and change your GitLab repositories and pipelines.',
       rotateUrl: 'https://gitlab.com/-/profile/personal_access_tokens' };
   }
   if (r === 'jwt' || r === 'JWT'.toLowerCase()) {
-    return { label: 'JWT', severity: 'high', glyph: '🎫',
-      impact: 'Bearer token — whatever permissions the issuing service granted. Rotate the signing key on the issuer side.',
+    return { label: 'Sign-in token (JWT)', severity: 'high', glyph: '🎫',
+      impact: 'Whoever has it is signed in as its owner until it expires. End the session at the service that made it.',
       rotateUrl: undefined };
   }
   if (r.includes('slack')) {
-    return { label: 'Slack token / webhook', severity: 'high', glyph: '💬',
-      impact: 'Read messages, post as bot/user, exfiltrate channel content.',
+    return { label: 'Slack token', severity: 'high', glyph: '💬',
+      impact: 'It can read messages or post in your Slack.',
       rotateUrl: 'https://api.slack.com/apps' };
   }
   if (r.includes('telegram')) {
     return { label: 'Telegram bot token', severity: 'high', glyph: '📨',
-      impact: 'Full control of the bot: read and send messages in every chat it belongs to. Rotate via @BotFather → /revoke.',
+      impact: 'It controls the bot: it can read and send messages in every chat of the bot. Replace it with /revoke in @BotFather.',
       rotateUrl: undefined };
   }
   if (r.includes('atlassian') || r.includes('jira') || r.includes('confluence')) {
-    return { label: 'Atlassian (Jira/Confluence) API token', severity: 'high', glyph: '🧩',
-      impact: 'Read/write to your Atlassian org — issues, pages, and (with admin scope) users.',
+    return { label: 'Atlassian API token', severity: 'high', glyph: '🧩',
+      impact: 'It can read and change your Jira issues and Confluence pages.',
       rotateUrl: 'https://id.atlassian.com/manage-profile/security/api-tokens' };
   }
   if (r.includes('juro')) {
     return { label: 'Juro API key', severity: 'high', glyph: '📝',
-      impact: 'Access to your Juro contracts workspace — read/modify legal documents. Revoke in Juro settings.',
+      impact: 'It can read and change your contracts in Juro. Turn it off in the Juro settings.',
       rotateUrl: undefined };
   }
   if (r === 'gcp') {
-    return { label: 'GCP service account key', severity: 'high', glyph: '🌥',
-      impact: 'GCP project-level access scoped to the service account\'s roles. Often broad in practice.',
+    return { label: 'Google Cloud key', severity: 'high', glyph: '🌥',
+      impact: 'It can do what its service account can do in your Google Cloud project.',
       rotateUrl: 'https://console.cloud.google.com/iam-admin/serviceaccounts' };
   }
   if (r === 'nvapi') {
     return { label: 'NVIDIA API key', severity: 'high', glyph: '🟩',
-      impact: 'NVIDIA AI/build APIs. Quota theft and model access on your account.',
+      impact: 'It can use NVIDIA models on your account and use up your quota.',
       rotateUrl: 'https://build.nvidia.com/' };
   }
   if (r === 'stripe' || r.includes('stripe')) {
     return { label: 'Stripe key', severity: 'critical', glyph: '💳',
-      impact: 'Payment processing access — read customer data, issue charges/refunds. Live keys = financial impact.',
+      impact: 'It can read customer data and make charges or refunds. A live key moves real money.',
       rotateUrl: 'https://dashboard.stripe.com/apikeys' };
   }
   if (r.includes('basicauth')) {
-    return { label: 'Basic auth credential', severity: 'high', glyph: '🔐',
-      impact: 'Username + password embedded in a URL. Whatever the target service does, an attacker can do.',
+    return { label: 'User name and password', severity: 'high', glyph: '🔐',
+      impact: 'It signs in to the service in the address with a user name and a password.',
       rotateUrl: undefined };
   }
   if (r === 'url-password' || r.includes('url-password')) {
-    return { label: 'Credential in URL', severity: 'high', glyph: '🔗',
-      impact: 'A username/password embedded in a URL — full access to whatever that URL points at (DB, registry, API). Rotate the account credential and scrub it from configs.',
+    return { label: 'Password in an address', severity: 'high', glyph: '🔗',
+      impact: 'The address holds a user name and a password. It opens the database, registry or service that it points to.',
       rotateUrl: undefined };
   }
   if (r === 'env-secret' || r.includes('env-secret')) {
-    return { label: 'Environment secret', severity: 'high', glyph: '🗝',
-      impact: 'A secret (API key / token / password) captured from an environment variable or .env assignment. Identify which service it belongs to and rotate it there.',
+    return { label: 'Secret from an env file', severity: 'high', glyph: '🗝',
+      impact: 'It is a key, a token or a password from an environment variable. Find the service that it belongs to and replace it there.',
       rotateUrl: undefined };
   }
   // ── MEDIUM: connection strings, often legit examples ──────────
   if (r === 'postgres' || r.includes('database-connection-string') || r === 'jdbc') {
     return { label: 'Database connection string', severity: 'medium', glyph: '🛢',
-      impact: 'Direct DB access (read + write). Can be a real production string OR a dev/example one — verify before action.',
+      impact: 'It can read and change the database. It can also be an example or a local address, so check it first.',
       rotateUrl: undefined };
   }
   if (r === 'infura' || r === 'polygon' || r === 'alchemy') {
     return { label: 'Blockchain RPC key', severity: 'medium', glyph: '⛓',
-      impact: 'RPC quota theft + read-only chain queries on your billing account.',
+      impact: 'It can use up the quota that you pay for.',
       rotateUrl: 'https://app.infura.io/' };
   }
   if (r === 'secret-context' || r.includes('secret-context')) {
-    return { label: 'Context-flagged value', severity: 'medium', glyph: '🔎',
-      impact: 'A value sitting next to a "key/token/secret/password" keyword — flagged by proximity, not by a known key shape. Verify whether it is a real credential before acting.',
+    return { label: 'Possible secret', severity: 'medium', glyph: '🔎',
+      impact: 'It stands next to a word such as "key" or "password", but its shape is not known. Check if it is real.',
       rotateUrl: undefined };
   }
   // ── NOISE: fuzzy detectors confirmed FP-prone on chat content ─
@@ -139,10 +139,10 @@ export function classifySecret(detector: string, rule: string): SecretType {
    || r === 'box' || r === 'dockerhub' || r === 'npmtoken'
    || r === 'shortcut' || r === 'privacy' || r === 'miro') {
     return { label: rule, severity: 'noise', glyph: '◇',
-      impact: 'Fuzzy regex match — likely false positive on UUIDs, base64 blobs, or hex hashes in chat content.' };
+      impact: 'Its shape also fits ids and checksums, so it is probably not a secret.' };
   }
   return { label: rule, severity: 'medium', glyph: '◇',
-    impact: 'Detected by the named rule. Manually verify whether the matched text is a real credential.' };
+    impact: 'It matches a detection rule. Check if it is real.' };
 }
 
 export function secretSeverityRank(s: SecretSeverity): number {

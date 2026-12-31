@@ -1,42 +1,12 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Icon, SegmentedControl } from './primitives';
-import { TOOL_MAP, type ToolId } from '../services/tools';
+import { SegmentedControl } from './primitives';
+import { TOOL_MAP } from '../services/tools';
 import type { SessionInfo, SessionOutcomeBadgeResponse } from '../services/api';
 import { getSessionOutcomeBadge } from '../services/api';
 import { stripInjectedBanners, summaryTitle } from '../utils/clean';
 
-/**
- * Conversation list — editorial-archive treatment.
- *
- * Per-row visual hierarchy (top → bottom, left → right):
- *
- *   ┌──┬──────────────────────────────────────────────────────────┐
- *   │  │ CLAUDE · personal/munbot              ·          5m ago │  ← meta
- *   │  │ ● in_progress · please use chat recall and see what we │  ← status + title
- *   │  │   have done yesterday and how did we improve munbot…   │
- *   │  │                                                  ⚠ 2  │  ← markers (rare)
- *   └──┴──────────────────────────────────────────────────────────┘
- *     ↑ tool color rail (3px, 4px when selected, brand color when selected)
- *
- * Why this layout:
- *   - Rail replaces tool chip → no horizontal competition with project path.
- *   - Status as inline dot+word prefix → no chip clutter; the dot pulses
- *     for in_progress to draw the eye to active sessions.
- *   - First prompt or summary is the dominant typographic element.
- *   - Path + time as quiet monospace caption — searchable with the eye
- *     but never fighting for attention.
- *   - Marker chips collapse to a tiny right column ONLY when present.
- */
+/** The conversations, newest first, in groups by day or by project. */
 interface ConversationListProps {
-  /**
-   * Sessions, or everything those sessions left behind.
-   *
-   * It belongs in this header because it is a facet OF this list, and because
-   * the alternative was a direct flex child of .app-row — a column standing
-   * beside the list, holding one toggle, with the list starting after it.
-   */
-  facet?: 'sessions' | 'notes';
-  onFacetChange?: (f: 'sessions' | 'notes') => void;
   results: SessionInfo[];
   selected: string | null;
   onSelect: (id: string) => void;
@@ -65,8 +35,6 @@ interface ConversationListProps {
 }
 
 export default function ConversationList({
-  facet,
-  onFacetChange,
   results,
   selected,
   onSelect,
@@ -106,7 +74,7 @@ export default function ConversationList({
   // Group by date (browse), by project (cross-project browser), or flat (relevance).
   const groupedRaw =
     effectiveSort === 'rel'
-      ? [{ label: 'By relevance', items: sortedResults }]
+      ? [{ label: 'Best match first', items: sortedResults }]
       : effectiveSort === 'project'
         ? groupByProject(sortedResults)
         : groupByDate(sortedResults);
@@ -123,112 +91,31 @@ export default function ConversationList({
   })), [groupedRaw]);
 
   return (
-    <section
-      className="cr-conv-list"
-      style={{
-        flex: '0 0 var(--cr-convos-w)',
-        borderRight: '1px solid var(--cr-line-2)',
-        background: 'var(--cr-ink-0)',
-        display: 'flex',
-        flexDirection: 'column',
-        overflow: 'hidden',
-      }}
-    >
-      {/* WHAT THE LIST HOLDS, above HOW IT IS ORDERED.
-          The facet is not a peer of the sort control: one chooses the contents,
-          the other arranges them. Sharing a row, the two controls plus the
-          panel title did not fit this column — "Notes & memory" clipped to
-          "Notes & mer" and the title was pushed off entirely. */}
-      {facet && onFacetChange && (
-        <div style={{
-          flexShrink: 0, padding: '8px 18px',
-          borderBottom: '1px solid var(--cr-line-1)',
-        }}>
-          <SegmentedControl
-            size="sm"
-            options={[{ value: 'sessions', label: 'Sessions' }, { value: 'notes', label: 'Notes & memory' }]}
-            value={facet}
-            onChange={(v) => onFacetChange(v as 'sessions' | 'notes')}
-          />
-        </div>
-      )}
-
-      {/* Subheader — title + sort */}
-      <div
-        className="cr-subbar"
-        style={{
-          height: 'var(--cr-subbar-h)',
-          flexShrink: 0,
-          padding: '0 18px',
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'space-between',
-          borderBottom: '1px solid var(--cr-line-2)',
-        }}
-      >
-        <div style={{ display: 'flex', alignItems: 'baseline', gap: 10, minWidth: 0 }}>
-          {/* A panel name, in the grotesk. It was set uppercase in the display
-              face, which reads as an eyebrow and breaks the mono duty rule. */}
-          <h3 style={{ fontSize: 14, fontWeight: 600, letterSpacing: '-0.005em', textTransform: 'none' }}>
-            {isSearch ? 'Results' : 'Conversations'}
-          </h3>
-          <span
-            style={{
-              fontFamily: 'var(--cr-font-annot)',
-              fontSize: 12,
-              color: 'var(--cr-fg-3)',
-              fontVariantNumeric: 'tabular-nums',
-              letterSpacing: 0,
-            }}
-          >
-            {results.length}
-            {total != null && total !== results.length ? ` / ${total}` : ''}
-          </span>
-        </div>
+    <section className="cr-conv-list" aria-label="Conversations">
+      <div className="cr-conv-head">
+        <h2>
+          {isSearch ? 'Results' : 'Conversations'}
+          <small>{total != null && total !== results.length ? `${results.length} of ${total}` : results.length}</small>
+        </h2>
         <SegmentedControl
           size="sm"
-          options={
-            isSearch
-              ? [
-                  { value: 'rel', label: 'Relevance' },
-                  { value: 'recent', label: 'Recent' },
-                  { value: 'project', label: 'By project' },
-                ]
-              : [
-                  { value: 'recent', label: 'Recent' },
-                  { value: 'project', label: 'By project' },
-                ]
-          }
+          label="Order"
+          options={[
+            ...(isSearch ? [{ value: 'rel', label: 'Best match' }] : []),
+            { value: 'recent', label: 'Newest' },
+            { value: 'project', label: 'Project' },
+          ]}
           value={effectiveSort}
           onChange={setSort}
         />
       </div>
 
-      {/* Scrollable list */}
-      <div
-        style={{ flex: 1, overflowY: 'auto', position: 'relative' }}
-        data-testid={isSearch ? 'search-results' : 'recent-sessions'}
-      >
-        {/* Summary generation failing is ONE condition (usually an
-            unconfigured provider) — say it once here, never as a chip on
-            every row, where it drowns the per-row signal. */}
+      <div className="cr-conv-scroll" data-testid={isSearch ? 'search-results' : 'recent-sessions'}>
+        {/* One message for the list: the same failure on each row would hide the rows. */}
         {results.filter((r) => r.summaryError && !r.summary && !r.userTitle && !r.toolTitle).length >= 3 && (
-          <div
-            data-testid="summary-unavailable"
-            title={results.find((r) => r.summaryError)?.summaryError?.error || ''}
-            style={{
-              padding: '6px 18px',
-              fontSize: 12,
-              // High-contrast text on the warn tint (the tint + border carry the
-              // "warning" signal); warn-on-warn-surf sat just under AA in light.
-              color: 'var(--cr-fg-1)',
-              background: 'var(--cr-warn-surf)',
-              borderBottom: '1px solid var(--cr-warn-line)',
-              cursor: 'help',
-            }}
-          >
-            AI summaries unavailable — rows show raw first prompts. Check Settings → Summary provider.
-          </div>
+          <p className="cr-conv-note" data-testid="summary-unavailable" title={results.find((r) => r.summaryError)?.summaryError?.error || ''}>
+            Titles show the first prompt, because no summary provider answers. Set one in Settings.
+          </p>
         )}
 
         {/* Loading skeletons — shown when the first page is in flight and
@@ -237,59 +124,24 @@ export default function ConversationList({
         {loading && results.length === 0 && <SkeletonRows count={6} />}
 
         {!loading && results.length === 0 && (
-          <div
-            style={{
-              padding: '64px 24px',
-              textAlign: 'center',
-              color: 'var(--cr-fg-3)',
-            }}
-          >
-            <Icon name="search" size={22} style={{ opacity: 0.4, marginBottom: 14 }} />
-            <div style={{ fontSize: 13, marginBottom: 4 }}>No matching conversations</div>
-            <div style={{ fontSize: 12, color: 'var(--cr-fg-3)', opacity: 0.7 }}>
-              Try a different filter or search term
-            </div>
+          <div className="cr-empty cr-conv-empty">
+            <h3>No conversations found</h3>
+            <p>Use fewer words, or choose another tool or project.</p>
           </div>
         )}
 
-        {grouped.map((group, gi) => (
+        {grouped.map((group) => (
           <React.Fragment key={group.label}>
-            <DateDivider label={group.label} first={gi === 0} />
-            {group.items.map((r, i) => (
-              <ResultRow
-                key={r.sessionId}
-                r={r}
-                on={selected === r.sessionId}
-                onClick={() => onSelect(r.sessionId)}
-                /* Stagger only the first ~12 rows so a re-sort or filter
-                   change isn't a long animation queue. */
-                index={i < 12 ? i : 0}
-              />
+            <h3 className="cr-conv-divider">{group.label}</h3>
+            {group.items.map((r) => (
+              <ResultRow key={r.sessionId} r={r} on={selected === r.sessionId} onClick={() => onSelect(r.sessionId)} />
             ))}
           </React.Fragment>
         ))}
 
-        {/* Free-plan window note — a quiet line under the results, never a
-            modal or a toast. The search covered only the last N days; matches
-            outside the window are stored and locked, and the count (when the
-            server attached it) is the offer: what you would see on upgrade.
-            States a fact of THIS result set, so it renders inside the list the
-            fact is about. Guarded on the prop alone, not on isSearch: the prop
-            only arrives while a query is active, and an EMPTY windowed result
-            set is exactly when "N older results are stored and locked" matters
-            most — isSearch is false then (no rows to carry scores). */}
+        {/* An empty result of a limited search needs this most, so it does not depend on the rows. */}
         {windowDays != null && (
-          <div
-            data-testid="search-window-note"
-            style={{
-              padding: '12px 18px 16px',
-              fontSize: 12.5,
-              lineHeight: 1.55,
-              color: 'var(--cr-fg-3)',
-              borderTop: '1px solid var(--cr-line-1)',
-              marginTop: 8,
-            }}
-          >
+          <p className="cr-conv-note" data-testid="search-window-note">
             Searched your last {windowDays} day{windowDays === 1 ? '' : 's'}.{' '}
             {lockedOlder != null && lockedOlder > 0
               ? `${lockedOlder} older result${lockedOlder === 1 ? ' is' : 's are'} stored and locked.`
@@ -297,26 +149,9 @@ export default function ConversationList({
                 ? ''
                 : 'Older history is stored and locked.'}
             {onUnlock && (lockedOlder == null || lockedOlder > 0) && (
-              <>
-                {' '}
-                <button
-                  type="button"
-                  onClick={onUnlock}
-                  data-testid="search-window-unlock"
-                  style={{
-                    background: 'none',
-                    border: 0,
-                    padding: 0,
-                    font: 'inherit',
-                    color: 'var(--cr-brand-500)',
-                    cursor: 'pointer',
-                  }}
-                >
-                  Unlock your full history
-                </button>
-              </>
+              <> <button type="button" className="cr-link" onClick={onUnlock} data-testid="search-window-unlock">Unlock your full history</button></>
             )}
-          </div>
+          </p>
         )}
 
         {/* Pagination sentinel — fires onLoadMore when scrolled near the
@@ -331,8 +166,6 @@ export default function ConversationList({
         )}
       </div>
 
-      {/* Sticky footer — always-visible pagination state. Replaces the
-          previous invisible 1px sentinel-as-only-feedback. */}
       {onLoadMore && hasMore !== undefined && (
         <PaginationFooter
           loaded={results.length}
@@ -357,20 +190,13 @@ function toolLabel(tool: string): string {
   return (TOOL_MAP as Record<string, { label: string }>)[tool]?.label ?? tool;
 }
 
-// Source-type badge color/label. `session` rows fall back to the tool color
-// rail and don't need a separate badge — only non-session memory hits show one.
-const SOURCE_BADGE: Record<string, { label: string; bg: string; fg: string; line: string }> = {
-  paste:     { label: 'PASTE',     bg: 'var(--cr-warn-surf)', fg: 'var(--cr-warn-500)', line: 'var(--cr-warn-line)' },
-  plan:      { label: 'PLAN',      bg: 'var(--cr-ok-surf)',   fg: 'var(--cr-ok-500)',   line: 'var(--cr-ok-line)' },
-  task:      { label: 'TASK',      bg: 'var(--cr-ink-2)',     fg: 'var(--cr-fg-2)',     line: 'var(--cr-line-1)' },
-  claude_md: { label: 'CLAUDE.md', bg: 'var(--cr-ink-2)',     fg: 'var(--cr-fg-1)',     line: 'var(--cr-line-2)' },
-  history:   { label: 'HISTORY',   bg: 'var(--cr-ink-2)',     fg: 'var(--cr-fg-3)',     line: 'var(--cr-line-1)' },
-  diary:     { label: 'DIARY',     bg: 'var(--cr-ok-surf)',   fg: 'var(--cr-ok-500)',   line: 'var(--cr-ok-line)' },
+/** The kind of a search hit that is no conversation. */
+const SOURCE_LABEL: Record<string, string> = {
+  paste: 'Pasted text', plan: 'Plan', task: 'Task', claude_md: 'Instruction file', history: 'Command', diary: 'Diary',
 };
 
-function ResultRow({ r, on, onClick, index }: { r: SessionInfo; on: boolean; onClick: () => void; index: number }) {
+function ResultRow({ r, on, onClick }: { r: SessionInfo; on: boolean; onClick: () => void }) {
   const tool = r.tool || 'claude';
-  const tColor = toolColor(tool);
   const timeStr = formatTime(r.modified);
   const path = formatProject(r);
 
@@ -395,13 +221,11 @@ function ResultRow({ r, on, onClick, index }: { r: SessionInfo; on: boolean; onC
   const matchSnippets = isSearchHit
     ? r.matchedChunks!.slice(0, 3).map((c) => buildMatchSnippet([c], r.query)).filter(Boolean)
     : [];
-  const matchChunksMeta = isSearchHit ? r.matchedChunks!.slice(0, 3) : [];
   const extraMatchCount = isSearchHit
     ? Math.max(0, (r.matchedChunks!.length) - matchSnippets.length)
     : 0;
 
   const sourceType = r.sourceType || 'session';
-  const sourceBadge = sourceType !== 'session' ? SOURCE_BADGE[sourceType] : null;
 
   return (
     <div
@@ -418,215 +242,44 @@ function ResultRow({ r, on, onClick, index }: { r: SessionInfo; on: boolean; onC
       data-testid="session-item"
       data-session-id={r.sessionId}
       className="cr-conv-row"
-      style={
-        {
-          '--cr-row-tool': tColor,
-          '--cr-row-i': index,
-        } as React.CSSProperties
-      }
     >
-      {/* Tool color rail */}
-
-      {/* Content column */}
-      <div style={{ minWidth: 0 }}>
-        {/* Meta line: project (lead) · SOURCE/TOOL · time. The project is the
-            clearest "where am I" signal, so it leads with a folder icon and
-            brighter type; the full path is on hover. */}
-        <div className="cr-conv-meta">
-          <span className="cr-conv-meta-path" title={fullProjectLabel(r)}>
-            <Icon name="folder" size={11} />
-            {path}
-          </span>
-          <span style={{ color: 'var(--cr-line-3)', flexShrink: 0 }}>·</span>
-          {sourceBadge ? (
-            <span
-              title={`Memory source: ${sourceType}`}
-              data-testid="source-badge"
-              style={{
-                fontSize: 12,
-                fontWeight: 700,
-                letterSpacing: '0.06em',
-                color: sourceBadge.fg,
-                background: sourceBadge.bg,
-                border: `1px solid ${sourceBadge.line}`,
-                padding: '1px 5px',
-                borderRadius: 0,
-                textTransform: 'uppercase',
-                flexShrink: 0,
-              }}
-            >
-              {sourceBadge.label}
-            </span>
-          ) : (
-            <span className="cr-conv-meta-tool">{toolLabel(tool)}</span>
-          )}
-          <span className="cr-conv-meta-time">{timeStr}</span>
-          {/*
-            Collapsed-run badge — the one meta signal kept because it changes
-            what the row IS: ≥2 same-prompt sessions (PR-bot iterations) folded
-            into one. File/line/commit stats, the one-shot tag, and the
-            summary/raw-prompt tag were removed — they're detail for the viewer,
-            not the scan. Clicking still opens the head session.
-          */}
-          {r.runCount && r.runCount > 1 && (
-            <span
-              title={`${r.runCount} sessions with the same first prompt collapsed into one row (e.g. PR-bot iterations).`}
-              data-testid="run-count-badge"
-              style={{
-                fontSize: 12,
-                fontWeight: 600,
-                color: 'var(--cr-fg-2)',
-                background: 'var(--cr-ink-1)',
-                border: '1px solid var(--cr-line-1)',
-                padding: '1px 6px',
-                borderRadius: 0,
-                marginLeft: 4,
-                letterSpacing: '0.02em',
-              }}
-            >
-              ×{r.runCount} runs
-            </span>
-          )}
-        </div>
-
-        {/* Search-only: relevance score chip after time */}
-        {isSearchHit && (
-          <div className="cr-conv-meta" style={{ marginTop: 0 }}>
-            <span
-              title="Relevance score for this query (higher = stronger match)"
-              style={{
-                fontSize: 12,
-                fontWeight: 600,
-                letterSpacing: '0.04em',
-                color: 'var(--cr-ok-500)',
-                background: 'var(--cr-ok-surf)',
-                border: '1px solid var(--cr-ok-line)',
-                padding: '1px 5px',
-                borderRadius: 0,
-              }}
-            >
-              {scoreLabel(r.score!)}
-            </span>
-            <span style={{ color: 'var(--cr-line-3)', flexShrink: 0 }}>·</span>
-            <span style={{ color: 'var(--cr-fg-3)', fontSize: 12 }}>
-              {r.matchedChunks!.length} match{r.matchedChunks!.length === 1 ? '' : 'es'}
-            </span>
-          </div>
+      <div className="cr-conv-title">
+        {titleText
+          ? <span className={(hasSummary || userTitle || toolTitle) ? undefined : 'cr-conv-title-faded'} title={titleText}>{titleText}</span>
+          : <span className="cr-conv-title-faded">No text recorded</span>}
+      </div>
+      <time className="cr-conv-time" dateTime={r.modified}>{formatTime(r.modified)}</time>
+      <div className="cr-conv-meta">
+        <span className="cr-conv-meta-path" title={fullProjectLabel(r)}>{formatProject(r)}</span>
+        {sourceType === 'session' ? (
+          <span className="cr-conv-meta-tool"><i className="cr-dot" style={{ '--cr-dot': toolColor(tool) } as React.CSSProperties} />{toolLabel(tool)}</span>
+        ) : (
+          <span className="cr-chip" data-size="sm" data-kind="brand" data-testid="source-badge">{SOURCE_LABEL[sourceType] ?? sourceType}</span>
         )}
-
-        {/* Title line: status prefix + title body. When the server attached
-            the outcome (batched — every /recent row), render it directly;
-            the lazy per-row badge fetch remains only as a search-result
-            fallback where no outcome is attached. */}
-        <div className="cr-conv-title">
-          {r.outcome ? (
-            STATUS_LABEL[r.outcome.status] ? (
-              <span
-                className="cr-conv-status"
-                data-status={r.outcome.status}
-                data-testid="outcome-badge"
-                data-outcome={r.outcome.status}
-                title={STATUS_TOOLTIP[r.outcome.status] || ''}
-                style={{ ['--cr-row-status' as string]: STATUS_COLOR[r.outcome.status] } as React.CSSProperties}
-              >
-                <span className="cr-conv-status-dot" />
-                {STATUS_LABEL[r.outcome.status]}
-                <span style={{ color: 'var(--cr-line-3)', marginLeft: 2 }}>·</span>
-              </span>
-            ) : null
-          ) : (
-            <SessionStatusPrefix sessionId={r.sessionId} tool={tool} />
-          )}
-
-          {titleText ? (
-            <span
-              className={(hasSummary || userTitle || toolTitle) ? undefined : 'cr-conv-title-faded'}
-              title={titleText}
-            >
-              {titleText}
-            </span>
-          ) : (
-            <span style={{ color: 'var(--cr-fg-3)', fontStyle: 'italic', fontSize: 13 }}>
-              (no preview captured for this session)
-            </span>
-          )}
-
-          {/* The "AI summary / raw prompt" tag was removed — whether the title
-              came from a summary or the first prompt is not something the reader
-              acts on while scanning. A faded title already signals "raw". */}
-        </div>
-
-        {/* Search-only: stack of matched snippets, each with the query term
-            highlighted. Click on a snippet propagates to the row's onClick so
-            the viewer opens at the matched session. */}
-        {matchSnippets.length > 0 && (
-          <div style={{ marginTop: 6, display: 'flex', flexDirection: 'column', gap: 4 }} data-testid="search-snippets">
-            {matchSnippets.map((snip, idx) => (
-              <div
-                key={idx}
-                className="cr-conv-snippet"
-                data-testid="search-snippet"
-                title={`Matched chunk · ${matchChunksMeta[idx]?.chunkType || ''}`}
-                style={{
-                  padding: '6px 8px',
-                  borderLeft: '2px solid var(--cr-line-2)',
-                  background: 'var(--cr-ink-1)',
-                  color: 'var(--cr-fg-2)',
-                  fontSize: 12,
-                  lineHeight: 1.45,
-                  whiteSpace: 'pre-wrap',
-                  wordBreak: 'break-word',
-                  maxHeight: 96,
-                  overflow: 'hidden',
-                  fontFamily: 'var(--cr-font-mono)',
-                }}
-              >
-                <div style={{
-                  fontSize: 12,
-                  color: 'var(--cr-fg-3)',
-                  marginBottom: 3,
-                  fontFamily: 'inherit',
-                  letterSpacing: '0.04em',
-                }}>
-                  {matchChunksMeta[idx]?.chunkType} · {scoreLabel(matchChunksMeta[idx]?.score ?? 0)}
-                </div>
-                {snip!.parts.map((p, i) =>
-                  p.hit ? (
-                    <mark
-                      key={i}
-                      style={{
-                        background: 'var(--cr-warn-surf)',
-                        color: 'var(--cr-warn-500)',
-                        padding: '0 2px',
-                        borderRadius: 0,
-                      }}
-                    >
-                      {p.text}
-                    </mark>
-                  ) : (
-                    <span key={i}>{p.text}</span>
-                  ),
-                )}
-              </div>
-            ))}
-            {extraMatchCount > 0 && (
-              <div style={{ fontSize: 12, color: 'var(--cr-fg-3)', paddingLeft: 8 }}>
-                + {extraMatchCount} more match{extraMatchCount === 1 ? '' : 'es'} in this item
-              </div>
-            )}
-          </div>
+        {/* The list answer holds the outcome of each row. A search answer does not, so its rows ask for it. */}
+        {r.outcome
+          ? <Status status={r.outcome.status} title={STATUS_TOOLTIP[r.outcome.status]} />
+          : <SessionStatus sessionId={r.sessionId} />}
+        {r.runCount && r.runCount > 1 && (
+          <span className="cr-chip" data-size="sm" data-testid="run-count-badge" title={`${r.runCount} conversations start with the same prompt. This row opens the newest one.`}>{r.runCount} runs</span>
         )}
       </div>
 
-      {/* Sentiment marker chips (frustrated/interrupt/correction) removed —
-          per-row noise that also fired a fetch per visible row. The outcome
-          status (in-progress/shipped/interrupted) already carries the state
-          worth scanning. */}
+      {matchSnippets.length > 0 && (
+        <div className="cr-conv-snippets" data-testid="search-snippets">
+          {matchSnippets.map((snip, idx) => (
+            <p key={idx} data-testid="search-snippet">
+              {snip!.parts.map((p, i) => (p.hit ? <mark key={i}>{p.text}</mark> : <span key={i}>{p.text}</span>))}
+            </p>
+          ))}
+          {extraMatchCount > 0 && <small>{extraMatchCount} more match{extraMatchCount === 1 ? '' : 'es'} in this conversation</small>}
+        </div>
+      )}
     </div>
   );
 }
 
-/* ────────────────────────────── Status prefix ────────────────────────────── */
+/* ────────────────────────────── Status ────────────────────────────── */
 
 const STATUS_COLOR: Record<string, string> = {
   shipped: 'var(--cr-ok-500)',
@@ -638,33 +291,41 @@ const STATUS_COLOR: Record<string, string> = {
   unknown: 'var(--cr-fg-3)',
 };
 const STATUS_LABEL: Record<string, string> = {
-  shipped: 'shipped',
-  in_progress: 'in progress',
-  interrupted: 'interrupted',
-  abandoned: 'abandoned',
-  completed: 'done',
-  discussion: 'discussion',
+  shipped: 'Shipped',
+  in_progress: 'In progress',
+  interrupted: 'Interrupted',
+  abandoned: 'Not committed',
+  completed: 'Done',
+  discussion: 'Talk only',
   unknown: '',
 };
 const STATUS_TOOLTIP: Record<string, string> = {
-  shipped: 'Edits from this session were committed.',
-  in_progress: 'Recent activity — session may still be running.',
-  interrupted: 'The last user message was an interrupt.',
-  abandoned: 'Files were edited but never committed — the work stayed local.',
-  completed: 'Session finished without file edits pending.',
-  discussion: 'Talk-only session — no file edits, no commits.',
+  shipped: 'A commit holds the changes of this conversation.',
+  in_progress: 'The conversation was active a short time ago.',
+  interrupted: 'You stopped the last reply.',
+  abandoned: 'Files changed, and no commit holds the changes.',
+  completed: 'The conversation ended with no open file changes.',
+  discussion: 'No file changed.',
 };
 
-/**
- * Inline status prefix: pulsing colored dot + status word + middot
- * separator. Sits in front of the title so it scans as a typographic
- * prefix rather than a competing chip.
- *
- * Lazy-loaded via IntersectionObserver so a list of 200 sessions doesn't
- * trigger 200 outcome-badge fetches up front. Renders nothing while the
- * status is unknown — the title slides left to fill the space.
- */
-function SessionStatusPrefix({ sessionId, tool: _tool }: { sessionId: string; tool: string }) {
+const Status = React.forwardRef<HTMLSpanElement, { status: string; title?: string }>(({ status, title }, ref) => (
+  STATUS_LABEL[status] ? (
+    <span
+      ref={ref}
+      className="cr-conv-status"
+      data-status={status}
+      data-testid="outcome-badge"
+      data-outcome={status}
+      title={title}
+      style={{ '--cr-row-status': STATUS_COLOR[status] } as React.CSSProperties}
+    >
+      {STATUS_LABEL[status]}
+    </span>
+  ) : null
+));
+
+/** The status of a row whose answer has none. The request starts when the row comes near the screen. */
+function SessionStatus({ sessionId }: { sessionId: string }) {
   const ref = useRef<HTMLSpanElement | null>(null);
   const [data, setData] = useState<SessionOutcomeBadgeResponse | null>(null);
   const [seen, setSeen] = useState(false);
@@ -708,70 +369,20 @@ function SessionStatusPrefix({ sessionId, tool: _tool }: { sessionId: string; to
     return <span ref={ref} aria-hidden />;
   }
 
-  const label = STATUS_LABEL[data.label];
-  const color = STATUS_COLOR[data.label] || 'var(--cr-fg-3)';
-
-  return (
-    <span
-      ref={ref}
-      className="cr-conv-status"
-      data-status={data.label}
-      data-testid="outcome-badge"
-      data-outcome={data.label}
-      title={data.tooltip}
-      style={{ ['--cr-row-status' as string]: color } as React.CSSProperties}
-    >
-      <span className="cr-conv-status-dot" />
-      {label}
-      <span style={{ color: 'var(--cr-line-3)', marginLeft: 2 }}>·</span>
-    </span>
-  );
-}
-
-
-/* ────────────────────────────── Date divider ────────────────────────────── */
-
-function DateDivider({ label, first }: { label: string; first: boolean }) {
-  return (
-    <div className="cr-conv-divider" style={first ? undefined : { paddingTop: 28 }}>
-      <span aria-hidden />
-      <span>· {label} ·</span>
-      <span aria-hidden />
-    </div>
-  );
+  return <Status ref={ref} status={data.label} title={data.tooltip} />;
 }
 
 /* ────────────────────────────── Skeleton loader ────────────────────────────── */
 
 function SkeletonRows({ count }: { count: number }) {
-  /* Vary bar widths per row so the placeholder doesn't read as a wall of
-   * identical bars. The widths cycle to give the eye texture even when
-   * many rows render at once. */
-  const widths = [
-    [70, 92, 60],
-    [55, 80, 75],
-    [85, 70, 50],
-    [60, 88, 65],
-    [75, 60, 80],
-    [50, 95, 70],
-  ];
   return (
     <>
-      {Array.from({ length: count }).map((_, i) => {
-        const w = widths[i % widths.length];
-        return (
-          <div key={i} className="cr-conv-skeleton" data-testid="conversation-list-skeleton">
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 8, paddingTop: 4 }}>
-              <div style={{ display: 'flex', gap: 10, alignItems: 'center' }}>
-                <div className="cr-conv-skeleton-bar" style={{ width: 40, height: 8 }} />
-                <div className="cr-conv-skeleton-bar" style={{ flex: 1, maxWidth: `${w[0]}%`, height: 8 }} />
-              </div>
-              <div className="cr-conv-skeleton-bar" style={{ width: `${w[1]}%`, height: 12 }} />
-              <div className="cr-conv-skeleton-bar" style={{ width: `${w[2]}%`, height: 12 }} />
-            </div>
-          </div>
-        );
-      })}
+      {Array.from({ length: count }, (_, i) => (
+        <div key={i} className="cr-conv-skeleton" data-testid="conversation-list-skeleton">
+          <div className="cr-conv-skeleton-bar" style={{ width: `${90 - (i % 3) * 14}%` }} />
+          <div className="cr-conv-skeleton-bar" style={{ width: `${46 + (i % 2) * 12}%` }} />
+        </div>
+      ))}
     </>
   );
 }
@@ -832,33 +443,14 @@ function PaginationFooter({
   loading: boolean;
   onLoadMore: () => void | Promise<void>;
 }) {
-  const pct = total && total > 0 ? Math.min(100, Math.round((loaded / total) * 100)) : 100;
-  const label =
-    loading
-      ? 'loading…'
-      : hasMore
-        ? `${loaded}${total != null ? ` / ${total}` : ''}`
-        : total != null
-          ? `${loaded} / ${total} · end`
-          : `${loaded} · end`;
-
   return (
     <div className="cr-conv-footer" data-testid="conversation-list-footer">
-      <span style={{ flexShrink: 0 }}>{label}</span>
-      <span className="cr-conv-footer-progress" aria-hidden>
-        <span className="cr-conv-footer-progress-fill" style={{ transform: `scaleX(${pct / 100})` }} />
-      </span>
-      <button
-        type="button"
-        className="cr-conv-footer-action"
-        disabled={!hasMore || loading}
-        onClick={() => {
-          if (!loading && hasMore) void onLoadMore();
-        }}
-        data-testid="conversation-list-load-more-button"
-      >
-        {hasMore ? 'load more →' : ''}
-      </button>
+      <span>{loading ? 'Loading…' : total != null ? `${loaded} of ${total}` : `${loaded}`}</span>
+      {hasMore && (
+        <button type="button" className="cr-link" disabled={loading} onClick={() => { if (!loading) void onLoadMore(); }} data-testid="conversation-list-load-more-button">
+          Show more
+        </button>
+      )}
     </div>
   );
 }
@@ -918,15 +510,6 @@ function fullProjectLabel(r: SessionInfo): string {
 }
 
 // Search-only helpers ----------------------------------------------------
-
-function scoreLabel(score: number): string {
-  // FTS5 / vector scores live in vastly different ranges, so we just give the
-  // user a magnitude they can compare across the result list rather than a
-  // raw float that looks like noise (e.g. 0.0032).
-  if (score >= 1) return `score ${score.toFixed(2)}`;
-  if (score >= 0.01) return `score ${(score * 100).toFixed(1)}`;
-  return `score ${(score * 1000).toFixed(2)}‰`;
-}
 
 function buildMatchSnippet(
   chunks: Array<{ chunkType: string; text: string; score: number }>,
@@ -990,9 +573,9 @@ function formatTime(iso: string): string {
   const diffDays = Math.floor(diffMs / 86400000);
 
   if (diffMins < 1) return 'just now';
-  if (diffMins < 60) return `${diffMins}m`;
-  if (diffHours < 24) return `${diffHours}h`;
-  if (diffDays < 7) return `${diffDays}d`;
+  if (diffMins < 60) return `${diffMins} min`;
+  if (diffHours < 24) return `${diffHours} h`;
+  if (diffDays < 7) return d.toLocaleDateString(undefined, { weekday: 'short' });
   return d.toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
 }
 
@@ -1070,7 +653,7 @@ function groupByProject(items: SessionInfo[]): Array<{ label: string; items: Ses
   }
   return [...map.entries()]
     .sort((a, b) => b[1].length - a[1].length)
-    .map(([name, group]) => ({ label: `${name} · ${group.length}`, items: group }));
+    .map(([name, group]) => ({ label: `${name} (${group.length})`, items: group }));
 }
 
 function groupByDate(items: SessionInfo[]): Array<{ label: string; items: SessionInfo[] }> {

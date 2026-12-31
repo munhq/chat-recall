@@ -47,6 +47,8 @@ async function mock(page: Page) {
     r.fulfill({ status: 200, contentType: 'application/json', body: '{"found":false}' }));
   await page.route('**/api/tasks**', (r: Route) =>
     r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(REAL) }));
+  await page.route(`**/api/tasks/${CARD.id}`, (r: Route) =>
+    r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ task: CARD, comments: [] }) }));
   await page.route('**/api/tasks/policy', (r: Route) =>
     r.fulfill({
       status: 200, contentType: 'application/json',
@@ -63,12 +65,10 @@ test('a card closed in production shows the change it was closed with', async ({
   await page.goto('/?view=tasks');
 
   // The card is in the Done column, which is open by default.
+  await page.getByTestId(`task-${CARD.id}`).click();
   const card = page.getByTestId(`evidence-${CARD.id}`);
   await expect(card).toBeVisible();
-  await expect(card).toContainText('fixed by');
   await expect(card).toContainText(CARD.doneEvidence.commits[0].slice(0, 7));
-
-  await page.getByTestId(`evidence-toggle-${CARD.id}`).click();
 
   // The recorded diff, rendered from what the closer actually wrote down.
   const shown = page.getByTestId(`recorded-diff-${CARD.id}`);

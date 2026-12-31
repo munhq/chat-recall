@@ -16,12 +16,12 @@ import { test, expect } from '@playwright/test';
 
 /** Views that read the tool filter, the project tree, both, or neither. */
 const VIEWS = [
-  { label: /^Conversations$/,  name: 'Conversations',  tool: true,  project: true,  extra: null as RegExp | null },
-  { label: /^Projects$/,       name: 'Projects',       tool: true,  project: true,  extra: null },
-  { label: /^Decisions$/,      name: 'Decisions',      tool: false, project: true,  extra: null },
-  { label: /^Skills & tools$/, name: 'Skills & tools', tool: true,  project: false, extra: /^Skills$/ },
-  { label: /^Tasks$/,          name: 'Tasks',          tool: false, project: false, extra: null },
-  { label: /^Security$/,       name: 'Security',       tool: false, project: false, extra: null },
+  { label: /^History$/,        name: 'History',        tool: true,  project: true },
+  { label: /^Projects$/,       name: 'Projects',       tool: true,  project: true },
+  { label: /^Decisions$/,      name: 'Decisions',      tool: false, project: false },
+  { label: /^Skills & tools$/, name: 'Skills & tools', tool: false, project: false },
+  { label: /^Tasks$/,          name: 'Tasks',          tool: false, project: false },
+  { label: /^Security$/,       name: 'Security',       tool: false, project: false },
 ];
 
 for (const view of VIEWS) {
@@ -46,14 +46,6 @@ for (const view of VIEWS) {
     if (view.project) await expect(allProjects).toBeVisible({ timeout: 10_000 });
     else await expect(allProjects).toHaveCount(0);
 
-    if (view.extra) {
-      // Scope to the section HEADING. The grouping means a heading and a row can
-      // carry the same word — "Skills" is both the group and a type inside it —
-      // so a bare text match is ambiguous by design rather than by accident.
-      await expect(sidebar.locator('.cr-sidebar-section-label', { hasText: view.extra }))
-        .toBeVisible({ timeout: 10_000 });
-    }
-
     // No horizontal duplicate Tool-filter chip rows in the main pane.
     for (const stale of ['memory-tool-filter', 'toolkit-tool-filter', 'insights-tool-filter']) {
       await expect(page.getByTestId(stale)).toHaveCount(0);
@@ -68,53 +60,36 @@ test('the rail holds the primary destinations, and Memory Hub is not one of them
   for (const id of ['home', 'decisions', 'search', 'projects', 'tasks', 'toolkit', 'security']) {
     await expect(sidebar.getByTestId(`nav-${id}`)).toBeVisible({ timeout: 10_000 });
   }
-  // Dissolved into Decisions (the graph) and Conversations (the note corpus).
+  // The notes are a part of History.
   await expect(sidebar.getByTestId('nav-memory')).toHaveCount(0);
-  // Demoted to the footer chip; the page and its deep link both survive.
-  await expect(sidebar.getByTestId('nav-health')).toHaveCount(0);
+  await expect(sidebar.getByTestId('nav-health')).toBeVisible();
   await expect(sidebar.getByTestId('sync-chip')).toBeVisible({ timeout: 10_000 });
 });
 
-test('?view=memory lands on Conversations rather than snapping home', async ({ page }) => {
+test('?view=memory opens History', async ({ page }) => {
   await page.goto('/?view=memory');
   await page.waitForLoadState('networkidle');
   await expect(page.getByTestId('project-sidebar').getByTestId('nav-search'))
     .toHaveAttribute('aria-current', 'page', { timeout: 10_000 });
 });
 
-test('the note corpus is a facet of Conversations', async ({ page }) => {
+test('the notes are a part of History', async ({ page }) => {
   await page.goto('/');
   await page.waitForLoadState('networkidle');
-  await page.getByRole('button', { name: /^Conversations$/ }).click();
+  await page.getByRole('button', { name: /^History$/ }).click();
   await page.waitForLoadState('networkidle');
   await page.getByRole('button', { name: /^Notes & memory$/ }).click();
   await expect(page.getByTestId('memory-explorer')).toBeVisible({ timeout: 10_000 });
 });
 
-test('clicking Codex in the sidebar from Conversations filters the list', async ({ page }) => {
+test('clicking Codex in the sidebar of History filters the list', async ({ page }) => {
   await page.goto('/');
   await page.waitForLoadState('networkidle');
-  await page.getByRole('button', { name: /^Conversations$/ }).click();
+  await page.getByRole('button', { name: /^History$/ }).click();
   await page.waitForLoadState('networkidle');
 
   const codex = page.getByTestId('project-sidebar').getByTestId('tool-filter-codex');
   await codex.click();
   await page.waitForTimeout(300);
-  await expect(codex).toHaveAttribute('aria-current', 'true');
-});
-
-test('Skills & tools groups its type rows into Skills and Connections', async ({ page }) => {
-  await page.goto('/');
-  await page.waitForLoadState('networkidle');
-  await page.getByRole('button', { name: /^Skills & tools$/ }).click();
-  await page.waitForLoadState('networkidle');
-  const sidebar = page.getByTestId('project-sidebar');
-  // Six rows under one heading is past the limit for one decision point, and
-  // the six are two kinds of thing: work you author, and wiring to something else.
-  await expect(sidebar.locator('.cr-sidebar-section-label', { hasText: /^Skills$/ }))
-    .toBeVisible({ timeout: 10_000 });
-  await expect(sidebar.locator('.cr-sidebar-section-label', { hasText: /^Connections$/ }))
-    .toBeVisible({ timeout: 10_000 });
-  await expect(sidebar.getByTestId('toolkit-type-skill')).toBeVisible({ timeout: 10_000 });
-  await expect(sidebar.getByTestId('toolkit-type-mcp')).toBeVisible({ timeout: 10_000 });
+  await expect(codex).toHaveAttribute('aria-pressed', 'true');
 });

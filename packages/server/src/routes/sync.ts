@@ -36,6 +36,7 @@
  * index and the fallback view.
  */
 
+import { excludedKinds } from '../util/sync-kinds.js';
 import { parseUsageUpload, writeUsage } from '../data/token-usage.js';
 import express from 'express';
 import { tombstoneBatchTooLarge, TombstoneBatchRefused, splitTombstoned } from './tombstone-guard.js';
@@ -928,7 +929,9 @@ router.post('/', async (req, res) => {
   const agent = who.agent;
 
   const conversations = arr<SyncConversation>(req.body?.conversations);
-  const items = arr<SyncItem>(req.body?.items);
+  const sentItems = arr<SyncItem>(req.body?.items);
+  const offKinds = sentItems.length ? await excludedKinds(agent.tenant) : null;
+  const items = offKinds?.size ? sentItems.filter((i) => !(offKinds as ReadonlySet<string>).has(i.source_type)) : sentItems;
   const links = arr<SyncLink>(req.body?.links);
   const findings = arr<SyncFinding>(req.body?.findings);
   const derived = arr<SyncDerived>(req.body?.derived);

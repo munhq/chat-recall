@@ -143,3 +143,19 @@ export async function describeSessions(tenant: string, ids: string[]): Promise<M
      WHERE m.tenant = $1 AND m.source_type = 'session' AND m.id = ANY($2::text[])`, [tenant, ids]);
   return new Map((r.rows as Array<{ id: string; title: string; project: string }>).map((x) => [x.id, { title: x.title, project: x.project }]));
 }
+
+/**
+ * The project of each session that the viewer can open. One index holds the first list, so 10,000 sessions take one
+ * pass over it, and the answer has one row for each project. The second list is the sessions that have a folder only.
+ */
+export async function projectsOfSessions(tenant: string): Promise<Map<string, string>> {
+  const r = await tenantQuery(await openPgPool(), tenant, `
+    SELECT project_id AS project, string_agg(id, E'\\n') AS ids FROM memory_metadata
+     WHERE tenant = $1 AND source_type = 'session' AND project_id <> '' GROUP BY project_id
+    UNION ALL
+    SELECT project_path, string_agg(id, E'\\n') FROM memory_metadata
+     WHERE tenant = $1 AND source_type = 'session' AND project_id = '' AND project_path <> '' GROUP BY project_path`, [tenant]);
+  const out = new Map<string, string>();
+  for (const { project, ids } of r.rows as Array<{ project: string; ids: string }>) for (const id of ids.split('\n')) out.set(id, project);
+  return out;
+}

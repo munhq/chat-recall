@@ -30,6 +30,7 @@
  * findings/dismissals/custom-rules are NOT shipped by the collector — the
  * server owns them.
  */
+import { syncKindsOf, type SyncKind } from '@chat-recall/engine/core/sync-kinds.js';
 import { join, dirname, basename } from 'node:path';
 import { reclaimCgroup, releaseMemory, shouldPause, startBudget, usedMb } from './memory-guard.js';
 import { isPersonMessage } from '@chat-recall/engine/core/claude-prompt-origin.js';
@@ -438,10 +439,10 @@ export function _resetTenantSecurityConfigCache(): void {
 //                  upload under rules we cannot see.
 //
 // Refusing is recoverable — the user re-runs — while uploading is not.
-interface TenantSyncConfig { excludeTools: string[]; excludeProjects: string[]; excludeSources: string[]; approveSources: string[] }
+interface TenantSyncConfig { excludeTools: string[]; excludeProjects: string[]; excludeSources: string[]; approveSources: string[]; excludeKinds?: SyncKind[] }
 const _syncConfigCache = new Map<string, { fetchedAt: number; config: TenantSyncConfig }>();
 
-const EMPTY_SYNC_CONFIG: TenantSyncConfig = { excludeTools: [], excludeProjects: [], excludeSources: [], approveSources: [] };
+const EMPTY_SYNC_CONFIG: TenantSyncConfig = { excludeTools: [], excludeProjects: [], excludeSources: [], approveSources: [], excludeKinds: [] };
 
 /** Where the last successfully fetched rule set is kept, per server. A CLI
  *  invocation is a new process, so an in-memory cache alone would leave the
@@ -507,6 +508,7 @@ async function fetchTenantSyncConfig(cred: Credentials): Promise<TenantSyncConfi
       // sending a path cannot make this collector read it.
       excludeSources: Array.isArray(body.excludeSources) ? body.excludeSources.filter((x): x is string => typeof x === 'string') : [],
       approveSources: Array.isArray(body.approveSources) ? body.approveSources.filter((x): x is string => typeof x === 'string') : [],
+      excludeKinds: syncKindsOf(body.excludeKinds),
     };
     const applied = installSourceExclusions(config.excludeSources);
     if (applied.excluded > 0) {
@@ -589,6 +591,11 @@ function isSyncRulesRefusal(err: unknown): boolean {
 /** Stable-ish machine label for the dashboard's per-device grouping. */
 function deviceLabel(): string {
   try { return hostname(); } catch { return 'unknown'; }
+}
+
+/** True when the dashboard of this server keeps the kind on the computer. */
+export async function serverExcludesKind(cred: Credentials, kind: SyncKind): Promise<boolean> {
+  return ((await fetchTenantSyncConfig(cred)).excludeKinds ?? []).includes(kind);
 }
 
 export function _resetTenantSyncConfigCache(): void {
@@ -2328,8 +2335,9 @@ const refs = listAvailableBackends().flatMap((b) => {
   // read error can never delete the account's rows.
   const inventory = new Map<string, Set<string>>();
   const inventoryFailed = new Set<string>();
+  const offKinds = new Set<string>(serverCfg.excludeKinds ?? []);
   for (const sourceType of registry.getRegisteredTypes()) {
-    if (sourceType === 'session') continue;
+    if (sourceType === 'session' || offKinds.has(sourceType)) continue;
     if (TOOLKIT_INVENTORY_TYPES.has(sourceType)) inventory.set(sourceType, new Set());
     for (const source of registry.getAll(sourceType)) {
       let discovered: AsyncGenerator<any>;

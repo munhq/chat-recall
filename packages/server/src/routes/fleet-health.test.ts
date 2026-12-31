@@ -55,7 +55,7 @@ describe('each real failure mode surfaces', () => {
       src({ id: 'src_000000000002', decision: 'pending', sessions: 342, path: '/h/.claude-work' }),
     ], NOW);
     // The session COUNT is what makes it actionable rather than a shrug.
-    expect(h.warnings[0]).toBe('1 transcript folder waiting for a decision (342 sessions not being synced)');
+    expect(h.warnings[0]).toBe('1 folder waits for your decision (342 conversations not synced)');
     expect(h.folders.pending).toBe(1);
   });
 
@@ -68,12 +68,12 @@ describe('each real failure mode surfaces', () => {
     // The shape that looks fine in every other view: daemon alive and talking,
     // no data landing.
     const h = classifyDevice(dev(), null, [src({ decision: 'primary' })], NOW);
-    expect(h.warnings.join(' ')).toMatch(/connected but has not stored any sessions/);
+    expect(h.warnings.join(' ')).toMatch(/has not sent any conversation/);
   });
 
   test('a CLI too old to report folders', () => {
     const h = classifyDevice(dev(), act(5), [], NOW);
-    expect(h.warnings.join(' ')).toMatch(/has not reported which transcript folders/);
+    expect(h.warnings.join(' ')).toMatch(/has not said which folders/);
   });
 
   test('a device that never connected says so, and nothing else', () => {
@@ -101,7 +101,7 @@ describe('warnings are scoped to the right device', () => {
       src({ id: 'src_000000000004', decision: 'pending', sessions: 1 }),
       src({ id: 'src_000000000005', decision: 'pending', sessions: 1 }),
     ], NOW);
-    expect(h.warnings[0]).toBe('2 transcript folders waiting for a decision (2 sessions not being synced)');
+    expect(h.warnings[0]).toBe('2 folders wait for your decision (2 conversations not synced)');
   });
 
   test('a pending folder with no sessions yet still warns, without a count', () => {
@@ -109,7 +109,7 @@ describe('warnings are scoped to the right device', () => {
       src({ decision: 'primary' }),
       src({ id: 'src_000000000006', decision: 'pending', sessions: 0 }),
     ], NOW);
-    expect(h.warnings[0]).toBe('1 transcript folder waiting for a decision');
+    expect(h.warnings[0]).toBe('1 folder waits for your decision');
   });
 });
 
@@ -148,8 +148,8 @@ describe('telemetry adds warnings the server cannot see on its own', () => {
     const h = classifyDevice(dev(), act(), [src({ decision: 'primary' })], NOW,
       tel({ breakerTrips: 2 }));
     expect(h.warnings).toHaveLength(1);
-    expect(h.warnings[0]).toContain('stopped trying a sync target 2 times');
-    expect(h.warnings[0]).toContain('not reaching that server');
+    expect(h.warnings[0]).toContain('stopped sending to a server 2 times');
+    expect(h.warnings[0]).toContain('misses the new conversations');
   });
 
   // The one that would have caught the client-4-vs-server-2 mismatch without
@@ -157,20 +157,20 @@ describe('telemetry adds warnings the server cannot see on its own', () => {
   test('rate limiting is surfaced as a slowness cause, not a generic failure', () => {
     const h = classifyDevice(dev(), act(), [src({ decision: 'primary' })], NOW,
       tel({ failuresByClass: { rate_limited: 3526 } }));
-    expect(h.warnings[0]).toContain('3526 uploads rate-limited');
-    expect(h.warnings[0]).toContain('first sync will take much longer');
+    expect(h.warnings[0]).toContain('3526 uploads slowed down');
+    expect(h.warnings[0]).toContain('first sync takes much longer');
   });
 
   test('auth failures point at the token, which is the actionable cause', () => {
     const h = classifyDevice(dev(), act(), [src({ decision: 'primary' })], NOW,
       tel({ failuresByClass: { auth: 4 } }));
-    expect(h.warnings[0]).toContain('token may be revoked');
+    expect(h.warnings[0]).toContain('not signed in');
   });
 
   test('a refused plain-HTTP target says nothing is arriving', () => {
     const h = classifyDevice(dev(), act(), [src({ decision: 'primary' })], NOW,
       tel({ failuresByClass: { insecure_transport: 1 } }));
-    expect(h.warnings[0]).toContain('plain HTTP');
+    expect(h.warnings[0]).toContain('http://');
   });
 
   // Real case: two 117MB OpenCode sessions on the maintainer's machine. The
@@ -179,16 +179,16 @@ describe('telemetry adds warnings the server cannot see on its own', () => {
   test('oversized sessions name the cost and the size', () => {
     const h = classifyDevice(dev(), act(), [src({ decision: 'primary' })], NOW,
       tel({ oversizedSessions: 2, oversizedWorstMb: 117 }));
-    expect(h.warnings[0]).toContain('2 sessions too large to archive');
-    expect(h.warnings[0]).toContain('117MB');
-    expect(h.warnings[0]).toContain('searchable');
+    expect(h.warnings[0]).toContain('2 conversations too large');
+    expect(h.warnings[0]).toContain('117 MB');
+    expect(h.warnings[0]).toContain('still search them');
   });
 
   test('singular and plural both read correctly', () => {
     const one = classifyDevice(dev(), act(), [src({ decision: 'primary' })], NOW,
       tel({ breakerTrips: 1, oversizedSessions: 1, oversizedWorstMb: 70 }));
     expect(one.warnings.join(' ')).toContain('1 time after');
-    expect(one.warnings.join(' ')).toContain('1 session too large');
+    expect(one.warnings.join(' ')).toContain('1 conversation too large');
   });
 
   // Server-visible and device-visible problems must coexist, ordered with the
@@ -199,7 +199,7 @@ describe('telemetry adds warnings the server cannot see on its own', () => {
       tel({ breakerTrips: 1 }),
     );
     expect(h.warnings[0]).toContain('no contact');
-    expect(h.warnings.some((w) => w.includes('stopped trying'))).toBe(true);
+    expect(h.warnings.some((w) => w.includes('stopped sending'))).toBe(true);
   });
 
   test('a zero count is never reported as a problem', () => {
@@ -224,18 +224,18 @@ describe('telemetry adds warnings the server cannot see on its own', () => {
     const h = classifyDevice(dev(), act(), [src({ decision: 'primary' })], NOW,
       tel({ failuresByClass: { payment_required: 270 } }));
     expect(h.warnings).toHaveLength(1);
-    expect(h.warnings[0]).toContain('270 uploads refused for billing');
+    expect(h.warnings[0]).toContain('270 uploads refused by the limit of the plan');
     expect(h.warnings[0]).toContain('paused');
     // And it must NOT claim a transport problem it does not have.
-    expect(h.warnings[0]).not.toContain('plain HTTP');
+    expect(h.warnings[0]).not.toContain('http://');
   });
 
   test('a class nobody wrote a sentence for is still visible', () => {
     const h = classifyDevice(dev(), act(), [src({ decision: 'primary' })], NOW,
       tel({ failuresByClass: { refused: 72, dns: 1 } }));
     expect(h.warnings).toHaveLength(1);
-    expect(h.warnings[0]).toContain('72× refused');
-    expect(h.warnings[0]).toContain('1× dns');
+    expect(h.warnings[0]).toContain('no server answered, 72 times');
+    expect(h.warnings[0]).toContain('the server name was not found, 1 time');
   });
 
   // A dead box in your own study and an unreachable hosted service are the same
@@ -243,8 +243,8 @@ describe('telemetry adds warnings the server cannot see on its own', () => {
   test('an all-private failure names the network it is on', () => {
     const lan = classifyDevice(dev(), act(), [src({ decision: 'primary' })], NOW,
       tel({ breakerTrips: 3, breakerTripsAllLocal: true, worstFailureStreak: 109 }));
-    expect(lan.warnings[0]).toContain('a sync target on your own network');
-    expect(lan.warnings[0]).toContain('109 consecutive failures');
+    expect(lan.warnings[0]).toContain('a server on your own network');
+    expect(lan.warnings[0]).toContain('up to 109 in a row');
 
     const wan = classifyDevice(dev(), act(), [src({ decision: 'primary' })], NOW,
       tel({ breakerTrips: 3, breakerTripsAllLocal: false }));
@@ -254,8 +254,8 @@ describe('telemetry adds warnings the server cannot see on its own', () => {
   test('a device that cannot update itself says so', () => {
     const h = classifyDevice(dev(), act(), [src({ decision: 'primary' })], NOW,
       tel({ autoUpdateProblems: 7 }));
-    expect(h.warnings[0]).toContain('self-update did not run 7 times');
-    expect(h.warnings[0]).toContain('cannot pick up fixes');
+    expect(h.warnings[0]).toContain('could not update itself 7 times');
+    expect(h.warnings[0]).toContain('chat-recall update');
   });
 });
 
@@ -272,7 +272,7 @@ describe('a device behind the server it syncs to', () => {
     const h = classifyDevice(dev({ cliVersion: '0.5.24' }), act(), [src({ decision: 'primary' })], NOW,
       undefined, '0.5.30');
     expect(h.warnings).toHaveLength(1);
-    expect(h.warnings[0]).toContain('on CLI 0.5.24 while this server ships 0.5.30');
+    expect(h.warnings[0]).toContain('runs version 0.5.24. The current version is 0.5.30');
   });
 
   test('a current device is not warned', () => {
@@ -316,7 +316,7 @@ describe('a server with no event store', () => {
     classifyDevice(dev(), act(), [src({ decision: 'primary' })], NOW, undefined, null, s).warnings;
 
   test('names the last failure of the device', () => {
-    expect(warningsOf(state)).toEqual(['last problem this device reported: breaker trip (dns), 3 hours ago']);
+    expect(warningsOf(state)).toEqual(['last problem, 3 hours ago: the server name was not found']);
   });
 
   test('a failure from before the window is no warning', () => {

@@ -80,6 +80,16 @@ describe('server-side sync rules under failure', () => {
     } finally { restore(); }
   });
 
+  test('the kinds that the dashboard turned off reach the collector', async () => {
+    const restore = stubFetch((url) => (url.includes('/sources') ? { status: 200 } : { status: 200, body: { ...RULES, excludeKinds: ['code', 'paste', 'session'] } }));
+    try {
+      const { serverExcludesKind } = await loadClient();
+      const cred = { serverUrl: 'http://kinds', token: 't' };
+      expect(await serverExcludesKind(cred, 'code')).toBe(true);
+      expect(await serverExcludesKind(cred, 'plan')).toBe(false);
+    } finally { restore(); }
+  });
+
   test('a success is remembered ON DISK, so the next PROCESS can fall back to it', async () => {
     const restore = stubFetch((url) => (url.includes('/api/sync-config/sources')
       ? { status: 200 }

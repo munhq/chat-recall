@@ -328,21 +328,21 @@ describe('cross-device pull: global instructions, skill aux files, fromDevice an
 
     const rows: RemoteArtifactRow[] = [
       row('claude_md', 'CLAUDE.md', {
-        tool: 'claude', filename: 'CLAUDE.md', scope: 'user', syncedDeviceId: 'adi-pc',
+        tool: 'claude', filename: 'CLAUDE.md', scope: 'user', syncedDeviceId: 'desktop',
         body: '# PC Claude Rules\nUse desk.',
       }),
       row('claude_md', 'GEMINI.md', {
-        tool: 'agy', filename: 'GEMINI.md', scope: 'user', syncedDeviceId: 'adi-pc',
+        tool: 'agy', filename: 'GEMINI.md', scope: 'user', syncedDeviceId: 'desktop',
         body: '# PC Gemini Rules\nPrefer short answers.',
       }),
       row('claude_md', 'CLAUDE.md - some-repo', {
-        tool: 'claude', filename: 'CLAUDE.md', scope: 'project', syncedDeviceId: 'adi-pc',
+        tool: 'claude', filename: 'CLAUDE.md', scope: 'project', syncedDeviceId: 'desktop',
         body: '# Repo specific rules',
       }),
     ];
 
     const report = executePull(rows, {
-      fromDevice: 'adi-pc',
+      fromDevice: 'desktop',
       types: ['instructions'],
       installedOnly: true,
     });
@@ -370,11 +370,11 @@ describe('cross-device pull: global instructions, skill aux files, fromDevice an
     expect(installedTargetTools()).toEqual(['claude']);
 
     const rows: RemoteArtifactRow[] = [
-      row('skill', 'from-pc', { skillName: 'from-pc', tool: 'claude', syncedDeviceId: 'adi-pc', body: '# PC Skill' }),
+      row('skill', 'from-pc', { skillName: 'from-pc', tool: 'claude', syncedDeviceId: 'desktop', body: '# PC Skill' }),
       row('skill', 'from-other', { skillName: 'from-other', tool: 'claude', syncedDeviceId: 'other-mac', body: '# Other Skill' }),
     ];
 
-    const report = executePull(rows, { fromDevice: 'adi-pc', types: ['skill'], installedOnly: true });
+    const report = executePull(rows, { fromDevice: 'desktop', types: ['skill'], installedOnly: true });
     expect(report.outcomes).toHaveLength(1);
     expect(report.outcomes[0]).toMatchObject({ type: 'skill', name: 'from-pc', tool: 'claude', status: 'written' });
     expect(existsSync(join(tmpHome, '.claude', 'skills', 'from-pc', 'SKILL.md'))).toBe(true);
@@ -388,7 +388,7 @@ describe('cross-device pull: global instructions, skill aux files, fromDevice an
       row('skill', 'intent', {
         skillName: 'intent',
         tool: 'claude',
-        syncedDeviceId: 'adi-pc',
+        syncedDeviceId: 'desktop',
         body: '---\nname: intent\n---\nMain body',
         files: {
           'references/spec.md': '# Spec details',

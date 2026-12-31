@@ -80,7 +80,15 @@ interface Node { id: string; name: string; totalCount: number; lastMtime?: numbe
       await local('local-2', '/home/user/code/new-name', 20);
       await local('local-3', '', 300);
     }));
-    await client.query('VACUUM ANALYZE memory_metadata');
+    // VACUUM leaves a page out while a transaction of another test file is older than its rows, and each
+    // row of such a page costs a read of the table. On 2026-12-31 that gave 910 blocks.
+    for (;;) {
+      await client.query('VACUUM ANALYZE memory_metadata');
+      const { rows } = await client.query(
+        `SELECT relallvisible >= 0.9 * relpages AS visible FROM pg_class WHERE oid = 'memory_metadata'::regclass`);
+      if (rows[0].visible) break;
+      await new Promise((done) => setTimeout(done, 100));
+    }
   }, 60_000);
 
   afterAll(async () => {

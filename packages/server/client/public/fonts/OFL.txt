@@ -7,12 +7,10 @@ style-src and font-src at 'self'. See ../../scripts/sync-fonts.mjs.
 
 Copyright holders, per family:
 
-  Hanken Grotesk  Copyright 2021 The Hanken Grotesk Project Authors
-                  https://github.com/marcologous/hanken-grotesk
+  Figtree         Copyright 2022 The Figtree Project Authors
+                  https://github.com/erikdkennedy/figtree
   JetBrains Mono  Copyright 2020 The JetBrains Mono Project Authors
                   https://github.com/JetBrains/JetBrainsMono
-  Martian Mono    Copyright 2022 The Martian Mono Project Authors
-                  https://github.com/evilmartians/mono
 
 The full licence text follows.
 

@@ -412,6 +412,7 @@
           "DELETE /api/code/projects/:id",
           "DELETE /api/conversations/:id",
           "DELETE /api/ledgers/team-installs",
+          "DELETE /api/me",
           "DELETE /api/secrets/rules/:id",
           "DELETE /api/shares",
           "DELETE /api/team/:teamId/artifacts/:artifactId",
@@ -697,6 +698,7 @@
           "POST /api/sync/raw-upload/keys",
           "POST /api/sync/usage",
           "GET /api/usage",
+          "GET /api/usage/tasks",
           "POST /api/live-sessions/stopped"
         ]
       },
@@ -738,6 +740,7 @@
         "reason": "Each read opens its own transaction of four statements (#80)"
       },
       "DELETE /api/ledgers/team-installs": {},
+      "DELETE /api/me": {},
       "DELETE /api/secrets/rules/:id": {},
       "DELETE /api/shares": {},
       "DELETE /api/team/:teamId/artifacts/:artifactId": {},
@@ -1428,6 +1431,7 @@
       "POST /api/sync/raw-upload/keys": {},
       "POST /api/sync/usage": {},
       "GET /api/usage": {},
+      "GET /api/usage/tasks": {},
       "POST /api/live-sessions/stopped": {}
     }
   }

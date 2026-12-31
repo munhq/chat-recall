@@ -16,7 +16,7 @@ import { randomUUID } from 'node:crypto';
 import express from 'express';
 import request from 'supertest';
 import pg from 'pg';
-import { closePgPools } from '@chat-recall/engine/core/store/pg-pool.js';
+import { closePgPools, openPgPool, tenantQuery } from '@chat-recall/engine/core/store/pg-pool.js';
 import { createControlPlane, type ControlPlane } from '@chat-recall/engine/core/store/control-plane.js';
 import { pgAdminUrl, pgTestUrl } from '@chat-recall/engine/test-support/pg-urls.js';
 import { job } from '../data/rules.js';
@@ -135,6 +135,30 @@ describe.skipIf(!url)('GET /api/me (postgres, better-auth)', () => {
     expect(res.status).toBe(200);
     expect(res.body).toMatchObject({ isOperator: true, teams: [], firstRecallAt: null });
     expect(sent, sent.join('\n')).toHaveLength(3);
+  });
+
+  test('a person deletes their account, with the rows of their workspace and their sessions', async () => {
+    const email = `leaver-${run}@example.com`;
+    await job('test', async () => {
+      const { hashPassword } = await import('better-auth/crypto');
+      const internal = (await __auth().$context).internalAdapter;
+      const user = await internal.createUser({ email, emailVerified: true, name: email }, { method: 'admin' } as never);
+      await internal.linkAccount({ userId: user.id, providerId: 'credential', accountId: user.id, password: await hashPassword(PASSWORD) });
+      await passwordSession(email, PASSWORD);
+      const { slug } = await cp.createTeam('Leaver', user.id, email);
+      const pool = await openPgPool();
+      const rows = async (tenant: string) => Number((await tenantQuery(pool, tenant, 'SELECT count(*) AS n FROM kv_store WHERE tenant = $1', [tenant])).rows[0].n);
+      for (const tenant of [slug, slugs[0]]) {
+        await tenantQuery(pool, tenant, `INSERT INTO kv_store (tenant, scope, key, value, updated_at) VALUES ($1, 'test', 'k', 'v', 0)`, [tenant]);
+      }
+      expect(await cp.deleteAccount(email, user.id)).toMatchObject({ deleted: false, tenants: [slug] });
+      expect(await cp.deleteTenant(slug)).toBe(true);
+      expect([await rows(slug), await rows(slugs[0])]).toEqual([0, 1]);
+      expect(await cp.deleteAccount(email, user.id)).toEqual({ deleted: true });
+      const left = await pool.query(`SELECT (SELECT count(*) FROM "user" WHERE id = $1) + (SELECT count(*) FROM "session" WHERE "userId" = $1) + (SELECT count(*) FROM "account" WHERE "userId" = $1) AS n`, [user.id]);
+      expect(Number(left.rows[0].n)).toBe(0);
+    });
+    expect((await me(MEMBER)).status).toBe(200);
   });
 
   test('a request with no live session gets 401', async () => {

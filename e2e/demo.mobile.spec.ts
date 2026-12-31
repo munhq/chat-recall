@@ -90,12 +90,12 @@ test.describe('the demo session on a phone', () => {
     await page.click('[data-testid="open-mobile-menu"]');
     await page.click('[data-testid="nav-tasks"]');
 
-    const field = page.getByPlaceholder('New task…');
+    const field = page.getByLabel('New task');
     await expect(field).toBeVisible({ timeout: 30_000 });
     await field.fill('A task the demo must refuse');
-    await page.getByRole('button', { name: 'Add', exact: true }).click();
+    await page.getByRole('button', { name: 'Add task', exact: true }).click();
 
-    const err = page.locator('.tt-err');
+    const err = page.locator('.cr-task-new [role="alert"]');
     await expect(err).toBeVisible({ timeout: 15_000 });
     await expect(err).toContainText('This is the demo');
 

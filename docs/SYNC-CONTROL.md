@@ -27,7 +27,7 @@ chat-recall exclude tool cursor
 ```
 
 A project rule matches a part of the project path. The tool names are `claude`,
-`gemini`, `codex`, `opencode`, `agy`, `cursor`, `hermes` and `pi`.
+`codex`, `opencode`, `agy` (Antigravity), `cursor`, `hermes` and `pi`.
 
 `chat-recall exclude` lists the rules, and `chat-recall exclude remove <value>`
 removes one. An agent can add a project rule with `recall_exclude_path`, but it

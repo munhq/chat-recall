@@ -2719,7 +2719,7 @@ toolkit
   .command('pull')
   .description('Install artifacts this device is missing, from the server (cross-device setup)')
   .option('--types <list>', 'comma-separated subset: skill,mcp,command,agent,instructions')
-  .option('--from-device <id>', 'pull only artifacts uploaded by this source device (e.g. adi-pc)')
+  .option('--from-device <id>', 'pull only artifacts uploaded by this source device (e.g. desktop)')
   .option('--tools <list>', 'comma-separated target tools (defaults to tools installed on this machine)')
   .option('--all-tools', 'install into every supported tool even if not installed here')
   .option('--dry-run', 'report what would change, write nothing')

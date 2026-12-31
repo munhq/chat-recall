@@ -1,30 +1,22 @@
 import { useEffect, useRef, useState } from 'react';
-import { isCloud, logout } from '../services/auth';
+import { getSessionUser, isCloud, logout } from '../services/auth';
 import { getMe } from '../services/api';
 import { Avatar } from './primitives';
 
 /**
- * The top-right avatar, as a menu rather than a link.
- *
- * It used to navigate straight to the Account page and render "name="User"" — a
- * placeholder that never said who was signed in — and there was no sign-out
- * control anywhere in the app at all.
- *
- * Top-right is the convention when an app HAS a header bar, which this one does.
- * A first attempt put a user chip at the bottom of the sidebar (the Linear /
- * Supabase pattern); that is right for a shell with no header, and here it just
- * duplicated this button in a second place. One location, this one.
- *
- * Outside cloud mode there is no session, so this stays a plain avatar with
- * nothing to open.
+ * The avatar at the top right. In the hosted edition it opens a menu with the
+ * account and the sign-out. A self-hosted server has no session to end, so
+ * there it is a plain link to Account.
  */
 export default function UserMenu({ onAccount }: { onAccount: () => void }) {
   const [email, setEmail] = useState<string | null>(null);
+  const [name, setName] = useState('');
   const [open, setOpen] = useState(false);
   const boxRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     if (!isCloud()) return;
+    void getSessionUser().then((s) => setName(s?.name ?? ''));
     void getMe().then((me) => setEmail(me.user?.email ?? null)).catch(() => {});
   }, []);
 
@@ -42,13 +34,11 @@ export default function UserMenu({ onAccount }: { onAccount: () => void }) {
     };
   }, [open]);
 
-  // Local mode: an avatar, no menu — there is no session to end and no identity
-  // to show, so a chevron would promise something that is not there.
   if (!isCloud()) {
     return (
-      <div className="cr-topbar-avatar" style={{ marginLeft: 4 }}>
-        <Avatar name="User" size={28} />
-      </div>
+      <button type="button" className="cr-iconbtn cr-topbar-avatar" onClick={onAccount} aria-label="Account" title="Account" style={{ width: 40, height: 40 }}>
+        <Avatar name="User" size={34} />
+      </button>
     );
   }
 
@@ -56,17 +46,15 @@ export default function UserMenu({ onAccount }: { onAccount: () => void }) {
     <div ref={boxRef} className="cr-usermenu" data-testid="user-menu">
       <style>{MENU_CSS}</style>
       <button
-        className="cr-topbar-avatar cr-usermenu-trigger"
+        className="cr-iconbtn cr-topbar-avatar cr-usermenu-trigger"
         onClick={() => setOpen((v) => !v)}
         aria-haspopup="menu"
         aria-expanded={open}
         title={email || 'Account'}
-        aria-label={email ? `Account — ${email}` : 'Account'}
+        aria-label={email ? `Account of ${email}` : 'Account'}
         data-testid="user-menu-trigger"
       >
-        {/* Avatar keys off the address, so the initial is the user's rather than
-            a literal "U" from the placeholder name it used before. */}
-        <Avatar name={email || 'User'} size={28} />
+        <Avatar name={name || email || 'User'} size={34} />
       </button>
 
       {open && (
@@ -79,7 +67,7 @@ export default function UserMenu({ onAccount }: { onAccount: () => void }) {
             onClick={() => { setOpen(false); onAccount(); }}
             data-testid="user-menu-account"
           >
-            Account &amp; devices
+            Account
           </button>
           <button
             type="button"
@@ -97,30 +85,14 @@ export default function UserMenu({ onAccount }: { onAccount: () => void }) {
 }
 
 const MENU_CSS = `
-.cr-usermenu { position: relative; margin-left: 4px; display: inline-flex; }
-.cr-usermenu-trigger { background: none; border: none; cursor: pointer; padding: 0;
-  border-radius: 50%; display: inline-flex; }
-.cr-usermenu-trigger:focus-visible { outline: none; box-shadow: var(--cr-focus-ring); }
-
-/* Anchored to the RIGHT edge: the trigger is the last item in the header, so a
-   left-anchored menu would run off the viewport on a narrow window. */
-.cr-usermenu-pop { position: absolute; top: calc(100% + 8px); right: 0; min-width: 216px;
-  background: var(--cr-ink-1); border: var(--cr-frame-w) solid var(--cr-frame);
-  border-radius: var(--cr-radius-md); padding: 4px;
-  border: var(--cr-frame-w) solid var(--cr-frame); z-index: 60; }
-
-/* min-width:0 + ellipsis: addresses are long and this box must not grow to fit
-   one. The full value is in the trigger's title attribute. */
-.cr-usermenu-who { padding: 8px 10px 9px; margin-bottom: 4px;
-  border-bottom: 1px solid var(--cr-line-1);
-  font-size: 12px; color: var(--cr-fg-2); min-width: 0;
+.cr-usermenu { position: relative; display: inline-flex; }
+.cr-usermenu-trigger { width: 40px; height: 40px; }
+.cr-usermenu-pop { position: absolute; top: calc(100% + 8px); right: 0; width: 260px; z-index: 60;
+  background: var(--cr-ink-1); border-radius: var(--cr-radius-lg); padding: 8px; box-shadow: var(--cr-float); }
+.cr-usermenu-who { padding: 8px 12px 10px; font-size: 14px; color: var(--cr-fg-3);
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-
-.cr-usermenu-item { display: block; width: 100%; text-align: left;
-  padding: 9px 10px; min-height: 38px; background: transparent; border: none;
-  border-radius: var(--cr-radius-sm); color: var(--cr-fg-1);
-  font: inherit; font-size: 13px; cursor: pointer; }
-.cr-usermenu-item:hover { background: var(--cr-ink-3); }
-.cr-usermenu-item:focus-visible { outline: none; box-shadow: var(--cr-focus-ring); }
+.cr-usermenu-item { display: block; width: 100%; min-height: 44px; padding: 0 12px; text-align: left; border: 0;
+  border-radius: var(--cr-radius-sm); background: none; color: var(--cr-fg-1); font-size: 15px; font-weight: 550; cursor: pointer; }
+.cr-usermenu-item:hover { background: var(--cr-ink-2); }
 .cr-usermenu-item.danger { color: var(--cr-err-500); }
 `;

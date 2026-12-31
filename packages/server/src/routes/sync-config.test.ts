@@ -40,7 +40,7 @@ describe('/api/sync-config', () => {
 
     const empty = await request(app).get('/api/sync-config');
     expect(empty.status).toBe(200);
-    expect(empty.body).toEqual({ excludeTools: [], excludeProjects: [], excludeSources: [], approveSources: [] });
+    expect(empty.body).toEqual({ excludeTools: [], excludeProjects: [], excludeSources: [], approveSources: [], excludeKinds: [] });
 
     const saved = await request(app).post('/api/sync-config').send({
       excludeTools: ['gemini', 'gemini'],
@@ -48,10 +48,20 @@ describe('/api/sync-config', () => {
       junk: 'ignored',
     });
     expect(saved.status).toBe(200);
-    expect(saved.body).toEqual({ excludeTools: ['gemini'], excludeProjects: ['/home/x/secret', '.claude-pr-bot'], excludeSources: [], approveSources: [] });
+    expect(saved.body).toEqual({ excludeTools: ['gemini'], excludeProjects: ['/home/x/secret', '.claude-pr-bot'], excludeSources: [], approveSources: [], excludeKinds: [] });
 
     const read = await request(app).get('/api/sync-config');
-    expect(read.body).toEqual({ excludeTools: ['gemini'], excludeProjects: ['/home/x/secret', '.claude-pr-bot'], excludeSources: [], approveSources: [] });
+    expect(read.body).toEqual({ excludeTools: ['gemini'], excludeProjects: ['/home/x/secret', '.claude-pr-bot'], excludeSources: [], approveSources: [], excludeKinds: [] });
+  });
+
+  test('a kind of data is saved, read by the upload routes at once, and an unknown one is refused', async () => {
+    const { excludedKinds } = await import('../util/sync-kinds.js');
+    const app = await makeApp('kinds');
+    expect([...await excludedKinds('kinds')]).toEqual([]);
+    const saved = await request(app).post('/api/sync-config').send({ excludeKinds: ['paste', 'code', 'paste'] });
+    expect(saved.body.excludeKinds).toEqual(['paste', 'code']);
+    expect([...await excludedKinds('kinds')]).toEqual(['paste', 'code']);
+    expect((await request(app).post('/api/sync-config').send({ excludeKinds: ['session'] })).status).toBe(400);
   });
 
   test('invalid tool name → 400; nothing persisted', async () => {
@@ -59,13 +69,13 @@ describe('/api/sync-config', () => {
     const bad = await request(app).post('/api/sync-config').send({ excludeTools: ['copilot'], excludeProjects: [] });
     expect(bad.status).toBe(400);
     const read = await request(app).get('/api/sync-config');
-    expect(read.body).toEqual({ excludeTools: [], excludeProjects: [], excludeSources: [], approveSources: [] });
+    expect(read.body).toEqual({ excludeTools: [], excludeProjects: [], excludeSources: [], approveSources: [], excludeKinds: [] });
   });
 
   test('tenant isolation: t1 rules invisible to t3; no tenant → 401', async () => {
     const t3 = await makeApp('t3');
     const read = await request(t3).get('/api/sync-config');
-    expect(read.body).toEqual({ excludeTools: [], excludeProjects: [], excludeSources: [], approveSources: [] });
+    expect(read.body).toEqual({ excludeTools: [], excludeProjects: [], excludeSources: [], approveSources: [], excludeKinds: [] });
 
     const anon = await makeApp();
     expect((await request(anon).get('/api/sync-config')).status).toBe(401);

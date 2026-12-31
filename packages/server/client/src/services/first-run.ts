@@ -47,16 +47,16 @@ export function deriveFirstRun(input: FirstRunInput): FirstRunItem[] {
   return [
     {
       key: 'machine',
-      title: 'Machine connected',
+      title: 'Computer connected',
       state: done(devices.length > 0),
-      value: devices.length > 0 ? devices.join(', ') : 'no device yet',
+      value: devices.length > 0 ? devices.join(', ') : 'no computer yet',
       command: 'npx chat-recall init',
     },
     {
       key: 'sessions',
-      title: 'Sessions synced',
+      title: 'Conversations synced',
       state: done(input.sessions > 0),
-      value: input.sessions > 0 ? `${input.sessions} synced` : 'no sessions yet',
+      value: input.sessions > 0 ? `${input.sessions} synced` : 'no conversations yet',
       command: 'chat-recall sync',
     },
     {

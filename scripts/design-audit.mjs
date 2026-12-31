@@ -40,35 +40,32 @@ const WAIT_MS = Number(process.env.WAIT_MS ?? 20000);
 const QUALITY = Number(process.env.QUALITY ?? 78);
 
 /** A screen is a URL, a marker that proves the screen is up, and optional clicks. */
+const view = (slug, title, wait, more = {}) => ({ slug, title, path: `/?view=${slug}`, wait, ...more });
 const SCREENS = [
-  { slug: 'home', title: 'Home', path: '/?view=home', wait: '[data-testid="week-strip"]' },
-  { slug: 'security', title: 'Security', path: '/?view=security', wait: '[data-testid="account-recs"]' },
-  { slug: 'conversations', title: 'Conversations', path: '/?view=search', wait: '[data-testid="session-item"]' },
+  view('home', 'Home', '[data-testid="week-strip"]'),
+  { ...view('search', 'History', '[data-testid="session-item"]'), slug: 'history' },
   {
     slug: 'conversation', title: 'Conversation', path: '/?view=search',
     wait: '[data-testid="session-item"]', click: '[data-testid="session-item"]',
     then: '[data-testid="conversation-viewer"]',
   },
   {
-    slug: 'notes', title: 'Notes and memory', path: '/?view=search',
+    slug: 'notes', title: 'Notes', path: '/?view=search',
     wait: 'text=Notes & memory', clickText: 'Notes & memory',
     then: '[data-testid="memory-explorer"]',
   },
-  { slug: 'projects', title: 'Projects', path: '/?view=projects', wait: 'text=Active repositories' },
-  {
-    slug: 'project', title: 'Project workspace', path: '/?view=projects',
-    wait: '[data-testid="project-item"]', click: '[data-testid="project-item"]',
-    then: '[title="Back to overview"]', desktopOnly: true,
-  },
-  { slug: 'team', title: 'Team', path: '/?view=team', wait: 'h1:has-text("Team")' },
-  { slug: 'connect', title: 'Connect a machine', path: '/?view=connect', wait: 'text=Paste this token in your terminal' },
-  { slug: 'settings', title: 'Settings', path: '/?view=settings', wait: '[data-testid="settings-dialog"]' },
-  {
-    slug: 'admin', title: 'Admin console', path: '/?view=home',
-    wait: '[data-testid="open-admin"]', click: '[data-testid="open-admin"]',
-    then: 'h2:has-text("Admin Console")',
-  },
-  { slug: 'health', title: 'System health', path: '/?view=home', wait: '[data-testid="sync-chip"]', click: '[data-testid="sync-chip"]', then: 'h1:has-text("System health")', desktopOnly: true },
+  view('projects', 'Projects', '[data-testid="projects"]'),
+  view('tasks', 'Tasks', '[data-testid="tasks-page"]'),
+  view('tokens', 'Tokens', 'h1:has-text("Tokens")'),
+  view('decisions', 'Decisions', '[data-testid="decisions-page"]'),
+  view('security', 'Security', '[data-testid="security-page"]'),
+  view('toolkit', 'Skills and tools', '[data-testid="toolkit-page"]'),
+  view('sessions', 'Live sessions', 'h1:has-text("Live sessions")'),
+  view('team', 'Team', 'h1:has-text("Team")'),
+  view('health', 'Computers', 'h1:has-text("Computers")'),
+  view('settings', 'Settings', 'h1:has-text("Settings")'),
+  view('account', 'Account', 'h1:has-text("Account")'),
+  view('connect', 'Connect a computer', 'h1'),
 ];
 
 const DEVICE_SPECS = {
@@ -163,8 +160,8 @@ function failuresOf(result) {
     const name = s.cls ? `${s.tag}.${String(s.cls).split(/\s+/)[0]}` : s.tag;
     f.push(`text ${s.fs}px ${name} "${s.txt}"`);
   }
-  for (const r of result.audit?.radius ?? []) f.push(`radius ${r.radius}px ${r.where}`);
-  for (const s of result.audit?.shadow ?? []) f.push(`shadow ${s.where}`);
+  for (const r of result.audit?.radius ?? []) f.push(`radius ${r.r} ${r.tag}.${r.cls}`);
+  for (const s of result.audit?.shadow ?? []) f.push(`shadow ${s.tag}.${s.cls}`);
   for (const p of result.audit?.panning ?? []) {
     const name = p.cls ? `${p.tag}.${String(p.cls).split(/\s+/)[0]}` : p.tag;
     f.push(`lost control: pans ${p.over}px ${name}`);
@@ -340,11 +337,11 @@ try {
   SCREENS.splice(0, SCREENS.length, ...previous);
 
   const sheets = [];
-  const phones = new Map(rows.filter((r) => r.device === 'mobile').map((r) => [r.slug, r.image]));
+  const phones = new Map(rows.filter((r) => r.device === 'mobile').map((r) => [`${r.theme}/${r.slug}`, r.image]));
   for (const theme of THEMES) {
     const cells = rows
       .filter((r) => r.theme === theme && r.device === 'desktop')
-      .map((r) => ({ ...r, mobile: phones.get(r.slug) }));
+      .map((r) => ({ ...r, mobile: phones.get(`${r.theme}/${r.slug}`) }));
     if (cells.length) sheets.push(await contactSheet(browser, theme, cells));
   }
 

@@ -106,6 +106,53 @@ router.get('/me', async (req, res) => {
   res.json({ user, isOperator: isOperator(req, user), teams, firstRecallAt, demo: isDemoEmail(user.email) });
 });
 
+/** What a person types to delete their account. The client shows the same words. */
+export const DELETE_ACCOUNT_PHRASE = 'delete my account';
+
+/**
+ * DELETE /api/me — a person deletes their own account and the workspaces that
+ * only they use.
+ *
+ * It needs a browser session: an `Authorization` header is a token of an AI
+ * tool or a computer, and such a caller cannot delete a person. It refuses while
+ * a subscription is active, because the payments continue without the account,
+ * and while other people are in a workspace of this person, because their work is
+ * in it. Every refusal comes before the first delete, and a call that stops
+ * halfway can run again.
+ */
+router.delete('/me', sensitiveLimiter, async (req, res) => {
+  if (req.headers.authorization) return res.status(403).json({ error: 'Sign in with a browser to delete your account.' });
+  const user = await requireUser(req, res);
+  if (!user) return;
+  if (!user.email) return res.status(400).json({ error: 'This account has no email address.' });
+  const typed = typeof req.body?.confirm === 'string' ? req.body.confirm.trim().toLowerCase() : '';
+  if (typed !== DELETE_ACCOUNT_PHRASE) return res.status(400).json({ error: `Type "${DELETE_ACCOUNT_PHRASE}" to confirm.` });
+
+  const cp = await createControlPlane();
+  try {
+    const teams = await cp.listMemberships(user.sub);
+    const owned = teams.filter((t) => t.role === 'owner');
+    for (const t of owned) {
+      if ((await cp.listMembers(t.team_slug)).length > 1) {
+        return res.status(409).json({ code: 'has_members', error: `Other people use the workspace "${t.name}". Write to contact@chatrecall.dev to give it to one of them first.` });
+      }
+      const ent = await cp.getEntitlement(t.team_slug);
+      if (ent?.stripeSubscriptionId && ent.status !== 'canceled' && ent.status !== 'none') {
+        return res.status(409).json({ code: 'has_subscription', error: 'Cancel your subscription first. Then delete the account.' });
+      }
+    }
+    for (const t of teams) {
+      if (t.role !== 'owner') { await cp.removeMember(t.team_slug, user.sub); continue; }
+      // desk: allow Q-PERF-5 row-level security opens one workspace at a time, and a person owns one or two
+      await deleteEvents(await openPgPool(), t.team_slug);
+      await cp.deleteTenant(t.team_slug);
+    }
+    const done = await cp.deleteAccount(user.email, user.sub);
+    if (!done.deleted) return res.status(500).json({ error: 'Your data is deleted, but the account is not. Try again.' });
+    res.json({ ok: true });
+  } finally { await cp.close(); }
+});
+
 router.post('/teams', async (req, res) => {
   const user = await requireUser(req, res);
   if (!user) return;

@@ -140,7 +140,7 @@ export async function startConformantServer(opts: ConformantServerOptions = {}):
         case '/api/sync-config':
           // No server-side exclusions. An empty set here is a real answer, and
           // the collector refuses to sync when it cannot get one at all.
-          return json(200, { excludeTools: [], excludeProjects: [], excludeSources: [], approveSources: [] });
+          return json(200, { excludeTools: [], excludeProjects: [], excludeSources: [], approveSources: [], excludeKinds: [] });
 
         case '/api/sync/raw-upload/keys': {
           if (!opts.objectStorage) return json(501, { error: 'no object storage' });
