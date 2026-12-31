@@ -3,6 +3,9 @@
 All notable changes are tracked here, newest first. Versioning follows [SemVer](https://semver.org).
 
 ## [Unreleased]
+### Fixed
+- **Server: a session whose archive row holds no archive is asked for again** (munhq/chat-recall#94). A restore of the database in November 2026 left out the keys of the archives, and 266 sessions still had a row with a size and no bytes. The server compared a new capture with that row and stored nothing, and each repair pass logged an error for each of them. Such a row now counts as no archive: the pass asks the collector for the session, and the next capture is stored. A write with no bytes and no key is refused.
+- **Demo: the sample conversations show** (munhq/chat-recall#114). The demo account is a member of five workspaces, and the app opened an empty one. The new setting `DEMO_TENANT` names the workspace of the sample.
 
 ## [0.7.98] — 2026-12-31
 ### Added
@@ -11,9 +14,6 @@ All notable changes are tracked here, newest first. Versioning follows [SemVer](
 ### Changed
 - **Server: the list of the stored sessions comes from two indexes** (munhq/chat-recall#117). `GET /api/status/sessions` read the table for each session, and looked for the conversation of each session one at a time. The p95 of the route was 1,434 ms over 6 hours on 2026-12-31, and that look took 1,625 of the 1,647 ms of the slowest request. The index `idx_mm_session_feed` now gives the sessions, and one pass over `idx_content_present` gives the conversations. PostgreSQL now vacuums `memory_metadata` and `content_cache` after 2% of the rows changed, so that the indexes answer without the tables.
 - **Server: the list of recent sessions counts them in one index** (munhq/chat-recall#118). `GET /api/conversations/recent` read one block of a table for each session that it counted, and one for the outcome of each session on the page. The p95 of the route was 781 ms over 6 hours on 2026-12-31. The count now reads the index `idx_mm_session_feed`: 2,400 of 10,000 sessions take 70 blocks, from 883. The outcomes come from `idx_session_outcome_badge`: 200 sessions take 381 blocks, from 1,066. A filter by the name of a project takes the ids of its page from the first index. The first start after the update builds both indexes in the background.
-
-### Fixed
-- **Server: a session whose archive row holds no archive is asked for again** (munhq/chat-recall#94). A restore of the database in November 2026 left out the keys of the archives, and 266 sessions still had a row with a size and no bytes. The server compared a new capture with that row and stored nothing, and each repair pass logged an error for each of them. Such a row now counts as no archive: the pass asks the collector for the session, and the next capture is stored. A write with no bytes and no key is refused.
 
 ## [0.7.97] — 2026-12-31
 ### Fixed

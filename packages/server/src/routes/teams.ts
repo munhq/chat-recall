@@ -33,7 +33,7 @@ import { firstTouchFromCookieHeader, countryFromHeaders } from '@chat-recall/eng
 import { sensitiveLimiter } from '../middleware/rate-limit.js';
 import { featureRequired } from '../util/entitlements.js';
 import { tenantLimits } from '../util/billing.js';
-import { isDemoEmail } from '../auth/demo.js';
+import { isDemoEmail, visibleTeams } from '../auth/demo.js';
 import { openPgPool } from '@chat-recall/engine/core/store/pg-pool.js';
 import { deleteEvents } from '../data/client-events.js';
 import { timingSafeEqual } from 'node:crypto';
@@ -103,7 +103,7 @@ router.get('/me', async (req, res) => {
   // `demo` is derived from the session's address, never from the client: it
   // only decides whether the demo bar renders, and the write guard does not
   // read it at all.
-  res.json({ user, isOperator: isOperator(req, user), teams, firstRecallAt, demo: isDemoEmail(user.email) });
+  res.json({ user, isOperator: isOperator(req, user), teams: visibleTeams(user.email, teams), firstRecallAt, demo: isDemoEmail(user.email) });
 });
 
 /** What a person types to delete their account. The client shows the same words. */

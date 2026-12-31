@@ -26,6 +26,16 @@ export function demoEmail(): string | null {
   return v || null;
 }
 
+/**
+ * The workspaces that a session shows. `DEMO_TENANT` names the one that holds
+ * the sample, and the demo account can be a member of more: the app opens the
+ * first of its list, and an empty one showed "Connect your first computer".
+ */
+export function visibleTeams<T extends { team_slug: string }>(email: string | null | undefined, teams: T[]): T[] {
+  const slug = (process.env.DEMO_TENANT || '').trim();
+  return slug && isDemoEmail(email) ? teams.filter((t) => t.team_slug === slug) : teams;
+}
+
 /** Is the demo configured on this server? */
 export function demoEnabled(): boolean {
   return demoEmail() !== null;
