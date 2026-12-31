@@ -12,7 +12,7 @@ interface TopBarProps {
   enabledViews?: Set<string>;
   query: string;
   setQuery: (q: string) => void;
-  searchRef?: React.RefObject<HTMLInputElement>;
+  searchRef?: React.RefObject<HTMLInputElement | null>;
   onSearch?: (q: string) => void;
   /** Re-fetch the current view's data + freshness (the "Refresh index" button). */
   onRefresh?: () => void;

@@ -7,7 +7,7 @@
  * and no script. This component is local, so the client needs no other private
  * package than the one it has.
  */
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState, type JSX } from 'react';
 import { turnstileSiteKey } from '../services/auth';
 
 interface TurnstileApi {

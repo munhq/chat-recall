@@ -6,8 +6,7 @@
  * argument that the server accepted was missing from the list, so no client sent it.
  * One source cannot drift.
  */
-import type { ZodTypeAny } from 'zod';
-import { zodToJsonSchema } from 'zod-to-json-schema';
+import { z, type ZodTypeAny } from 'zod';
 
 export type InputSchema = { type: 'object'; properties?: Record<string, unknown>; required?: string[] } & Record<string, unknown>;
 
@@ -19,9 +18,7 @@ export type InputSchema = { type: 'object'; properties?: Record<string, unknown>
  * argument it does not know, and a client that sends one must not be refused.
  */
 export function inputSchemaOf(schema: ZodTypeAny): InputSchema {
-  // The typed signature of zodToJsonSchema recurses without end on a generic zod type; the call is plain.
-  const convert = zodToJsonSchema as unknown as (s: unknown, o: Record<string, unknown>) => Record<string, unknown>;
-  const json = convert(schema, { target: 'jsonSchema7', $refStrategy: 'none', effectStrategy: 'input' });
+  const json = z.toJSONSchema(schema, { target: 'draft-7', io: 'input', unrepresentable: 'any' }) as Record<string, unknown>;
   const { $schema: _s, definitions: _d, additionalProperties: _a, ...rest } = json;
   if (rest.type !== 'object') throw new Error('inputSchemaOf needs a zod object');
   return rest as InputSchema;

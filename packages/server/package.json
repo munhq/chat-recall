@@ -18,7 +18,7 @@
     "@chat-recall/engine": "*",
     "@lancedb/lancedb": "^0.13.0",
     "@modelcontextprotocol/sdk": "^1.32.2",
-    "@munhq/auth": "^0.5.1",
+    "@munhq/auth": "^0.5.2",
     "@munhq/data-kit": "^0.19.0",
     "@munhq/mailkit": "^0.3.0",
     "@munhq/mcp-kit": "^0.26.0",
@@ -47,7 +47,7 @@
   },
   "devDependencies": {
     "@munhq/marketing-kit": "^0.5.1",
-    "@munhq/twins": "^0.1.1",
+    "@munhq/twins": "^0.1.2",
     "@types/compression": "^1.8.1",
     "@types/cors": "^2.8.17",
     "@types/express": "^4.17.21",

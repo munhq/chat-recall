@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, type JSX } from 'react';
 import { signInEmail, signUpEmail, requestPasswordReset, resetPassword, socialProviders, signInSocial, verifyTotp, verifyBackupCode } from '../services/auth'
 import { verifyEmailWithOtp, resendVerificationEmail } from '../services/auth';
 import Hallway from './Hallway';

@@ -16,7 +16,7 @@ export const since = (at: number | string | null | undefined): string => {
 
 export function CopyPrompt({ text, label = 'Copy prompt', variant = 'primary', title }: { text: string; label?: string; variant?: 'primary' | 'secondary'; title?: string }) {
   const [state, setState] = useState<'copied' | 'failed' | null>(null);
-  const timer = useRef<number>();
+  const timer = useRef<number | undefined>(undefined);
   useEffect(() => () => window.clearTimeout(timer.current), []);
   const copy = async () => {
     setState(await copyText(text) ? 'copied' : 'failed');
