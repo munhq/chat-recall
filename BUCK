@@ -54,12 +54,18 @@ ROOT_FILES = glob(["*.json", "*.ts", "*.md", ".npmrc", "packages/*/tsconfig*.jso
 SHARED_DIR_NAMES = ["test", "plugin", "skills", "hooks", "scripts", ".claude-plugin", ".cursor-plugin", "chatgpt-plugin", "docs", "docker"]
 SHARED_DIRS = glob([d + "/**" for d in SHARED_DIR_NAMES] + [d + "/**/.*" for d in SHARED_DIR_NAMES] + [d + "/.*/**" for d in SHARED_DIR_NAMES] + [d + "/.*" for d in SHARED_DIR_NAMES])
 PACKAGE_EXCLUDE = ["**/node_modules/**", "**/dist/**", "**/*.tsbuildinfo"]
+NON_TEST_EXCLUDE = ["**/*.test.ts"]
 
 ENGINE_FILES = glob(["packages/engine/**", "packages/engine/.*", "packages/engine/**/.*"], exclude = PACKAGE_EXCLUDE)
 CLI_FILES = glob(["packages/cli/**", "packages/cli/.*", "packages/cli/**/.*"], exclude = PACKAGE_EXCLUDE)
 SERVER_FILES = glob(["packages/server/**", "packages/server/.*", "packages/server/**/.*"], exclude = PACKAGE_EXCLUDE)
 
-# The PostgreSQL of the tests with pgvector (issue #90). The shards share this one install, and the cache keeps it.
+# Non-test sources per package so editing one test file only invalidates that file's target, not the whole package.
+ENGINE_SRC = glob(["packages/engine/**", "packages/engine/.*", "packages/engine/**/.*"], exclude = PACKAGE_EXCLUDE + NON_TEST_EXCLUDE)
+CLI_SRC = glob(["packages/cli/**", "packages/cli/.*", "packages/cli/**/.*"], exclude = PACKAGE_EXCLUDE + NON_TEST_EXCLUDE)
+SERVER_SRC = glob(["packages/server/**", "packages/server/.*", "packages/server/**/.*"], exclude = PACKAGE_EXCLUDE + NON_TEST_EXCLUDE)
+
+# The PostgreSQL of the tests with pgvector (issue #90). The Postgres test targets share this one install, and the cache keeps it.
 action(
     name = "postgres_tools",
     srcs = ["test/postgres-tools.mjs", "test/tools-folder.mjs", "test/request-budget/tools/package.json", "test/request-budget/tools/package-lock.json"],
@@ -71,7 +77,7 @@ action(
 )
 
 # ClickHouse, for the one test file that needs it. The program has 800 MB, so that file has an action of its own, and the
-# workers of the other shards do not fetch it.
+# workers of the other tests do not fetch it.
 CLICKHOUSE_TEST = "packages/server/src/services/client-events-copy.pg.test.ts"
 action(
     name = "clickhouse_tools",
@@ -83,51 +89,92 @@ action(
     cmd = "O=`realpath -m $OUT` && B=`mktemp -d -p ${DESK_ACTION_TMP:-/tmp}` && trap 'rm -rf \"$B\"' EXIT && cp -RL $SRCDIR/. $B/ && node $B/test/clickhouse-tools.mjs $O",
 )
 
-# vitest of each package in shards, with that PostgreSQL. The result of a shard is the number of its Postgres tests, and
-# //:postgres_tests adds them up for the log of the check `root` (scripts/check-root.sh).
-# Each entry: the package, its shards, its inputs, a command that runs first, and more arguments of vitest.
-TEST_SHARDS = [
-    ("test-packages-%s-%d" % (package, n), package, "%d/%d" % (n, shards), srcs, before, extra)
-    for package, shards, srcs, before, extra in [
-        ("engine", 3, ROOT_FILES + SHARED_DIRS + ENGINE_FILES, "", " test/pg-skip-guard.test.ts"),
-        ("cli", 2, ROOT_FILES + SHARED_DIRS + CLI_FILES + ENGINE_FILES, "npm run build:public && ", ""),
-        ("server", 3, ROOT_FILES + SHARED_DIRS + SERVER_FILES + ENGINE_FILES + CLI_FILES, "", " --exclude " + CLICKHOUSE_TEST),
-    ]
-    for n in range(1, shards + 1)
+# Test files that do not end in `.pg.test.ts` but still match usesPostgres() in test/postgres-files.ts.
+PG_TESTS_EXTRA = [
+    "packages/engine/src/core/store/attribution.test.ts",
+    "packages/engine/src/core/store/author-write-guard.test.ts",
+    "packages/engine/src/core/store/chunk-cursor-parity.test.ts",
+    "packages/engine/src/core/store/chunk-upsert.test.ts",
+    "packages/engine/src/core/store/code-finding-remap.test.ts",
+    "packages/engine/src/core/store/code-shared-writes.test.ts",
+    "packages/engine/src/core/store/code-store.test.ts",
+    "packages/engine/src/core/store/compute-batch.test.ts",
+    "packages/engine/src/core/store/decision-visibility.test.ts",
+    "packages/engine/src/core/store/ingest-batch-statements.test.ts",
+    "packages/engine/src/core/store/ingest-transaction.test.ts",
+    "packages/engine/src/core/store/isolation.test.ts",
+    "packages/engine/src/core/store/kg-batch-import.test.ts",
+    "packages/engine/src/core/store/kg-live-key.test.ts",
+    "packages/engine/src/core/store/pg-pool.test.ts",
+    "packages/engine/src/core/store/raw-archive-object.test.ts",
+    "packages/engine/src/core/store/rls-child-writes.test.ts",
+    "packages/engine/src/core/store/sharing-visibility.test.ts",
+    "packages/engine/src/core/store/store.test.ts",
+    "packages/engine/src/core/store/sync-usage.test.ts",
+    "packages/engine/src/core/store/tombstone-batch-statements.test.ts",
+    "packages/engine/src/core/store/toolkit-presence-seed.test.ts",
+]
+
+# Balanced PG / non-PG shards (13 test actions total):
+# - Non-PG shards do not fetch :postgres_tools or boot embedded Postgres.
+# - PG shards amortize embeddedPostgres() startup (5 PG actions instead of 9).
+# - CLI shards run build:public inline so all 13 shards execute in one parallel wave without a second RE queue wait.
+# - Each shard lists only its own test files in srcs so editing one test file invalidates only that shard.
+# - The Postgres shards write postgres-tests.json and //:postgres_tests adds them up (scripts/check-root.sh).
+ENGINE_PG_TESTS = sorted(glob(["packages/engine/src/**/*.pg.test.ts"]) + PG_TESTS_EXTRA)
+ENGINE_UNIT_TESTS = sorted(glob(["packages/engine/src/**/*.test.ts"], exclude = ["**/*.e2e.test.ts", "**/*.pg.test.ts"] + PG_TESTS_EXTRA) + ["test/pg-skip-guard.test.ts"])
+CLI_TESTS = sorted(glob(["packages/cli/src/**/*.test.ts"], exclude = ["**/*.e2e.test.ts"]))
+SERVER_PG_TESTS = sorted(glob(["packages/server/src/**/*.pg.test.ts", "packages/server/client/src/**/*.pg.test.ts"], exclude = [CLICKHOUSE_TEST]))
+SERVER_UNIT_TESTS = sorted(glob(["packages/server/src/**/*.test.ts", "packages/server/client/src/**/*.test.ts"], exclude = ["**/*.e2e.test.ts", "**/*.pg.test.ts", CLICKHOUSE_TEST]))
+
+SHARD_SPECS = [
+    ("test-engine-unit", ENGINE_UNIT_TESTS, 2, False, ROOT_FILES + SHARED_DIRS + ENGINE_SRC, {}, ""),
+    ("test-engine-pg", ENGINE_PG_TESTS, 2, True, ROOT_FILES + SHARED_DIRS + ENGINE_SRC, {}, ""),
+    ("test-cli", CLI_TESTS, 2, False, ROOT_FILES + SHARED_DIRS + CLI_SRC + ENGINE_SRC, {}, "npm run build:public && "),
+    ("test-server-unit", SERVER_UNIT_TESTS, 4, False, ROOT_FILES + SHARED_DIRS + SERVER_SRC + ENGINE_SRC + CLI_SRC, {}, ""),
+    ("test-server-pg", SERVER_PG_TESTS, 2, True, ROOT_FILES + SHARED_DIRS + SERVER_SRC + ENGINE_SRC + CLI_SRC, {}, ""),
+]
+
+TEST_ENTRIES = [
+    ("%s-%d" % (prefix, idx + 1), files[idx::count], is_pg, base_srcs, base_deps, before)
+    for prefix, files, count, is_pg, base_srcs, base_deps, before in SHARD_SPECS
+    for idx in range(count)
 ]
 
 [
     node_action(
         name = name,
-        srcs = srcs,
-        deps = {"postgres": ":postgres_tools"},
+        srcs = base_srcs + shard_files,
+        deps = dict(base_deps, postgres = ":postgres_tools") if is_pg else base_deps,
         priority = 3,
-        cmd = before + "CHAT_RECALL_TEST_POSTGRES_TOOLS=$D_postgres CHAT_RECALL_PG_SUMMARY=$B/postgres-tests.json npx vitest run packages/" + package + extra + " --maxWorkers=2 --testTimeout=60000 --shard=" + shard,
-        result = "cp $B/postgres-tests.json $O",
+        cmd = before + ("CHAT_RECALL_TEST_POSTGRES_TOOLS=$D_postgres CHAT_RECALL_PG_SUMMARY=$B/postgres-tests.json " if is_pg else "") + "npx vitest run " + " ".join(shard_files) + " --maxWorkers=2 --testTimeout=60000",
+        result = "cp $B/postgres-tests.json $O" if is_pg else "echo ok > $O",
     )
-    for name, package, shard, srcs, before, extra in TEST_SHARDS
+    for name, shard_files, is_pg, base_srcs, base_deps, before in TEST_ENTRIES
 ]
 
 node_action(
     name = "test-clickhouse",
-    srcs = ROOT_FILES + SHARED_DIRS + SERVER_FILES + ENGINE_FILES + CLI_FILES,
+    srcs = ROOT_FILES + SHARED_DIRS + SERVER_SRC + ENGINE_SRC + CLI_SRC + [CLICKHOUSE_TEST],
     deps = {"postgres": ":postgres_tools", "clickhouse": ":clickhouse_tools"},
     priority = 3,
-    cmd = "CHAT_RECALL_TEST_POSTGRES_TOOLS=$D_postgres CHAT_RECALL_TEST_CLICKHOUSE_TOOLS=$D_clickhouse CHAT_RECALL_PG_SUMMARY=$B/postgres-tests.json npx vitest run " + CLICKHOUSE_TEST + " --testTimeout=60000",
+    cmd = "CHAT_RECALL_TEST_POSTGRES_TOOLS=$D_postgres CHAT_RECALL_TEST_CLICKHOUSE_TOOLS=$D_clickhouse CHAT_RECALL_PG_SUMMARY=$B/postgres-tests.json npx vitest run " + CLICKHOUSE_TEST + " --maxWorkers=1 --testTimeout=60000",
     result = "cp $B/postgres-tests.json $O",
 )
 
-SHARDS = [entry[0] for entry in TEST_SHARDS] + ["test-clickhouse"]
+ALL_TEST_TARGETS = [entry[0] for entry in TEST_ENTRIES] + ["test-clickhouse"]
+PG_TEST_TARGETS = [entry[0] for entry in TEST_ENTRIES if entry[2]] + ["test-clickhouse"]
+
 action(
     name = "postgres_tests",
     srcs = ["test/pg-summary.mjs"],
-    deps = {s.replace("-", "_"): ":" + s for s in SHARDS},
+    deps = {s.replace("-", "_"): ":" + s for s in PG_TEST_TARGETS},
     out = "postgres_tests.txt",
-    # It reads one small file for each shard. On the workers it waited 5 minutes in the queue (run 77860).
+    # It reads one small file for each Postgres test target. On the workers it waited 5 minutes in the queue (run 77860).
     local_only = True,
-    cmd = "node $SRCDIR/test/pg-summary.mjs " + " ".join(["$DEP_" + s.replace("-", "_") for s in SHARDS]) + " > $OUT",
+    cmd = "node $SRCDIR/test/pg-summary.mjs " + " ".join(["$DEP_" + s.replace("-", "_") for s in PG_TEST_TARGETS]) + " > $OUT",
 )
-CHECKS = [":" + s for s in SHARDS] + [":postgres_tests"]
+CHECKS = [":" + s for s in ALL_TEST_TARGETS] + [":postgres_tests"]
 
 # The headless e2e suites against the twins of @munhq/twins (munhq/desk#264): the check `e2e`, which the images need.
 node_action(
