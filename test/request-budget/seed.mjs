@@ -142,8 +142,17 @@ export async function seed(sql, items, { now = Date.now(), home = '/home/user' }
     const ref = (name) => { const i = names.indexOf(name); return i < 0 ? names.push(name) - 1 : i; };
     rows.push([hour - day * 24, ref(`account-${g % 5}`), ref(`work ${g % 5}`), ref(['claude', 'claude', 'codex', 'opencode'][g % 4]), ref(`session-${pad(g)}`), ref(['person', 'subagent', 'script', ''][g % 4]), ref('anthropic'), ref(`model-${g % 8}`), 20, 1000, 5000, 900_000 + g, 40_000, 0, 1]);
   }
-  const days = [...usage].map(([key, packed]) => ({ device: `device-${pad(key.split(' ')[0])}`, day: Number(key.split(' ')[1]) * DAY, buckets: JSON.stringify(packed) }));
-  await sql.query('INSERT INTO token_usage (tenant, author_sub, device_id, day, buckets) SELECT $1, $2, x.device, x.day, x.buckets FROM jsonb_to_recordset($3::jsonb) AS x(device text, day bigint, buckets text)', [TENANT, OWNER, JSON.stringify(days)]);
+  // Each row has the project of its sessions, and each session has a link to its row. The rows stand in the order of their
+  // days, as a device writes them.
+  const found = await sql.query("SELECT id, coalesce(nullif(project_id, ''), project_path, '') AS project FROM memory_metadata WHERE tenant = $1 AND source_type = 'session'", [TENANT]);
+  const projectOf = new Map(found.rows.map((s) => [s.id, s.project]));
+  const days = [...usage].map(([key, packed]) => ({
+    device: `device-${pad(key.split(' ')[0])}`, day: Number(key.split(' ')[1]) * DAY, buckets: JSON.stringify(packed),
+    projects: Object.fromEntries(packed.names.filter((name) => name.startsWith('session-')).map((name) => [name, projectOf.get(name) ?? ''])),
+  }));
+  await sql.query('INSERT INTO token_usage (tenant, author_sub, device_id, day, buckets, projects) SELECT $1, $2, x.device, x.day, x.buckets, x.projects FROM jsonb_to_recordset($3::jsonb) AS x(device text, day bigint, buckets text, projects jsonb) ORDER BY x.day', [TENANT, OWNER, JSON.stringify(days)]);
+  await sql.query(`INSERT INTO token_usage_sessions (tenant, author_sub, device_id, day, session_id)
+    SELECT u.tenant, u.author_sub, u.device_id, u.day, p.id FROM token_usage u, jsonb_object_keys(u.projects) AS p(id) WHERE u.tenant = $1`, [TENANT]);
   // The sessions that a request deletes, and the ones of the past that a request brings back.
   await sessions('spare-session', SPARES, `${now - 400 * DAY} - g * 1000::bigint`);
   await put('session_tombstones', { ...tenant, session_id: id('deleted-session'), deleted_at: at() }, n);

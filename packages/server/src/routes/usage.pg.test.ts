@@ -9,7 +9,7 @@ import { runWithAuthor } from '@chat-recall/engine/core/store/tenant-context.js'
 import { pgTestUrl } from '@chat-recall/engine/test-support/pg-urls.js';
 import { canEmbedPostgres, embeddedPostgres } from '../../../../test/embedded-postgres.js';
 import { describeSessions, packDay, parseUsageUpload, projectsOfSessions, readBuckets, unpackDay, writeUsage } from '../data/token-usage.js';
-import { periodStarter, readQuery, summarise, tasksOf, withProjects } from './usage.js';
+import { periodStarter, readQuery, summarise, tasksOf } from './usage.js';
 
 const GIVEN = pgTestUrl();
 const TENANT = `usage_${process.pid}`;
@@ -61,7 +61,7 @@ test('a period starts on the clock of the time zone', () => {
 });
 
 const known = new Map([['s1', { title: 'Move the billing worker', project: 'example-app' }]]);
-const rowsOf = (...list: object[]) => withProjects(upload(list.map((o) => bucket(o))).buckets.map((b) => ({ ...b, device: 'laptop' })), new Map([['s1', 'example-app']]));
+const rowsOf = (...list: object[]) => upload(list.map((o) => bucket(o))).buckets.map((b) => ({ ...b, device: 'laptop', project: b.session === 's1' ? 'example-app' : '' }));
 
 test('a task holds the subagents of its session, and the largest comes first', () => {
   const rows = rowsOf({ input: 10 }, { input: 900, origin: 'subagent' }, { input: 50, origin: 'subagent', model: 'claude-haiku-5-5' }, { input: 500, session: 's2' }, { input: 9_000, session: '' });
@@ -162,6 +162,51 @@ test('a query with a part that is not valid is refused', () => {
     await row('p3', 'u1', '');
     await row('p4', 'u2', 'acme');
     expect(await as('u1', () => projectsOfSessions(TENANT))).toEqual(new Map([['p1', 'example-app'], ['p2', 'example-app'], ['p3', '/home/user/code/example']]));
+  });
+
+  describe('the project of a session', () => {
+    const DAY = 86_400_000;
+    const at = HOUR - 100 * DAY;
+    const sql = (author: string, text: string, params: unknown[]) => as(author, async () => tenantQuery(await openPgPool(), TENANT, text, params));
+    const session = (id: string, project: string, author = 'u1') => sql(author,
+      `INSERT INTO memory_metadata (tenant, id, source_type, title, project_id, project_path, author_sub, indexed_at) VALUES ($1, $2, 'session', 'A title', $3, '/home/user/code/example', $4, 1)`,
+      [TENANT, id, project, author]);
+    const projects = async (id: string) => (await as('u1', () => readBuckets(TENANT, at - 60 * DAY, at + 5 * DAY))).filter((b) => b.session === id).map((b) => b.project);
+    const stored = async (id: string) => (await sql('u1', `SELECT projects ->> $2 AS p FROM token_usage WHERE tenant = $1 AND projects ? $2 ORDER BY day`, [TENANT, id])).rows.map((r: { p: string }) => r.p);
+
+    test('a report stores the project of a session that the server has', async () => {
+      await session('q1', 'example-app');
+      await session('q2', '');
+      await write('u1', upload([bucket({ hour: at, session: 'q1' }), bucket({ hour: at, session: 'q2' }), bucket({ hour: at, session: '' })]));
+      expect(await stored('q1')).toEqual(['example-app']);
+      expect(await projects('q2')).toEqual(['/home/user/code/example']);
+      expect(await projects('')).toEqual(['']);
+    });
+
+    test('a session that arrives after its tokens, moves and goes away changes each of its days', async () => {
+      await write('u1', upload([bucket({ hour: at, session: 'q3' }), bucket({ hour: at + DAY, session: 'q3' })]));
+      expect(await stored('q3')).toEqual(['', '']);
+      await session('q3', 'example-app');
+      expect(await stored('q3')).toEqual(['example-app', 'example-app']);
+      await sql('u1', `UPDATE memory_metadata SET project_id = 'acme' WHERE tenant = $1 AND id = 'q3'`, [TENANT]);
+      expect(await projects('q3')).toEqual(['acme', 'acme']);
+      expect(await projects('q1')).toEqual(['example-app']);
+      await sql('u1', `DELETE FROM memory_metadata WHERE tenant = $1 AND id = 'q3'`, [TENANT]);
+      expect(await stored('q3')).toEqual(['', '']);
+    });
+
+    test('a day with no projects reads them from the sessions, and the next report fills it', async () => {
+      const day = Math.floor((at - 50 * DAY) / DAY) * DAY;
+      await session('q4', 'example-app');
+      await write('u1', upload([bucket({ hour: day, session: 'q4' })]), 'tablet');
+      await sql('u1', `UPDATE token_usage SET projects = NULL WHERE tenant = $1 AND device_id = 'tablet'`, [TENANT]);
+      await sql('u1', `DELETE FROM token_usage_sessions WHERE tenant = $1 AND device_id = 'tablet'`, [TENANT]);
+      expect(await projects('q4')).toEqual(['example-app']);
+      await write('u1', upload([bucket({ hour: at, session: 'q1' })]), 'tablet');
+      expect(await stored('q4')).toEqual(['example-app']);
+      await sql('u1', `UPDATE memory_metadata SET project_id = 'acme' WHERE tenant = $1 AND id = 'q4'`, [TENANT]);
+      expect(await projects('q4')).toEqual(['acme']);
+    });
   });
 
   test('a member and another workspace do not see the rows', async () => {

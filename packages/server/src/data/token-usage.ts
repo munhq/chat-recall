@@ -85,6 +85,22 @@ export function mergeDay(stored: StoredBucket[], reported: StoredBucket[]): Stor
   return changed ? [...all.values()] : null;
 }
 
+/** A report also fills the projects of this many older days, so the rows of before the column get them in time. */
+const FILL_DAYS = 10;
+type Projects = Record<string, string>;
+interface StoredDay { day: string; buckets: string; projects: Projects | null }
+
+const sessionsOf = (buckets: UsageBucket[]): string[] => [...new Set(buckets.map((b) => b.session))].filter((id) => id !== '');
+
+/** The project of the sessions that the server has: the id of the project, or the folder of a session with no project. */
+async function projectsOf(client: { query: (text: string, params: unknown[]) => Promise<{ rows: unknown[] }> }, tenant: string, ids: string[]): Promise<Map<string, string>> {
+  if (ids.length === 0) return new Map();
+  const r = await client.query(`
+    SELECT id, coalesce(nullif(project_id, ''), project_path, '') AS project FROM memory_metadata
+     WHERE tenant = $1 AND source_type = 'session' AND id = ANY($2::text[])`, [tenant, ids]);
+  return new Map((r.rows as Array<{ id: string; project: string }>).map((x) => [x.id, x.project]));
+}
+
 /** Store the hours of a device. Two reports of one device wait for each other. */
 export async function writeUsage(tenant: string, from: { deviceId: string; authorSub: string }, upload: UsageUpload): Promise<void> {
   if (upload.buckets.length === 0) return;
@@ -98,34 +114,56 @@ export async function writeUsage(tenant: string, from: { deviceId: string; autho
   const key = [tenant, from.authorSub, from.deviceId];
   await tenantTx(await openPgPool(), tenant, async (client) => {
     await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [JSON.stringify(['token_usage', ...key])]);
-    const old = await client.query(
-      'SELECT day, buckets FROM token_usage WHERE tenant = $1 AND author_sub = $2 AND device_id = $3 AND day = ANY($4::bigint[])', [...key, [...days.keys()]]);
-    const stored = new Map((old.rows as Array<{ day: string; buckets: string }>).map((r) => [Number(r.day), r.buckets]));
-    const changed: Array<{ day: number; buckets: string }> = [];
-    for (const [day, reported] of days) {
-      const text = stored.get(day);
-      const merged = mergeDay(text === undefined ? [] : unpackDay(day, text), reported);
-      if (merged) changed.push({ day, buckets: packDay(day, merged) });
-    }
-    if (changed.length === 0) return;
+    // The days of the report, and the newest days that have no projects yet. The lock keeps the projects that a session
+    // writes at the same time.
+    const old = await client.query(`
+      SELECT day, buckets, projects FROM token_usage
+       WHERE tenant = $1 AND author_sub = $2 AND device_id = $3 AND (day = ANY($4::bigint[]) OR day IN (
+         SELECT day FROM token_usage WHERE tenant = $1 AND author_sub = $2 AND device_id = $3 AND projects IS NULL ORDER BY day DESC LIMIT ${FILL_DAYS}))
+       ORDER BY day FOR UPDATE`, [...key, [...days.keys()]]);
+    const stored = new Map((old.rows as StoredDay[]).map((r) => [Number(r.day), r]));
+    const next = [...new Set([...stored.keys(), ...days.keys()])].map((day) => {
+      const row = stored.get(day);
+      const before = row ? unpackDay(day, row.buckets) : [];
+      const merged = mergeDay(before, days.get(day) ?? []);
+      return { day, buckets: merged ? packDay(day, merged) : row?.buckets ?? packDay(day, []), changed: merged !== null, known: row?.projects ?? null, sessions: sessionsOf(merged ?? before) };
+    });
+    const found = await projectsOf(client, tenant, [...new Set(next.flatMap((d) => d.sessions.filter((id) => !d.known?.[id])))]);
+    const write = next.flatMap((d) => {
+      const projects = Object.fromEntries(d.sessions.map((id) => [id, d.known?.[id] || found.get(id) || '']));
+      const same = d.known !== null && d.sessions.every((id) => d.known![id] === projects[id]);
+      return d.changed || !same ? [{ ...d, projects: JSON.stringify(projects) }] : [];
+    });
+    if (write.length === 0) return;
     await client.query(`
-      INSERT INTO token_usage (tenant, author_sub, device_id, day, buckets)
-      SELECT $1, $2, $3, x.day, x.buckets FROM unnest($4::bigint[], $5::text[]) AS x(day, buckets)
-      ON CONFLICT (tenant, author_sub, device_id, day) DO UPDATE SET buckets = excluded.buckets`,
-    [...key, changed.map((c) => c.day), changed.map((c) => c.buckets)]);
+      INSERT INTO token_usage (tenant, author_sub, device_id, day, buckets, projects)
+      SELECT $1, $2, $3, x.day, x.buckets, x.projects::jsonb FROM unnest($4::bigint[], $5::text[], $6::text[]) AS x(day, buckets, projects)
+      ON CONFLICT (tenant, author_sub, device_id, day) DO UPDATE SET buckets = excluded.buckets, projects = excluded.projects`,
+    [...key, write.map((d) => d.day), write.map((d) => d.buckets), write.map((d) => d.projects)]);
+    const links = write.flatMap((d) => d.sessions.filter((id) => d.known?.[id] === undefined).map((id) => ({ id, day: d.day })));
+    if (links.length === 0) return;
+    await client.query(`
+      INSERT INTO token_usage_sessions (tenant, author_sub, device_id, session_id, day)
+      SELECT $1, $2, $3, x.id, x.day FROM unnest($4::text[], $5::bigint[]) AS x(id, day) ON CONFLICT DO NOTHING`,
+    [...key, links.map((l) => l.id), links.map((l) => l.day)]);
   });
 }
 
-export type DeviceBucket = UsageBucket & { device: string };
+/** A bucket with the project of its session. The project is empty when the server does not have the session. */
+export type DeviceBucket = UsageBucket & { device: string; project: string };
 
 /** The buckets from `from` up to `to`. The viewer of the request decides the devices. */
 export async function readBuckets(tenant: string, from: number, to: number): Promise<DeviceBucket[]> {
   const r = await tenantQuery(await openPgPool(), tenant,
-    'SELECT device_id, day, buckets FROM token_usage WHERE tenant = $1 AND day > $2 AND day < $3 ORDER BY day', [tenant, from - DAY_MS, to]);
+    'SELECT device_id, day, buckets, projects FROM token_usage WHERE tenant = $1 AND day > $2 AND day < $3 ORDER BY day', [tenant, from - DAY_MS, to]);
   const out: DeviceBucket[] = [];
-  for (const row of r.rows as Array<{ device_id: string; day: string; buckets: string }>) {
+  const rows = r.rows as Array<StoredDay & { device_id: string }>;
+  // A row that no report has filled yet takes its projects from the sessions.
+  const all = rows.some((row) => row.projects === null) ? await projectsOfSessions(tenant) : null;
+  for (const row of rows) {
     for (const b of unpackDay(Number(row.day), row.buckets)) {
-      if (b.hour >= from && b.hour < to) out.push({ ...b, device: row.device_id });
+      const project = (row.projects === null ? all?.get(b.session) : row.projects[b.session]) ?? '';
+      if (b.hour >= from && b.hour < to) out.push({ ...b, device: row.device_id, project });
     }
   }
   return out;
@@ -145,7 +183,7 @@ export async function describeSessions(tenant: string, ids: string[]): Promise<M
 }
 
 /**
- * The project of each session that the viewer can open. One index holds the first list, so 10,000 sessions take one
+ * The project of each session that the viewer can open, for the days with no projects. One index holds the first list, so 10,000 sessions take one
  * pass over it, and the answer has one row for each project. The second list is the sessions that have a folder only.
  */
 export async function projectsOfSessions(tenant: string): Promise<Map<string, string>> {

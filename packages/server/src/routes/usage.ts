@@ -17,7 +17,7 @@ import express from 'express';
 import { createLogger } from '@chat-recall/engine/core/logger.js';
 import { pricingFor } from '@chat-recall/engine/core/model-pricing.js';
 import { currentTenant } from '@chat-recall/engine/core/store/tenant-context.js';
-import { describeSessions, projectsOfSessions, readBuckets, type DeviceBucket, type SessionInfo } from '../data/token-usage.js';
+import { describeSessions, readBuckets, type DeviceBucket, type SessionInfo } from '../data/token-usage.js';
 
 const log = createLogger('usage');
 const DAY_MS = 86_400_000;
@@ -29,8 +29,7 @@ const MAX_DAYS: Record<UsagePeriod, number> = { hour: 14, day: 400, week: 1100, 
 
 export const DIMENSIONS = ['account', 'project', 'model', 'origin', 'tool', 'device'] as const;
 export type Dimension = (typeof DIMENSIONS)[number];
-/** A bucket with the project of its session. The project is empty when the server does not have the session. */
-export type UsageRow = DeviceBucket & { project: string };
+export type UsageRow = DeviceBucket;
 export type UsageFilters = Partial<Record<Dimension, string>>;
 
 export interface UsageTotals {
@@ -208,9 +207,6 @@ export function tasksOf(rows: UsageRow[], filters: UsageFilters, known: Map<stri
   };
 }
 
-export const withProjects = (rows: DeviceBucket[], projects: Map<string, string>): UsageRow[] =>
-  rows.map((r) => ({ ...r, project: projects.get(r.session) ?? '' }));
-
 /** The tokens of each row of one breakdown in each period, by the `id` of the row. */
 export function seriesOf(rows: UsageRow[], split: Dimension, filters: UsageFilters, startOf: (hour: number) => number): Record<string, Array<{ at: number; tokens: number }>> {
   const by = new Map<string, Map<number, number>>();
@@ -344,9 +340,7 @@ router.get('/', async (req, res) => {
   try {
     const tenant = currentTenant() ?? 'default';
     // One read gives the range and the same length of time before it. A focus has no time before it.
-    const [all, projects] = await Promise.all([
-      readBuckets(tenant, q.focus === null ? Math.max(0, 2 * q.from - q.to) : q.from, q.to), projectsOfSessions(tenant)]);
-    const rows = withProjects(all, projects);
+    const rows = await readBuckets(tenant, q.focus === null ? Math.max(0, 2 * q.from - q.to) : q.from, q.to);
     const { by, from, to, timeZone, split, focus, filters } = q;
     return res.json({
       by, from, to, timeZone, split, focus,
@@ -367,9 +361,7 @@ router.get('/tasks', async (req, res) => {
     const tenant = currentTenant() ?? 'default';
     const startOf = periodStarter(q.by, q.timeZone);
     const all = await readBuckets(tenant, q.from, q.to);
-    const rows = withProjects(
-      q.focus === null ? all : all.filter((r) => startOf(r.hour) === q.focus),
-      q.filters.project === undefined ? new Map() : await projectsOfSessions(tenant));
+    const rows = q.focus === null ? all : all.filter((r) => startOf(r.hour) === q.focus);
     const words = (one(req.query.q) ?? '').slice(0, 200).trim();
     // A search reads the title of every session. A list with no search reads the titles that it shows.
     const searched = words === '' ? new Map<string, SessionInfo>() : await describeSessions(tenant, idsOf(rows));

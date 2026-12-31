@@ -812,6 +812,57 @@ CREATE TABLE IF NOT EXISTS token_usage (
 -- compressed inside the table up to 8 kB, so a month is a few pages.
 ALTER TABLE token_usage ALTER COLUMN buckets SET STORAGE MAIN;
 CREATE INDEX IF NOT EXISTS idx_token_usage_day ON token_usage (tenant, day);
+-- The project of each session of the row, by session id: '' for a session that the server
+-- does not have. The page of the tokens reads it with the buckets, so its read follows the
+-- days of the page. NULL: a report has not filled the row yet (data/token-usage.ts).
+ALTER TABLE token_usage ADD COLUMN IF NOT EXISTS projects JSONB;
+ALTER TABLE token_usage ALTER COLUMN projects SET STORAGE MAIN;
+CREATE INDEX IF NOT EXISTS idx_token_usage_unfilled ON token_usage (tenant, author_sub, device_id, day) WHERE projects IS NULL;
+
+-- The rows of token_usage that hold a session.
+CREATE TABLE IF NOT EXISTS token_usage_sessions (
+  tenant      TEXT NOT NULL DEFAULT 'default',
+  session_id  TEXT NOT NULL,
+  author_sub  TEXT NOT NULL DEFAULT '',
+  device_id   TEXT NOT NULL,
+  day         BIGINT NOT NULL,
+  PRIMARY KEY (tenant, session_id, author_sub, device_id, day)
+);
+
+-- A session arrives after its tokens, moves to another project, or is deleted: its rows of
+-- token_usage get the new project. A trigger covers each statement that writes a session.
+-- The function sees the rows of each author, because a worker can write the session.
+CREATE OR REPLACE FUNCTION token_usage_set_project() RETURNS trigger LANGUAGE plpgsql AS $fn$
+DECLARE
+  s RECORD;
+  p TEXT := '';
+  viewer TEXT := coalesce(current_setting('app.viewer', true), '');
+BEGIN
+  IF TG_OP = 'DELETE' THEN s := OLD;
+  ELSE
+    s := NEW;
+    p := coalesce(nullif(NEW.project_id, ''), NEW.project_path, '');
+  END IF;
+  PERFORM set_config('app.viewer', '*', true);
+  UPDATE token_usage u SET projects = u.projects || jsonb_build_object(s.id, p)
+    FROM token_usage_sessions l
+   WHERE l.tenant = s.tenant AND l.session_id = s.id
+     AND u.tenant = l.tenant AND u.author_sub = l.author_sub AND u.device_id = l.device_id AND u.day = l.day
+     AND u.projects ->> s.id IS DISTINCT FROM p AND u.projects IS NOT NULL;
+  PERFORM set_config('app.viewer', viewer, true);
+  RETURN NULL;
+END $fn$;
+DO $$ BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_trigger WHERE tgname = 'token_usage_session_added' AND tgrelid = 'memory_metadata'::regclass) THEN
+    CREATE TRIGGER token_usage_session_added AFTER INSERT ON memory_metadata
+      FOR EACH ROW WHEN (NEW.source_type = 'session') EXECUTE FUNCTION token_usage_set_project();
+    CREATE TRIGGER token_usage_session_moved AFTER UPDATE ON memory_metadata
+      FOR EACH ROW WHEN (NEW.source_type = 'session' AND (OLD.project_id IS DISTINCT FROM NEW.project_id OR OLD.project_path IS DISTINCT FROM NEW.project_path))
+      EXECUTE FUNCTION token_usage_set_project();
+    CREATE TRIGGER token_usage_session_deleted AFTER DELETE ON memory_metadata
+      FOR EACH ROW WHEN (OLD.source_type = 'session') EXECUTE FUNCTION token_usage_set_project();
+  END IF;
+END $$;
 
 -- ── Author attribution (team collaboration) ─────────────────────────────
 -- Who produced each row within a team (= tenant): author_sub = the Keycloak
@@ -1080,7 +1131,7 @@ BEGIN
     'wal_log','diary_entries','sync_intents','raw_sessions',
     'code_projects','code_findings','code_hotspots','code_actions',
     'client_events','device_state','team_tasks','team_task_comments','live_sessions','session_messages',
-    'team_installs','vault_uploads','toolkit_presence','token_usage'
+    'team_installs','vault_uploads','toolkit_presence','token_usage','token_usage_sessions'
   ] LOOP
     -- IDEMPOTENT: only configure a table that isn't already locked down. The
     -- ALTER/DROP/CREATE POLICY statements each take an ACCESS EXCLUSIVE lock on
@@ -1243,6 +1294,13 @@ BEGIN
       current_setting('app.viewer', true) = '*'
       OR token_usage.author_sub = ''
       OR token_usage.author_sub = current_setting('app.viewer', true)
+    );
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_policies WHERE tablename='token_usage_sessions' AND policyname='author_visibility') THEN
+    CREATE POLICY author_visibility ON token_usage_sessions AS RESTRICTIVE FOR SELECT USING (
+      current_setting('app.viewer', true) = '*'
+      OR token_usage_sessions.author_sub = ''
+      OR token_usage_sessions.author_sub = current_setting('app.viewer', true)
     );
   END IF;
 
