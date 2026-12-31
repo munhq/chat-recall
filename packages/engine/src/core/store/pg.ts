@@ -3220,6 +3220,11 @@ export class PgStore implements StorageDriver {
     }
     return 'stored';
   }
+  /** Every read skips such a row, so the session keeps all that it had. The write has no viewer, as in storeRaw. */
+  async dropEmptyArchiveRows(sessionIds: string[]): Promise<void> {
+    await runUnrestricted(() => this.q(
+      `DELETE FROM raw_sessions WHERE tenant=$1 AND session_id = ANY($2) AND NOT ${HAS_ARCHIVE}`, [this.t, sessionIds]));
+  }
   /** A repaired copy over the row it was read from; see memory-store.ts. */
   async replaceRawSession(sessionId: string, read: { size: number; mtime: number }, gz: Buffer, uncompressedSize: number): Promise<boolean> {
     const objects = getObjectStore();

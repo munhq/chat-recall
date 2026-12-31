@@ -1152,6 +1152,13 @@ router.post('/', async (req, res) => {
             });
           }
           conv += tally.conv; appendConv += tally.appendConv; shrinkGuarded += tally.shrinkGuarded;
+          // The collector sends a session above its size limit with no archive. A row with no bytes
+          // would keep that session in the list of GET /api/status/sessions, and each daily
+          // comparison would send it again (issue #94).
+          const withoutArchive = conversations
+            .filter((c) => c.session_id && !c.append && !c.raw_key && !c.raw_b64 && !deadSet.has(c.session_id) && !priorArchive.has(c.session_id))
+            .map((c) => c.session_id);
+          if (withoutArchive.length > 0) await store.dropEmptyArchiveRows?.(withoutArchive);
           ingestStage('after loop', agent.tenant);
 
           // Non-session source items (plan/task/claude_md/skill/…): metadata

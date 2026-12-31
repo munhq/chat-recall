@@ -75,6 +75,22 @@ const OTHER = `raw_key_other_${process.pid}`;
   }
   const rows = async (tenant: string, id: string) => (await admin.query('SELECT object_key FROM raw_sessions WHERE tenant=$1 AND session_id=$2', [tenant, id])).rows as Array<{ object_key: string }>;
 
+  test('a full send with no archive deletes the archive row with no bytes, and keeps a whole one', async () => {
+    const { PARSER_VERSION } = await import('../imports.js');
+    const ids = ['empty-row', 'whole-row', 'appended'].map((n) => `${TENANT}-${n}`);
+    await admin.query(
+      `INSERT INTO raw_sessions (tenant, session_id, tool, mtime, size, gz, object_key, captured_at)
+       SELECT $1, id, 'claude', 1, 100, NULL, CASE WHEN id LIKE '%whole-row' THEN 'key-1' ELSE '' END, 1 FROM unnest($2::text[]) id`, [TENANT, ids]);
+    const envelope = { v: PARSER_VERSION, messages: [{ role: 'user', content: 'a large session', line: 1 }], subagents: [] };
+    const res = await post(token, '', { conversations: ids.map((session_id) => ({
+      session_id, tool: 'claude', project_path: '/home/user/code/example', mtime: 2000, envelope,
+      ...(session_id.endsWith('appended') ? { append: true, base_offset: 10, from_offset: 20 } : {}),
+    })) });
+    expect(res.status).toBe(200);
+    const { rows } = await admin.query(`SELECT session_id FROM raw_sessions WHERE tenant=$1 AND session_id = ANY($2) ORDER BY 1`, [TENANT, ids]);
+    expect(rows.map((r) => r.session_id)).toEqual([ids[2], ids[1]]);
+  });
+
   test('is stored one time by two requests, and the row names the object of the collector', async () => {
     const id = '44444444-5555-6666-7777-000000000001';
     const { object, body } = await upload(id);

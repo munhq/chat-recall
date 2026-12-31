@@ -605,6 +605,8 @@ export interface StorageDriver {
   ): Promise<ReturnType<MemoryStore['putRawSession']>>;
   /** Present only on a driver backed by object storage (Postgres). */
   putRawSessionObject?(sessionId: string, tool: string, mtime: number, objectKey: string, uncompressedSize: number, projectId?: string, projectPath?: string, known?: { size: number; mtime: number; project_id: string } | null): Promise<'stored' | 'shrink-protected' | 'unchanged'>;
+  /** Delete the archive rows of these sessions that hold no bytes and no object key. Present only on Postgres. */
+  dropEmptyArchiveRows?(sessionIds: string[]): Promise<void>;
   replaceRawSession: AsyncMethod<MemoryStore['replaceRawSession']>;
   getRawSession: AsyncMethod<MemoryStore['getRawSession']>;
   /** The row of an archive without its bytes. */
