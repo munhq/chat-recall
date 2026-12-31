@@ -37,7 +37,7 @@
  */
 
 import { excludedKinds } from '../util/sync-kinds.js';
-import { parseUsageUpload, writeUsage } from '../data/token-usage.js';
+import { fillProjects, parseUsageUpload, writeUsage } from '../data/token-usage.js';
 import express from 'express';
 import { tombstoneBatchTooLarge, TombstoneBatchRefused, splitTombstoned } from './tombstone-guard.js';
 import { summariseIngestBatch } from './ingest-log.js';
@@ -1506,9 +1506,13 @@ router.post('/usage', async (req, res) => {
   const parsed = parseUsageUpload(req.body);
   if (!parsed) return res.status(400).json({ error: 'the usage report is not valid', code: 'bad_usage' });
   try {
-    await runWithTenant(tenant, () => runWithAuthor({ sub: userSub, device: deviceId }, () =>
-      writeUsage(tenant, { deviceId, authorSub: userSub ?? '' }, parsed)));
-    return res.json({ stored: parsed.buckets.length });
+    const from = { deviceId, authorSub: userSub ?? '' };
+    const asDevice = (fn: () => Promise<void>) => runWithTenant(tenant, () => runWithAuthor({ sub: userSub, device: deviceId }, fn));
+    await asDevice(() => writeUsage(tenant, from, parsed));
+    res.json({ stored: parsed.buckets.length });
+    // The device does not wait for the projects of its older days.
+    if (parsed.buckets.length > 0) void asDevice(() => fillProjects(tenant, from)).catch((err) => log.error({ err }, 'the projects of the older usage days were not filled'));
+    return;
   } catch (err) {
     log.error({ err }, 'usage report failed');
     return res.status(500).json({ error: 'the usage report was not stored' });

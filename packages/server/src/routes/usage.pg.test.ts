@@ -3,12 +3,13 @@
  * that row-level security applies to. It uses DATABASE_URL. With none, it starts a
  * PostgreSQL of its own on Linux x64.
  */
+import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, test } from 'vitest';
 import { closePgPools, ensurePgSchema, openPgPool, tenantQuery } from '@chat-recall/engine/core/store/pg-pool.js';
 import { runWithAuthor } from '@chat-recall/engine/core/store/tenant-context.js';
 import { pgTestUrl } from '@chat-recall/engine/test-support/pg-urls.js';
 import { canEmbedPostgres, embeddedPostgres } from '../../../../test/embedded-postgres.js';
-import { describeSessions, packDay, parseUsageUpload, projectsOfSessions, readBuckets, unpackDay, writeUsage } from '../data/token-usage.js';
+import { describeSessions, fillProjects, packDay, parseUsageUpload, projectsOfSessions, readBuckets, unpackDay, writeUsage } from '../data/token-usage.js';
 import { periodStarter, readQuery, summarise, tasksOf } from './usage.js';
 
 const GIVEN = pgTestUrl();
@@ -195,17 +196,66 @@ test('a query with a part that is not valid is refused', () => {
       expect(await stored('q3')).toEqual(['', '']);
     });
 
-    test('a day with no projects reads them from the sessions, and the next report fills it', async () => {
+    test('a day with no projects reads them from the sessions, and the fill gives them to it', async () => {
       const day = Math.floor((at - 50 * DAY) / DAY) * DAY;
       await session('q4', 'example-app');
       await write('u1', upload([bucket({ hour: day, session: 'q4' })]), 'tablet');
       await sql('u1', `UPDATE token_usage SET projects = NULL WHERE tenant = $1 AND device_id = 'tablet'`, [TENANT]);
       await sql('u1', `DELETE FROM token_usage_sessions WHERE tenant = $1 AND device_id = 'tablet'`, [TENANT]);
       expect(await projects('q4')).toEqual(['example-app']);
-      await write('u1', upload([bucket({ hour: at, session: 'q1' })]), 'tablet');
+      await as('u1', () => fillProjects(TENANT, { deviceId: 'tablet', authorSub: 'u1' }));
       expect(await stored('q4')).toEqual(['example-app']);
       await sql('u1', `UPDATE memory_metadata SET project_id = 'acme' WHERE tenant = $1 AND id = 'q4'`, [TENANT]);
       expect(await projects('q4')).toEqual(['acme']);
+    });
+  });
+
+  describe('the work of a report', () => {
+    const DAY = 86_400_000;
+    const DAYS = 340;
+    const SESSIONS = 40;
+    const today = Math.floor(HOUR / DAY) * DAY;
+    const device = { deviceId: 'server', authorSub: 'u3' };
+    const list = (day: number) => Array.from({ length: SESSIONS }, (_, i) => bucket({ hour: day + (i % 24) * 3_600_000, session: `w-${day / DAY}-${i}` }));
+    const db = async (text: string, params: unknown[] = []) => as('u3', async () => tenantQuery(await openPgPool(), TENANT, text, params));
+
+    /** The statements that a call sends on the tables of the usage, with their parameters. */
+    async function sentBy(fn: () => Promise<void>): Promise<Array<{ sql: string; params: unknown[] }>> {
+      const sent: Array<{ sql: string; params: unknown[] }> = [];
+      const send = pg.Client.prototype.query;
+      pg.Client.prototype.query = function (this: pg.Client, ...args: any[]) {
+        if (typeof args[0] === 'string' && /token_usage|memory_metadata/.test(args[0])) sent.push({ sql: args[0], params: args[1] });
+        return (send as any).apply(this, args);
+      } as typeof send;
+      try { await fn(); } finally { pg.Client.prototype.query = send; }
+      return sent;
+    }
+
+    beforeAll(async () => {
+      const days = Array.from({ length: DAYS }, (_, i) => today - (DAYS - 1 - i) * DAY);
+      const text = days.map((day) => packDay(day, upload(list(day)).buckets.map((b) => ({ ...b, version: 1 }))));
+      // The rows of before the column `projects`.
+      await db(`INSERT INTO token_usage (tenant, author_sub, device_id, day, buckets) SELECT $1, 'u3', 'server', x.day, x.buckets
+        FROM unnest($2::bigint[], $3::text[]) AS x(day, buckets)`, [TENANT, days, text]);
+    });
+
+    // On 2026-12-31 a report of one day also filled ten older days in its request, and the request took 864 ms (issue #120).
+    test('a report reads and writes the days that it holds, and leaves the older days to the fill', async () => {
+      const filled = async () => (await db(`SELECT day FROM token_usage WHERE tenant = $1 AND device_id = 'server' AND projects IS NOT NULL ORDER BY day DESC`, [TENANT])).rows.map((r: { day: string }) => Number(r.day));
+      const sent = await sentBy(() => write('u3', upload([bucket({ hour: today, session: 'w-new' })]), 'server'));
+      expect(await filled()).toEqual([today]);
+      const looked = sent.find((s) => s.sql.includes('FROM memory_metadata'))!;
+      expect((looked.params[1] as string[]).length).toBe(SESSIONS + 1);
+
+      await as('u3', () => fillProjects(TENANT, device));
+      expect(await filled()).toEqual(Array.from({ length: 11 }, (_, i) => today - i * DAY));
+    });
+
+    test('a report finds its day in the index, with no read of the other days', async () => {
+      const sent = await sentBy(() => write('u3', upload([bucket({ hour: today, session: 'w-new', input: 2_000_000 })]), 'server'));
+      const read = sent.find((s) => /SELECT day, buckets, projects/.test(s.sql))!;
+      const plan = (await db(`EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) ${read.sql}`, read.params)).rows[0]['QUERY PLAN'][0].Plan;
+      expect(plan['Shared Hit Blocks'] + plan['Shared Read Blocks']).toBeLessThan(30);
     });
   });
 

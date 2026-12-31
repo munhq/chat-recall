@@ -85,7 +85,7 @@ export function mergeDay(stored: StoredBucket[], reported: StoredBucket[]): Stor
   return changed ? [...all.values()] : null;
 }
 
-/** A report also fills the projects of this many older days, so the rows of before the column get them in time. */
+/** One fill gives the projects to this many days, so the rows of before the column get them in time. */
 const FILL_DAYS = 10;
 type Projects = Record<string, string>;
 interface StoredDay { day: string; buckets: string; projects: Projects | null }
@@ -93,7 +93,7 @@ interface StoredDay { day: string; buckets: string; projects: Projects | null }
 const sessionsOf = (buckets: UsageBucket[]): string[] => [...new Set(buckets.map((b) => b.session))].filter((id) => id !== '');
 
 /** The project of the sessions that the server has: the id of the project, or the folder of a session with no project. */
-async function projectsOf(client: { query: (text: string, params: unknown[]) => Promise<{ rows: unknown[] }> }, tenant: string, ids: string[]): Promise<Map<string, string>> {
+async function projectsOf(client: Client, tenant: string, ids: string[]): Promise<Map<string, string>> {
   if (ids.length === 0) return new Map();
   const r = await client.query(`
     SELECT id, coalesce(nullif(project_id, ''), project_path, '') AS project FROM memory_metadata
@@ -101,8 +101,49 @@ async function projectsOf(client: { query: (text: string, params: unknown[]) => 
   return new Map((r.rows as Array<{ id: string; project: string }>).map((x) => [x.id, x.project]));
 }
 
-/** Store the hours of a device. Two reports of one device wait for each other. */
-export async function writeUsage(tenant: string, from: { deviceId: string; authorSub: string }, upload: UsageUpload): Promise<void> {
+type Device = { deviceId: string; authorSub: string };
+interface Client { query: (text: string, params?: unknown[]) => Promise<{ rows: unknown[] }> }
+
+/** Run a change of the rows of one device. Two changes of one device wait for each other. */
+async function changeDevice(tenant: string, from: Device, fn: (client: Client, key: string[]) => Promise<void>): Promise<void> {
+  const key = [tenant, from.authorSub, from.deviceId];
+  await tenantTx(await openPgPool(), tenant, async (client: Client) => {
+    await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [JSON.stringify(['token_usage', ...key])]);
+    await fn(client, key);
+  });
+}
+
+/** Write the days that change: the stored rows with the reported buckets, and with the projects of their sessions. */
+async function storeDays(client: Client, key: string[], rows: StoredDay[], reported: Map<number, StoredBucket[]>): Promise<void> {
+  const stored = new Map(rows.map((r) => [Number(r.day), r]));
+  const next = [...new Set([...stored.keys(), ...reported.keys()])].map((day) => {
+    const row = stored.get(day);
+    const before = row ? unpackDay(day, row.buckets) : [];
+    const merged = mergeDay(before, reported.get(day) ?? []);
+    return { day, buckets: merged ? packDay(day, merged) : row?.buckets ?? packDay(day, []), changed: merged !== null, known: row?.projects ?? null, sessions: sessionsOf(merged ?? before) };
+  });
+  const found = await projectsOf(client, key[0], [...new Set(next.flatMap((d) => d.sessions.filter((id) => !d.known?.[id])))]);
+  const write = next.flatMap((d) => {
+    const projects = Object.fromEntries(d.sessions.map((id) => [id, d.known?.[id] || found.get(id) || '']));
+    const same = d.known !== null && d.sessions.every((id) => d.known![id] === projects[id]);
+    return d.changed || !same ? [{ ...d, projects: JSON.stringify(projects) }] : [];
+  });
+  if (write.length === 0) return;
+  await client.query(`
+    INSERT INTO token_usage (tenant, author_sub, device_id, day, buckets, projects)
+    SELECT $1, $2, $3, x.day, x.buckets, x.projects::jsonb FROM unnest($4::bigint[], $5::text[], $6::text[]) AS x(day, buckets, projects)
+    ON CONFLICT (tenant, author_sub, device_id, day) DO UPDATE SET buckets = excluded.buckets, projects = excluded.projects`,
+  [...key, write.map((d) => d.day), write.map((d) => d.buckets), write.map((d) => d.projects)]);
+  const links = write.flatMap((d) => d.sessions.filter((id) => d.known?.[id] === undefined).map((id) => ({ id, day: d.day })));
+  if (links.length === 0) return;
+  await client.query(`
+    INSERT INTO token_usage_sessions (tenant, author_sub, device_id, session_id, day)
+    SELECT $1, $2, $3, x.id, x.day FROM unnest($4::text[], $5::bigint[]) AS x(id, day) ON CONFLICT DO NOTHING`,
+  [...key, links.map((l) => l.id), links.map((l) => l.day)]);
+}
+
+/** Store the hours of a device. A report reads and writes only the days that it holds. */
+export async function writeUsage(tenant: string, from: Device, upload: UsageUpload): Promise<void> {
   if (upload.buckets.length === 0) return;
   const days = new Map<number, StoredBucket[]>();
   for (const b of upload.buckets) {
@@ -111,41 +152,25 @@ export async function writeUsage(tenant: string, from: { deviceId: string; autho
     if (!list) days.set(day, list = []);
     list.push({ ...b, version: upload.version });
   }
-  const key = [tenant, from.authorSub, from.deviceId];
-  await tenantTx(await openPgPool(), tenant, async (client) => {
-    await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [JSON.stringify(['token_usage', ...key])]);
-    // The days of the report, and the newest days that have no projects yet. The lock keeps the projects that a session
-    // writes at the same time.
+  await changeDevice(tenant, from, async (client, key) => {
+    // The lock keeps the projects that a session writes at the same time.
     const old = await client.query(`
       SELECT day, buckets, projects FROM token_usage
-       WHERE tenant = $1 AND author_sub = $2 AND device_id = $3 AND (day = ANY($4::bigint[]) OR day IN (
-         SELECT day FROM token_usage WHERE tenant = $1 AND author_sub = $2 AND device_id = $3 AND projects IS NULL ORDER BY day DESC LIMIT ${FILL_DAYS}))
-       ORDER BY day FOR UPDATE`, [...key, [...days.keys()]]);
-    const stored = new Map((old.rows as StoredDay[]).map((r) => [Number(r.day), r]));
-    const next = [...new Set([...stored.keys(), ...days.keys()])].map((day) => {
-      const row = stored.get(day);
-      const before = row ? unpackDay(day, row.buckets) : [];
-      const merged = mergeDay(before, days.get(day) ?? []);
-      return { day, buckets: merged ? packDay(day, merged) : row?.buckets ?? packDay(day, []), changed: merged !== null, known: row?.projects ?? null, sessions: sessionsOf(merged ?? before) };
-    });
-    const found = await projectsOf(client, tenant, [...new Set(next.flatMap((d) => d.sessions.filter((id) => !d.known?.[id])))]);
-    const write = next.flatMap((d) => {
-      const projects = Object.fromEntries(d.sessions.map((id) => [id, d.known?.[id] || found.get(id) || '']));
-      const same = d.known !== null && d.sessions.every((id) => d.known![id] === projects[id]);
-      return d.changed || !same ? [{ ...d, projects: JSON.stringify(projects) }] : [];
-    });
-    if (write.length === 0) return;
-    await client.query(`
-      INSERT INTO token_usage (tenant, author_sub, device_id, day, buckets, projects)
-      SELECT $1, $2, $3, x.day, x.buckets, x.projects::jsonb FROM unnest($4::bigint[], $5::text[], $6::text[]) AS x(day, buckets, projects)
-      ON CONFLICT (tenant, author_sub, device_id, day) DO UPDATE SET buckets = excluded.buckets, projects = excluded.projects`,
-    [...key, write.map((d) => d.day), write.map((d) => d.buckets), write.map((d) => d.projects)]);
-    const links = write.flatMap((d) => d.sessions.filter((id) => d.known?.[id] === undefined).map((id) => ({ id, day: d.day })));
-    if (links.length === 0) return;
-    await client.query(`
-      INSERT INTO token_usage_sessions (tenant, author_sub, device_id, session_id, day)
-      SELECT $1, $2, $3, x.id, x.day FROM unnest($4::text[], $5::bigint[]) AS x(id, day) ON CONFLICT DO NOTHING`,
-    [...key, links.map((l) => l.id), links.map((l) => l.day)]);
+       WHERE tenant = $1 AND author_sub = $2 AND device_id = $3 AND day = ANY($4::bigint[]) ORDER BY day FOR UPDATE`, [...key, [...days.keys()]]);
+    await storeDays(client, key, old.rows as StoredDay[], days);
+  });
+}
+
+/**
+ * Give the newest days of a device that have no projects their projects. The route runs it after its answer: ten days
+ * hold thousands of sessions, and a report that filled them took 864 ms (issue #120).
+ */
+export async function fillProjects(tenant: string, from: Device): Promise<void> {
+  await changeDevice(tenant, from, async (client, key) => {
+    const old = await client.query(`
+      SELECT day, buckets, projects FROM token_usage
+       WHERE tenant = $1 AND author_sub = $2 AND device_id = $3 AND projects IS NULL ORDER BY day DESC LIMIT ${FILL_DAYS} FOR UPDATE`, key);
+    await storeDays(client, key, old.rows as StoredDay[], new Map());
   });
 }
 
