@@ -1,7 +1,7 @@
 # The tests of chat-recall as Buck2 targets (munhq/desk#244): each shard of vitest is an action on declared inputs, so
 # NativeLink serves the result of a shard whose inputs did not change, and the shards run in parallel on the workers. The
 # rules are the workflow buck-node, mounted by `checkouts` of .desk/config.json. The check is //:check.
-load("@desk_node//:defs.bzl", "action", "node_action", "node_modules")
+load("@desk_node//:defs.bzl", "action", "node_action", "node_modules", "vitest_groups")
 
 WORKSPACES = ["packages/engine", "packages/cli", "packages/server"]
 
@@ -58,11 +58,7 @@ action(
 
 SOURCES = glob(["**", "**/.*", "**/.*/**"], exclude = ["**/.git/**", "**/.desk-work/**", ".desk/**", "node_modules/**", "packages/node_modules/**", "packages/*/node_modules/**", "packages/server/client/node_modules/**", "buck-out/**", ".buckconfig*", "BUCK", "coverage/**"])
 
-# vitest of each package in two shards, as the checks `packages/<name>:test-<n>of2` ran. The tests of the cli read the public
-# plugin files, which `build:public` writes first.
-# A shard reads its own package, the packages it imports (the tests resolve `@chat-recall/engine` to its source), the root
-# configuration of vitest and the files at the root that the tests read. A change in another package does not change its inputs,
-# so the cache serves the shard (AGENTS.md, "Keep a check under 60 s", rule 3).
+# The files of the packages and of the root, for the tests and the checks below.
 # The tsconfig and the package.json of every package: the root tsconfig references them all, and vitest reads them.
 ROOT_FILES = glob(["*.json", "*.ts", "*.md", ".npmrc", "packages/*/tsconfig*.json", "packages/*/package.json", "packages/server/client/tsconfig*.json"], exclude = ["package-lock.json"]) + ["package-lock.json"]
 SHARED_DIR_NAMES = ["test", "plugin", "skills", "hooks", "scripts", ".claude-plugin", ".cursor-plugin", "chatgpt-plugin", "docs", "docker"]
@@ -129,43 +125,49 @@ PG_TESTS_EXTRA = [
     "packages/engine/src/core/store/toolkit-presence-seed.test.ts",
 ]
 
-# Balanced PG / non-PG shards (13 test actions total):
-# - Non-PG shards do not fetch :postgres_tools or boot embedded Postgres.
-# - PG shards amortize embeddedPostgres() startup (5 PG actions instead of 9).
-# - CLI shards run build:public inline so all 13 shards execute in one parallel wave without a second RE queue wait.
-# - Each shard lists only its own test files in srcs so editing one test file invalidates only that shard.
-# - The Postgres shards write postgres-tests.json and //:postgres_tests adds them up (scripts/check-root.sh).
-ENGINE_PG_TESTS = sorted(glob(["packages/engine/src/**/*.pg.test.ts"]) + PG_TESTS_EXTRA)
-ENGINE_UNIT_TESTS = sorted(glob(["packages/engine/src/**/*.test.ts"], exclude = ["**/*.e2e.test.ts", "**/*.pg.test.ts"] + PG_TESTS_EXTRA) + ["test/pg-skip-guard.test.ts"])
-CLI_TESTS = sorted(glob(["packages/cli/src/**/*.test.ts"], exclude = ["**/*.e2e.test.ts"]))
-SERVER_PG_TESTS = sorted(glob(["packages/server/src/**/*.pg.test.ts", "packages/server/client/src/**/*.pg.test.ts"], exclude = [CLICKHOUSE_TEST]))
-SERVER_UNIT_TESTS = sorted(glob(["packages/server/src/**/*.test.ts", "packages/server/client/src/**/*.test.ts"], exclude = ["**/*.e2e.test.ts", "**/*.pg.test.ts", CLICKHOUSE_TEST]))
+# vitest of the three packages: one step for each group of 8 test files. A group gets the files that its tests import or name,
+# so a change runs the groups that use the changed file (munhq/desk#443). A test that starts the CLI, or that reads a built
+# file or the repository, runs in `<name>-whole-<n>` after the build of the CLI.
+# - The groups of `test-unit` do not fetch :postgres_tools and start no PostgreSQL.
+# - The result of a group of `test-pg` is the number of its Postgres tests, and //:postgres_tests adds them up
+#   (scripts/check-root.sh).
+PG_TESTS = glob(["packages/*/src/**/*.pg.test.ts", "packages/*/client/src/**/*.pg.test.ts"], exclude = [CLICKHOUSE_TEST]) + PG_TESTS_EXTRA
+UNIT_TESTS = glob(["packages/*/src/**/*.test.ts", "packages/*/client/src/**/*.test.ts"], exclude = ["**/*.e2e.test.ts", "**/*.pg.test.ts"] + PG_TESTS_EXTRA) + ["test/pg-skip-guard.test.ts"]
+TEST_SRCS = ROOT_FILES + SHARED_DIRS + SERVER_FILES + ENGINE_FILES + CLI_FILES
+TEST_SHARED = glob(["*.json", "packages/*/tsconfig*.json", "packages/*/package.json", "packages/server/client/tsconfig*.json", "test/**"])
+TEST_ALWAYS = ["vitest.config.ts", "vitest.setup.ts", "test/pg-global-setup.ts", "test/pg-skip-guard.ts"]
+TEST_ALIAS = {"@chat-recall/engine": "packages/engine/src"}
 
-SHARD_SPECS = [
-    ("test-engine-unit", ENGINE_UNIT_TESTS, 2, False, ROOT_FILES + SHARED_DIRS + ENGINE_SRC, {}, ""),
-    ("test-engine-pg", ENGINE_PG_TESTS, 2, True, ROOT_FILES + SHARED_DIRS + ENGINE_SRC, {}, ""),
-    ("test-cli", CLI_TESTS, 2, False, ROOT_FILES + SHARED_DIRS + CLI_SRC + ENGINE_SRC, {}, "npm run build:public && "),
-    ("test-server-unit", SERVER_UNIT_TESTS, 4, False, ROOT_FILES + SHARED_DIRS + SERVER_SRC + ENGINE_SRC + CLI_SRC, {}, ""),
-    ("test-server-pg", SERVER_PG_TESTS, 2, True, ROOT_FILES + SHARED_DIRS + SERVER_SRC + ENGINE_SRC + CLI_SRC, {}, ""),
-]
+UNIT_STEPS = vitest_groups(
+    name = "test-unit",
+    tests = UNIT_TESTS,
+    srcs = TEST_SRCS,
+    shared = TEST_SHARED,
+    always = TEST_ALWAYS,
+    alias = TEST_ALIAS,
+    # These make the path of a file from parts: the hooks and the skills of the CLI, and the pages of the account.
+    whole = [
+        "packages/cli/src/install-hooks.test.ts",
+        "packages/cli/src/install-skills.test.ts",
+        "packages/server/src/auth/account-copy.test.ts",
+    ],
+    whole_before = "npm run build:public && ",
+    whole_shards = 2,
+)
 
-TEST_ENTRIES = [
-    ("%s-%d" % (prefix, idx + 1), files[idx::count], is_pg, base_srcs, base_deps, before)
-    for prefix, files, count, is_pg, base_srcs, base_deps, before in SHARD_SPECS
-    for idx in range(count)
-]
-
-[
-    node_action(
-        name = name,
-        srcs = base_srcs + shard_files,
-        deps = dict(base_deps, postgres = ":postgres_tools") if is_pg else base_deps,
-        priority = 3,
-        cmd = before + ("CHAT_RECALL_TEST_POSTGRES_TOOLS=$D_postgres CHAT_RECALL_PG_SUMMARY=$B/postgres-tests.json " if is_pg else "") + "npx vitest run " + " ".join(shard_files) + " --maxWorkers=2 --testTimeout=60000",
-        result = "cp $B/postgres-tests.json $O" if is_pg else "echo ok > $O",
-    )
-    for name, shard_files, is_pg, base_srcs, base_deps, before in TEST_ENTRIES
-]
+PG_SUMMARY = "$B/postgres-tests.json"
+PG_STEPS = vitest_groups(
+    name = "test-pg",
+    tests = PG_TESTS,
+    srcs = TEST_SRCS,
+    shared = TEST_SHARED,
+    always = TEST_ALWAYS,
+    alias = TEST_ALIAS,
+    vars = "CHAT_RECALL_TEST_POSTGRES_TOOLS=$D_postgres CHAT_RECALL_PG_SUMMARY=" + PG_SUMMARY + " ",
+    deps = {"postgres": ":postgres_tools"},
+    result = "if [ ! -f " + PG_SUMMARY + " ]; then echo '{\"files\":0,\"ran\":0,\"skipped\":0}' > " + PG_SUMMARY + "; fi && cp " + PG_SUMMARY + " $O",
+    whole_before = "npm run build:public && ",
+)
 
 node_action(
     name = "test-clickhouse",
@@ -176,8 +178,8 @@ node_action(
     result = "cp $B/postgres-tests.json $O",
 )
 
-ALL_TEST_TARGETS = [entry[0] for entry in TEST_ENTRIES] + ["test-clickhouse"]
-PG_TEST_TARGETS = [entry[0] for entry in TEST_ENTRIES if entry[2]] + ["test-clickhouse"]
+PG_TEST_TARGETS = [step.removeprefix(":") for step in PG_STEPS] + ["test-clickhouse"]
+ALL_TEST_TARGETS = [step.removeprefix(":") for step in UNIT_STEPS] + PG_TEST_TARGETS
 
 action(
     name = "postgres_tests",

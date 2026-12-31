@@ -14,7 +14,7 @@ The PC of the owner is not a test machine. Do not run a test suite, a lint or a 
 
 | Check | Where it runs |
 |---|---|
-| the vitest shards of the engine, the CLI and the server, with the Postgres tests (`TEST_SHARDS` in `BUCK`), and the syntax check | the check `root` on the runners, before a landing |
+| the vitest tests of the engine, the CLI and the server, in one cached step for each group of 8 files (`UNIT_STEPS` and `PG_STEPS` in `BUCK`), and the syntax check | the check `root` on the runners, before a landing |
 | the store tests and the server tests on PostgreSQL 18, with Redis | GitHub Actions, the jobs `postgres-tests` and `server-tests` of `.github/workflows/ci.yml` |
 
 ## The Postgres tests
