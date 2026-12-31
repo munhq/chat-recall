@@ -289,6 +289,13 @@ export const CONCURRENT_INDEXES: ReadonlyArray<{ name: string; create: string; d
     drops: [],
   },
   {
+    // The archive rows that hold no archive (listSessionsToSendAgain, issue #94). The index has only these
+    // rows, so it is empty when each of them is repaired, and GET /api/status/sessions reads one block of it.
+    name: 'idx_raw_sessions_no_archive',
+    create: `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_raw_sessions_no_archive ON raw_sessions (tenant, session_id) WHERE NOT (object_key <> '' OR gz IS NOT NULL)`,
+    drops: [],
+  },
+  {
     // The status and the size of the change of each session on a page (PgOutcomeCache.badges). The table gave
     // one block for each session: 97 to 279 ms in the slow requests of 2026-12-31 (issue #118).
     name: 'idx_session_outcome_badge',

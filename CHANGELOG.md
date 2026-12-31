@@ -4,7 +4,7 @@ All notable changes are tracked here, newest first. Versioning follows [SemVer](
 
 ## [Unreleased]
 ### Fixed
-- **Server: a session whose archive row holds no archive is asked for again** (munhq/chat-recall#94). A restore of the database in November 2026 left out the keys of the archives, and 266 sessions still had a row with a size and no bytes. The server compared a new capture with that row and stored nothing, and each repair pass logged an error for each of them. Such a row now counts as no archive: the pass asks the collector for the session, and the next capture is stored. A write with no bytes and no key is refused.
+- **Server: a session whose archive row holds no archive is asked for again** (munhq/chat-recall#94). A restore of the database in November 2026 left out the keys of the archives, and 266 sessions still had a row with a size and no bytes. The server compared a new capture with that row and stored nothing, and each repair pass logged an error for each of them. Such a row now counts as no archive: the pass asks the collector for the session, and the next capture is stored. A write with no bytes and no key is refused. `GET /api/status/sessions` lists these sessions as `empty`, so the installed collectors send them again.
 - **Demo: the sample conversations show** (munhq/chat-recall#114). The demo account is a member of five workspaces, and the app opened an empty one. The new setting `DEMO_TENANT` names the workspace of the sample.
 
 ## [0.7.98] — 2026-12-31

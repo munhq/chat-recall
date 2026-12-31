@@ -306,7 +306,7 @@ const base = (n: number, o: number) => JSON.stringify({ v: 6, messages: Array.fr
 
   test('a session without a stored conversation is listed for a resend', async () => {
     await session('tail-empty');
-    const ids = await asAuthor(() => store.listSessionsWithoutContent());
+    const ids = await asAuthor(() => store.listSessionsToSendAgain());
     expect(ids).toContain('tail-empty');
     expect(ids).not.toContain('tail-batch');
   });

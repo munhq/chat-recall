@@ -38,7 +38,7 @@ interface Sent { sql: string; params: unknown[]; viewer: string }
   let app: express.Express;
 
   const clean = () => runUnrestricted(async () => {
-    for (const table of [...TABLES, 'session_tombstones']) {
+    for (const table of [...TABLES, 'raw_sessions', 'session_tombstones']) {
       await tenantQuery(pool, TENANT, `DELETE FROM ${table} WHERE tenant=$1`, [TENANT]);
     }
   });
@@ -83,6 +83,11 @@ interface Sent { sql: string; params: unknown[]; viewer: string }
          SELECT $1, md5(n::text)::uuid::text || '#0000000000', 'session_tail', '{}', '', n FROM generate_series(1, $2::int) n
          UNION ALL SELECT $1, 'no-body', 'session', '', '', 1`,
         [TENANT, SESSIONS]);
+      // The first archive row is whole, and the second one lost its key in a restore.
+      await c.query(
+        `INSERT INTO raw_sessions (tenant, session_id, tool, mtime, size, gz, object_key, captured_at)
+         SELECT $1, md5(n::text)::uuid::text, 'claude', n, 100, NULL, CASE WHEN n = 1 THEN 'key-1' ELSE '' END, 1 FROM generate_series(1, 2) n`,
+        [TENANT]);
       await c.query(`INSERT INTO session_tombstones (tenant, session_id, deleted_at) VALUES ($1, 'deleted-1', 1)`, [TENANT]);
     }));
     // VACUUM leaves a page out until the commit of its rows is in the log on the disk, and while a
@@ -137,13 +142,14 @@ interface Sent { sql: string; params: unknown[]; viewer: string }
     return total;
   }
 
-  test('the answer has the sessions of the member, the deleted ones and the ones with no conversation', async () => {
+  test('the answer has the sessions of the member, the deleted ones and the ones to send again', async () => {
     const { body } = await list();
     expect(body.count).toBe(SESSIONS + 2);
     expect(body.sessions.slice(0, 3).map((s: any) => s.mtime)).toEqual([20001, 20000, SESSIONS]);
     expect(body.sessions.some((s: any) => s.id === 'hidden-empty' || s.id === 'a-plan')).toBe(false);
     expect(body.deleted).toEqual(['deleted-1']);
-    expect([...body.empty].sort()).toEqual(['no-body', 'no-row']);
+    const { rows } = await client.query(`SELECT md5('2')::uuid::text AS id`);
+    expect([...body.empty].sort()).toEqual([rows[0].id, 'no-body', 'no-row'].sort());
   });
 
   test(`the list of ${SESSIONS} sessions reads fewer than ${MAX_BLOCKS} blocks`, async () => {

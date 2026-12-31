@@ -1498,8 +1498,11 @@ export class PgStore implements StorageDriver {
    * or one with neither a body nor an object key. A collector sends these again.
    * The restore of 2026-11-14 left about 7,300 of them: the rows came back, and
    * the objects that held the conversations had been deleted by the purge.
+   * It also lists a session whose archive row has no bytes and no key: the restore left
+   * out the key, and a session is only whole with its archive (issue #94). A session with
+   * no archive row at all is not in the list, because its tool can have no archive.
    */
-  async listSessionsWithoutContent(): Promise<string[]> {
+  async listSessionsToSendAgain(): Promise<string[]> {
     // The row policy of content_cache looks for the parent of each row, 30,000
     // blocks for 10,000 sessions. So the comparison runs with no viewer, and the
     // second read keeps the sessions that the viewer can see.
@@ -1508,7 +1511,9 @@ export class PgStore implements StorageDriver {
     const empty = await runUnrestricted(() => this.qrWide(
       `SELECT id FROM memory_metadata WHERE tenant = $1 AND source_type = 'session'
        EXCEPT
-       SELECT id FROM content_cache WHERE tenant = $1 AND source_type = 'session' AND (content_json <> '' OR object_key <> '')`,
+       SELECT id FROM content_cache WHERE tenant = $1 AND source_type = 'session' AND (content_json <> '' OR object_key <> '')
+       UNION
+       SELECT session_id FROM raw_sessions WHERE tenant = $1 AND NOT ${HAS_ARCHIVE}`,
       [this.t], { id: 'text' }));
     if (empty.length === 0) return [];
     const rows = await this.qr(

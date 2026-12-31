@@ -121,8 +121,8 @@ router.get('/archives', async (_req, res) => {
  * have a raw archive, so a session stored without one would look missing there.
  * Ids and mtimes only, about 100 bytes per session. `deleted` lists the ids that
  * carry a tombstone: the server refuses them, so a collector must not queue them.
- * `empty` lists the sessions that are stored without a conversation: a collector
- * sends these again.
+ * `empty` lists the sessions that are stored without a conversation, or with an
+ * archive row that holds no archive: a collector sends these again.
  */
 router.get('/sessions', async (_req, res) => {
   try {
@@ -130,13 +130,13 @@ router.get('/sessions', async (_req, res) => {
     const store = await createStore();
     try {
       const [rows, tombstones, empty] = await Promise.all([
-        store.listSessionTimes(), store.listTombstones(), store.listSessionsWithoutContent(),
+        store.listSessionTimes(), store.listTombstones(), store.listSessionsToSendAgain(),
       ]);
       res.json({
         count: rows.length,
         sessions: rows.map((r) => ({ id: r.id, mtime: Number(r.mtime) || 0 })),
         deleted: tombstones.map((t) => t.session_id),
-        // Stored without a conversation: the collector sends these again.
+        // Stored without a conversation or its archive: the collector sends these again.
         empty,
       });
     } finally { await store.close(); }
