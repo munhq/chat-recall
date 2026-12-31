@@ -74,6 +74,7 @@ SERVER_FILES = glob(["packages/server/**", "packages/server/.*", "packages/serve
 ENGINE_SRC = glob(["packages/engine/**", "packages/engine/.*", "packages/engine/**/.*"], exclude = PACKAGE_EXCLUDE + NON_TEST_EXCLUDE)
 CLI_SRC = glob(["packages/cli/**", "packages/cli/.*", "packages/cli/**/.*"], exclude = PACKAGE_EXCLUDE + NON_TEST_EXCLUDE)
 SERVER_SRC = glob(["packages/server/**", "packages/server/.*", "packages/server/**/.*"], exclude = PACKAGE_EXCLUDE + NON_TEST_EXCLUDE)
+SERVER_SRC_ONLY = glob(["packages/server/src/**", "packages/server/package.json"], exclude = PACKAGE_EXCLUDE + NON_TEST_EXCLUDE)
 
 # The PostgreSQL of the tests with pgvector (issue #90). The Postgres test targets share this one install, and the cache keeps it.
 action(
@@ -201,16 +202,15 @@ node_action(
     priority = 3,
 )
 
-# The memory test of the ingest (scripts/ingest-memory-test.mjs): the check `ingest-memory`. It uses the production packages,
-# the PostgreSQL of the tests, and the engine, the server and the CLI that the images use, so it compiles nothing. The check
-# prints the peaks from the result, so a result of the cache shows them too.
+# The memory test of the ingest (scripts/ingest-memory-test.mjs): the check `ingest-memory`. The script removes the types of
+# the engine, the server and the CLI with esbuild, so the test waits for no other target; the checks `root` and the images
+# check the types. The check prints the peaks from the result, so a result of the cache shows them too.
 node_action(
     name = "ingest_memory",
-    srcs = ["package.json", "packages/engine/package.json", "packages/server/package.json", "packages/cli/package.json", "scripts/ingest-memory-test.mjs"] + glob(["test/request-budget/*.mjs"]),
-    deps = {"postgres": ":postgres_tools", "engine": ":engine_dist", "server": ":server_dist", "cli": ":cli_pack"},
-    node_modules_target = ":prod_modules",
+    srcs = ENGINE_SRC + SERVER_SRC_ONLY + CLI_SRC + ["package.json", "scripts/ingest-memory-test.mjs"] + glob(["test/request-budget/*.mjs"]),
+    deps = {"postgres": ":postgres_tools"},
     priority = 4,
-    cmd = "cp -RL $D_engine packages/engine/dist && cp -RL $D_server/server packages/server/dist && cp -RL $D_cli/packages/cli/dist packages/cli/dist && { node scripts/ingest-memory-test.mjs --heap 128 --sizes 20 --tools $D_postgres --built > $B/ingest-memory.txt 2>&1 || { cat $B/ingest-memory.txt >&2; exit 1; }; }",
+    cmd = "node scripts/ingest-memory-test.mjs --heap 128 --sizes 20 --tools $D_postgres > $B/ingest-memory.txt 2>&1 || { cat $B/ingest-memory.txt >&2; exit 1; }",
     result = "cp $B/ingest-memory.txt $O",
 )
 

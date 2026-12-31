@@ -27,7 +27,7 @@
 import { execFileSync, fork } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
 import { once } from 'node:events';
-import { chmodSync, copyFileSync, createReadStream, createWriteStream, mkdirSync, mkdtempSync, rmSync, statSync } from 'node:fs';
+import { chmodSync, copyFileSync, createReadStream, createWriteStream, mkdirSync, mkdtempSync, readdirSync, rmSync, statSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -219,9 +219,6 @@ async function startStorage(dir) {
       if (res.headersSent) res.destroy(); else res.writeHead(500).end(String(error));
     }
   });
-  // Node closes a connection 5 s after the last byte of an answer went out, and the app can still read that answer: on a busy
-  // machine the read ended with `terminated: other side closed` (run 95121).
-  http.keepAliveTimeout = 0;
   http.listen(0, '127.0.0.1');
   await once(http, 'listening');
   return { url: `http://127.0.0.1:${http.address().port}`, stop: () => { http.closeAllConnections(); http.close(); } };
@@ -267,6 +264,21 @@ async function start(name, heap, env) {
   return it;
 }
 
+/** The engine, the server and the CLI without their types, and their data files. `tsc` checks the types in other checks. */
+async function compile() {
+  const { build } = await import('esbuild');
+  await Promise.all(['engine', 'server', 'cli'].map((name) => {
+    const [src, out] = ['src', 'dist'].map((folder) => join(ROOT, 'packages', name, folder));
+    const files = readdirSync(src, { recursive: true });
+    for (const file of files.filter((f) => f.endsWith('.json'))) {
+      mkdirSync(dirname(join(out, file)), { recursive: true });
+      copyFileSync(join(src, file), join(out, file));
+    }
+    const entryPoints = files.filter((f) => f.endsWith('.ts') && !f.endsWith('.test.ts') && !f.endsWith('.d.ts')).map((f) => join(src, f));
+    return build({ entryPoints, outbase: src, outdir: out, format: 'esm', platform: 'node', target: 'es2022', supported: { 'import-attributes': true }, logLevel: 'warning' });
+  }));
+}
+
 async function main() {
   const { values } = parseArgs({ options: { heap: { type: 'string', default: '128' }, sizes: { type: 'string', default: '50,500' }, limit: { type: 'string', default: '400' }, tools: { type: 'string' }, built: { type: 'boolean', default: false } } });
   const [heap, limit] = [Number(values.heap), Number(values.limit)];
@@ -283,7 +295,7 @@ async function main() {
   let status = 2;
   try {
     const run = (command, args) => execFileSync(command, args, { cwd: ROOT, stdio: ['ignore', 'inherit', 'inherit'] });
-    if (!values.built) run('npx', ['tsc', '-b', 'packages/server', 'packages/cli']);
+    if (!values.built) await compile();
     if (!values.tools) {
       for (const name of ['package.json', 'package-lock.json']) copyFileSync(join(ROOT, 'test/request-budget/tools', name), join(work, name));
       run('npm', ['ci', '--prefix', work, '--no-audit', '--no-fund', '--ignore-scripts', '--loglevel=error']);
