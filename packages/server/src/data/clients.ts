@@ -11,6 +11,15 @@ import { createEvents } from '@munhq/data-kit/events';
 let int8Parsed = false;
 
 /**
+ * Write the loss of a connection to the log. Postgres ends each connection when it restarts. A query that runs gets the
+ * error itself, and the pool opens a new connection for the next one. Node stops a process on an `error` event that
+ * nobody hears: on 2027-01-01 each restart of Postgres stopped every pod of this server.
+ */
+function connectionLost(e: Error): void {
+  console.warn(`[pg] a connection ended (${e.message})`);
+}
+
+/**
  * One pool. The boot, the workers and the requests share it. Each query counts in
  * the budget that is open: the request, or a job or a migration of rules.ts. A
  * query with none writes a log line. The database sets the statement timeout, so
@@ -21,7 +30,11 @@ export function pgPool(url: string, options: { max: number }): pg.Pool {
     pg.types.setTypeParser(20, (v) => (v === null ? null : parseInt(v, 10)) as unknown as string);
     int8Parsed = true;
   }
-  return connectPool(url, options.max, 0, {}, 'chat-recall');
+  const pool = connectPool(url, options.max, 0, {}, 'chat-recall');
+  // The pool hears a connection that waits in it, and the connection itself is heard while a caller holds it.
+  pool.on('error', connectionLost);
+  pool.on('connect', (client) => { client.on('error', connectionLost); });
+  return pool;
 }
 
 // A command waits 1 s at most, so a slow Redis delays a request and never stops it.
