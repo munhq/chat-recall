@@ -49,7 +49,8 @@ match, every match is ranked.
 The word list, the ids and the other short columns of a chunk are in its row,
 and only a long text is out of line. So the match, the sort and the rank read
 no other block for a chunk. A server that stored its chunks before this layout
-moves the columns in the background, 1,000 chunks a minute.
+moves the columns in the background, up to 4,000 chunks a minute, and logs each
+pass.
 
 On a server with row security, Postgres uses the search index only after a
 superuser runs `packages/server/cloud/migrations/operator/leakproof-search-operators.sql`
