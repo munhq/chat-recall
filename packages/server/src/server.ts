@@ -696,7 +696,7 @@ if (!isServerMode()) {
 // other half of zero-downtime rolling (the rest is the preStop drain + SIGTERM
 // handler below).
 // build identifies the running image ("did the deploy actually roll?"). The
-// Dockerfile stamps git sha or build time into BUILD_STAMP_FILE; 'dev' outside
+// image has the landed revision in BUILD_STAMP, or a file that BUILD_STAMP_FILE names; 'dev' outside
 // an image. Read once — it can't change while the process lives.
 const BUILD_STAMP = process.env.BUILD_STAMP || (() => {
   try { return readFileSync(process.env.BUILD_STAMP_FILE || '/app/.build-stamp', 'utf-8').trim() || 'dev'; }

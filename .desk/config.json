@@ -21,19 +21,19 @@
     {
       "repo": "munhq/desk",
       "path": ".desk/workflows/buck-base",
-      "at": 1380,
+      "at": 1391,
       "subpath": "workflows/buck-base"
     },
     {
       "repo": "munhq/desk",
       "path": ".desk/workflows/buck-node",
-      "at": 1380,
+      "at": 1391,
       "subpath": "workflows/buck-node"
     },
     {
       "repo": "munhq/desk",
       "path": ".desk/workflows/request-budget",
-      "at": 1380,
+      "at": 1391,
       "subpath": "workflows/request-budget"
     }
   ],
@@ -59,7 +59,7 @@
     {
       "name": "selfhost",
       "image": "ghcr.io/munhq/chat-recall",
-      "changeArg": "GIT_SHA",
+      "changeArg": "BUILD_STAMP",
       "secrets": [
         "npmtoken"
       ],
@@ -69,7 +69,7 @@
       ],
       "timeoutMinutes": 45,
       "baseFrom": "chat-recall-deps",
-      "build": "sh scripts/image-selfhost.sh",
+      "build": "sh .desk/workflows/buck-node/scripts/image-target.sh //:selfhost-image",
       "workdir": "/app",
       "cmd": [
         "node",
@@ -81,8 +81,7 @@
         "PORT": "5000",
         "CHAT_RECALL_SERVER_MODE": "server",
         "CHAT_RECALL_DATA_DIR": "/data",
-        "STATIC_DIR": "/app/client",
-        "BUILD_STAMP_FILE": "/app/.build-stamp"
+        "STATIC_DIR": "/app/client"
       },
       "paths": [
         ".buckconfig",
@@ -91,7 +90,6 @@
         "package-lock.json",
         "package.json",
         "packages/**",
-        "scripts/image-selfhost.sh",
         "tsconfig.base.json",
         "tsconfig.json"
       ],
@@ -113,7 +111,7 @@
         "timeoutMinutes": 10
       },
       "image": "ghcr.io/munhq/chat-recall-cloud",
-      "changeArg": "GIT_SHA",
+      "changeArg": "BUILD_STAMP",
       "secrets": [
         "npmtoken",
         "privatenames"
@@ -123,7 +121,7 @@
       ],
       "timeoutMinutes": 45,
       "baseFrom": "chat-recall-deps",
-      "build": "sh scripts/image-cloud.sh",
+      "build": "CHAT_RECALL_PRIVATE_NAMES=\"$(cat \"${DESK_BUILD_SECRET_PRIVATENAMES_FILE:-/dev/null}\")\" sh .desk/workflows/buck-node/scripts/image-target.sh //:cloud-image $(sh scripts/mounts-hash.sh)",
       "workdir": "/app",
       "cmd": [
         "node",
@@ -135,8 +133,7 @@
         "PORT": "5000",
         "CHAT_RECALL_SERVER_MODE": "server",
         "CHAT_RECALL_DATA_DIR": "/data",
-        "STATIC_DIR": "/app/client",
-        "BUILD_STAMP_FILE": "/app/.build-stamp"
+        "STATIC_DIR": "/app/client"
       },
       "paths": [
         ".buckconfig",
@@ -147,7 +144,6 @@
         "package.json",
         "packages/**",
         "scripts/dump-reference.mjs",
-        "scripts/image-cloud.sh",
         "scripts/mounts-hash.sh",
         "site-src/**",
         "tsconfig.base.json",
@@ -189,7 +185,7 @@
     },
     {
       "name": "root",
-      "command": "sh scripts/check-root.sh",
+      "command": "sh .desk/workflows/buck-base/scripts/buck-with.sh RESULT=//:postgres_tests //:check -- sh -c 'cat \"$RESULT\"'",
       "secrets": {
         "NODE_AUTH_TOKEN": "npmtoken"
       },
@@ -338,7 +334,7 @@
     },
     {
       "name": "ingest-memory",
-      "command": "sh scripts/check-ingest-memory.sh",
+      "command": "sh .desk/workflows/buck-base/scripts/buck-with.sh RESULT=//:ingest_memory -- sh -c 'cat \"$RESULT\"'",
       "secrets": {
         "NODE_AUTH_TOKEN": "npmtoken"
       },
@@ -354,7 +350,6 @@
         "packages/server/src/routes/sync.ts",
         "packages/cli/src/raw-archive-parts.ts",
         "scripts/ingest-memory-test.mjs",
-        "scripts/check-ingest-memory.sh",
         "BUCK",
         "package-lock.json",
         "test/request-budget/postgres.mjs",
@@ -364,7 +359,7 @@
     },
     {
       "name": "request-budget",
-      "command": "sh scripts/request-budget.sh",
+      "command": "sh .desk/workflows/buck-base/scripts/buck-with.sh --log REQUEST_BUDGET_LOG REQUEST_BUDGET_APP=//:budget-app#app REQUEST_BUDGET_TOOLS/node_modules=//:request-budget-tools ./node_modules/typescript=//:request-budget-tools#typescript -- node test/request-budget/shards.mjs",
       "stage": "nightly",
       "timeoutMinutes": 20,
       "resources": {
@@ -379,7 +374,6 @@
         "packages/engine/**",
         "packages/server/**",
         "packages/cli/**",
-        "scripts/request-budget.sh",
         "test/request-budget/**",
         "BUCK",
         ".buckconfig",
@@ -496,6 +490,7 @@
           "GET /api/live-sessions",
           "GET /api/live-sessions/:address",
           "GET /api/live-sessions/asks",
+          "GET /api/live-sessions/ended",
           "GET /api/live-sessions/thread/:threadId",
           "GET /api/me",
           "GET /api/memory/browse/:sourceType",
@@ -924,6 +919,7 @@
         "reason": "The endpoint reads rows that grow with the history of the tenant (#79)"
       },
       "GET /api/live-sessions/asks": {},
+      "GET /api/live-sessions/ended": {},
       "GET /api/live-sessions/thread/:threadId": {},
       "GET /api/me": {},
       "GET /api/memory/browse/:sourceType": {},

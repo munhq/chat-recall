@@ -2,7 +2,7 @@
 /**
  * Is the live server running the image of a landing?
  *
- * The cloud image stamps the landing's revision into `/app/.build-stamp`, and
+ * The cloud image has the landing's revision in the variable `BUILD_STAMP`, and
  * the server answers that stamp on `/health` as `build` — but only to a request
  * that proves it is the operator. The operator door has two shapes: the admin
  * key on a self-host box, the session of an operator account on the hosted

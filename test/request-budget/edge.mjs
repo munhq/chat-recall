@@ -21,7 +21,7 @@ import { deviceToken, sessionCookie } from './caller.mjs';
 import { freePort } from './free-port.mjs';
 
 const { REQUEST_BUDGET_APP: app, REQUEST_BUDGET_LOG: log, BETTER_AUTH_SECRET: secret, STRIPE_WEBHOOK_SECRET: webhookSecret, BETTER_AUTH_URL: origin } = process.env;
-if (!app || !log) throw new Error('REQUEST_BUDGET_APP or REQUEST_BUDGET_LOG is not set: run sh scripts/request-budget.sh');
+if (!app || !log) throw new Error('REQUEST_BUDGET_APP or REQUEST_BUDGET_LOG is not set: run desk try --only request-budget');
 
 const MODES = {
   cloud: { CHAT_RECALL_SERVER_MODE: 'server', CHAT_RECALL_EDITION: 'cloud', AUTH_PROVIDER: 'better-auth' },

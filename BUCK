@@ -2,6 +2,7 @@
 # NativeLink serves the result of a shard whose inputs did not change, and the shards run in parallel on the workers. The
 # rules are the workflow buck-node, mounted by `checkouts` of .desk/config.json. The check is //:check.
 load("@desk_node//:defs.bzl", "action", "node_action", "node_modules", "vitest_groups")
+load("@desk_node//:image.bzl", "image_root")
 
 WORKSPACES = ["packages/engine", "packages/cli", "packages/server"]
 
@@ -131,7 +132,7 @@ PG_TESTS_EXTRA = [
 # file or the repository, runs in `<name>-whole-<n>` after the build of the CLI.
 # - The groups of `test-unit` do not fetch :postgres_tools and start no PostgreSQL.
 # - The result of a group of `test-pg` is the number of its Postgres tests, and //:postgres_tests adds them up
-#   (scripts/check-root.sh).
+#   (the check `root` prints it).
 PG_TESTS = glob(["packages/*/src/**/*.pg.test.ts", "packages/*/client/src/**/*.pg.test.ts"], exclude = [CLICKHOUSE_TEST]) + PG_TESTS_EXTRA
 UNIT_TESTS = glob(["packages/*/src/**/*.test.ts", "packages/*/client/src/**/*.test.ts"], exclude = ["**/*.e2e.test.ts", "**/*.pg.test.ts"] + PG_TESTS_EXTRA) + ["test/pg-skip-guard.test.ts"]
 TEST_SRCS = ROOT_FILES + SHARED_DIRS + SERVER_FILES + ENGINE_FILES + CLI_FILES
@@ -225,8 +226,8 @@ CHECKS.append(":syntax")
 
 # ── The self-host image (docker/Dockerfile.server, stage `runtime`) ───────────────────────────────────────────────────────────
 # Each stage of the Dockerfile is a cached target. The root of the image layer is //:selfhost-image: /app with the production
-# packages, the built engine, server and client, the migrations and the CLI package. The build stamp is written by the image
-# script, because it changes with every landing.
+# packages, the built engine, server and client, the migrations and the CLI package. The build stamp is the variable BUILD_STAMP
+# of the image (`changeArg` of .desk/config.json), because it changes with every landing.
 TSCONFIGS = ["tsconfig.base.json", "tsconfig.json"]
 ENGINE = glob(["packages/engine/**", "packages/engine/.*", "packages/engine/**/.*"], exclude = ["**/*.tsbuildinfo", "packages/engine/node_modules/**", "packages/engine/dist/**"])
 SERVER = glob(["packages/server/**", "packages/server/.*", "packages/server/**/.*"], exclude = ["**/*.tsbuildinfo", "packages/server/node_modules/**", "packages/server/dist/**", "packages/server/client/**"])
@@ -302,24 +303,44 @@ node_action(
 # The production packages, as the root of the image chat-recall-deps. The self-host and the cloud image name it in `baseFrom`,
 # so a landing that keeps the lock file builds, fetches and pushes only the files of the app: with the packages in the same
 # layer, the runner fetched 590 MiB and pushed 193 MB for each cloud image (run 74420, munhq/desk#413).
-action(
+image_root(
     name = "image-deps",
-    srcs = [],
-    deps = {"prod": ":prod_modules"},
-    out = "image-deps",
-    directory = True,
-    cmd = "O=`realpath -m $OUT` && P=`realpath $DEP_prod` && mkdir -p $O/app/packages/server && cp -R $P/node_modules $O/app/node_modules && if [ -d $P/packages/server/node_modules ]; then cp -R $P/packages/server/node_modules $O/app/packages/server/node_modules; fi",
+    at = {
+        "app/node_modules": ":prod_modules#node_modules",
+    },
+    # The links of the workspaces name packages/engine and packages/cli, which the layer of the app holds.
+    dead_links = True,
 )
 
-# The root of the image layer over chat-recall-deps. The sources are links into the project tree, so the folder of the
-# migrations is copied with -L. A link with no target in the root fails the build.
-action(
-    name = "selfhost-image",
-    srcs = ["package.json", "package-lock.json", "packages/engine/package.json", "packages/server/package.json", "packages/server/cloud/migrate.mjs", "scripts/seed-demo-account.mjs"] + glob(["packages/server/cloud/migrations/**", "packages/server/scripts/import-*-users.mjs"]),
-    deps = {"engine": ":engine_dist", "server": ":server_dist", "client": ":client_dist", "cli": ":cli_pack"},
-    out = "selfhost-image",
-    directory = True,
-    cmd = "O=`realpath -m $OUT` && E=`realpath $DEP_engine` && S=`realpath $DEP_server` && C=`realpath $DEP_client` && L=`realpath $DEP_cli` && cd $SRCDIR && A=$O/app && mkdir -p $A/packages/engine $A/packages/server/scripts $A/migrate $A/install $A/packages/cli $A/scripts && cp package.json package-lock.json $A/ && cp packages/engine/package.json $A/packages/engine/ && cp packages/server/package.json $A/packages/server/ && cp -R $E $A/packages/engine/dist && cp -R $S/server $A/packages/server/dist && cp -R $C $A/client && cp packages/server/cloud/migrate.mjs $A/migrate/migrate.mjs && cp -RL packages/server/cloud/migrations $A/migrate/migrations && cp packages/server/scripts/import-*-users.mjs $A/packages/server/scripts/ && cp -R $L/install/. $A/install/ && cp -R $L/packages/cli/. $A/packages/cli/ && cp scripts/seed-demo-account.mjs $A/scripts/seed-demo-account.mjs && L=`find $A -xtype l` && if [ -n \"$L\" ]; then echo \"dead links in the image: $L\" >&2; exit 1; fi",
+# The root of the image layer over chat-recall-deps, for each of the two images with its web client. /data is the folder of the SQLite database.
+[
+    image_root(
+        name = name,
+        srcs = ["package.json", "package-lock.json", "packages/engine/package.json", "packages/server/package.json", "packages/server/cloud/migrate.mjs", "scripts/seed-demo-account.mjs"] + glob(["packages/server/cloud/migrations/**", "packages/server/scripts/import-*-users.mjs"]),
+        at = {
+            "app/packages/engine/dist": ":engine_dist",
+            "app/packages/server/dist": ":server_dist#server",
+            "app/client": client,
+            "app/install": ":cli_pack#install",
+            "app/packages/cli": ":cli_pack#packages/cli",
+        },
+        copy = {"app/migrate/migrations": "packages/server/cloud/migrations"},
+        files = dict({
+            "app/migrate/migrate.mjs": "packages/server/cloud/migrate.mjs",
+        }, **{"app/" + f: f for f in ["package.json", "package-lock.json", "packages/engine/package.json", "packages/server/package.json", "scripts/seed-demo-account.mjs"] + glob(["packages/server/scripts/import-*-users.mjs"])}),
+        run = "mkdir -p $O/data",
+    )
+    for name, client in {"selfhost-image": ":client_dist", "cloud-image": ":cloud_client"}.items()
+]
+
+# The self-host image as one folder, for the check `request-budget`: the packages and the app. A dead link fails here.
+image_root(name = "budget-app", parts = [":image-deps"], at = {"app": ":selfhost-image#app"})
+
+# The packages of the check `request-budget`: PostgreSQL and the compiler that reads the routes.
+node_modules(
+    name = "request-budget-tools",
+    root = "test/request-budget/tools",
+    srcs = ["test/request-budget/tools/package.json", "test/request-budget/tools/package-lock.json"],
 )
 
 # ── The cloud image (docker/Dockerfile.server, target `cloud`) ─────────────────────────────────────────────────────────────────
@@ -393,15 +414,8 @@ action(
     cmd = "P=$PWD && O=`realpath -m $OUT` && R=`realpath $DEP_reference` && B=`mktemp -d -p ${DESK_ACTION_TMP:-/tmp}` && trap 'rm -rf \"$B\"' EXIT && cp -RL $SRCDIR/. $B/ && chmod -R u+w $B && W=$B/w && mkdir -p $W/product/packages/server/client/public $W/product/packages/server/client/src $W/product/packages/cli/src $W/product/packages/engine/src/mcp $W/product/packages/engine/src/core $W/product/packages/server/src/util $W/product/packages/server/src/routes && cd $B && cp README.md $W/product/README.md && cp -R docs $W/product/docs && cp -R packages/server/client/public/fonts $W/product/packages/server/client/public/fonts && cp packages/server/client/src/index.css packages/server/client/src/fonts.css $W/product/packages/server/client/src/ && cp packages/cli/package.json $W/product/packages/cli/ && cp packages/cli/src/mcp.ts $W/product/packages/cli/src/ && cp packages/engine/src/mcp/tools.ts $W/product/packages/engine/src/mcp/ && cp packages/engine/src/core/live-session-scan.ts packages/engine/src/core/free-plan.ts $W/product/packages/engine/src/core/ && cp packages/server/src/util/entitlements.ts packages/server/src/util/billing.ts $W/product/packages/server/src/util/ && cp packages/server/src/routes/licence.ts $W/product/packages/server/src/routes/ && mkdir -p $W/web-standards && cp -R $P/site-src $W/site-src && cp -R $P/web-standards/bin $W/web-standards/bin && rm -rf $W/site-src/node_modules $W/site-src/docs-site/node_modules && chmod -R u+w $W && mkdir -p $B/home && printf '#!/bin/sh\\nexport TMPDIR=/tmp\\nexec chromium --no-sandbox \"$@\"\\n' > $B/chrome && chmod 755 $B/chrome && cd $W && (cd site-src && npm ci --no-audit --no-fund --loglevel=error) && (cd site-src/docs-site && npm ci --no-audit --no-fund --loglevel=error) && CLIENT_DIR=$W/product/packages/server/client DIST_DIR=$W/overlay/site REQUIRE_LEGAL=1 node site-src/build-marketing.mjs && test -s overlay/site/terms/index.html && test -s overlay/site/privacy/index.html && node web-standards/bin/seo-audit.mjs --dist overlay/site --config site-src/seo.config.json && node site-src/check-parity.mjs product && node site-src/check-links.mjs --dist overlay/site && (cd site-src && HOME=$B/home CHROME=$B/chrome CLIENT_DIR=$W/product/packages/server/client node render-cards.mjs --check) && cp $R/reference.json product/reference.json && (cd site-src/docs-site && PRODUCT_DIR=$W/product npm run build && cp -r build $W/overlay/site/docs) && test -s overlay/site/docs/index.html && mkdir -p $O && cp -R overlay/site/. $O/",
 )
 
-# The root of the cloud image layer: the self-host root, with the cloud client and the overlay of the site in /app/client.
-action(
-    name = "cloud-image",
-    srcs = [],
-    deps = {"base": ":selfhost-image", "client": ":client_dist_cloud", "site": ":site_overlay"},
-    out = "cloud-image",
-    directory = True,
-    cmd = "O=`realpath -m $OUT` && B=`realpath $DEP_base` && C=`realpath $DEP_client` && S=`realpath $DEP_site` && mkdir -p $O && cp -R $B/. $O/ && chmod -R u+w $O && rm -rf $O/app/client && mkdir -p $O/app/client && cp -R $C/. $O/app/client/ && chmod -R u+w $O/app/client && cp -R $S/. $O/app/client/ && chmod -R u+w $O/app/client",
-)
+# The client of the cloud image: the cloud build, with the site and the docs on top.
+image_root(name = "cloud_client", parts = [":client_dist_cloud", ":site_overlay"])
 
 # The design audit of the screens behind auth, edition or billing state (issue #44). It builds both clients — the self-host
 # build and the VITE_CLOUD build, because three of the ten screens exist only in the second — and renders the ten screens on a

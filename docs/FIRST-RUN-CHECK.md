@@ -35,7 +35,7 @@ browser, and the script goes on.
 
 ## 1. Is the live build the landing?
 
-The cloud image writes the revision of its landing to `/app/.build-stamp`. The
+The cloud image has the revision of its landing in the variable `BUILD_STAMP`. The
 server answers that stamp on `/health` as `build`, but only to a request that
 proves it is the operator (the public answer has `status` and `timestamp` only).
 

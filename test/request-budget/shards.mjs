@@ -7,9 +7,10 @@
 // (`--list`), because a part does not know the routes of the others. With an argument, such as `--only "GET /health"`,
 // there is one run with the whole config.
 import { spawn } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { ruleFaults } from './rules.mjs';
 import { exitCodeOf, FAULT, faultsAfterRepeat, OPEN, routesToRepeat } from './verdict.mjs';
 
 const RUN = '.desk/workflows/request-budget/run.mjs';
@@ -42,11 +43,21 @@ function part(routes, mine) {
   return { routes: { ...others, sources, budgets: pick(routes.budgets), waits: pick(routes.waits) } };
 }
 
+/** The server writes its log to REQUEST_BUDGET_LOG. Each request that broke a data rule there is a fault, unless the check did not run (2). */
+function withRules(code) {
+  const log = process.env.REQUEST_BUDGET_LOG;
+  if (code === 2 || !log || !existsSync(log)) return code;
+  const faults = ruleFaults(readFileSync(log, 'utf8'));
+  for (const fault of faults) console.log(fault);
+  console.log(`request-budget: ${faults.length} faults of the data rules`);
+  return faults.length > 0 ? 1 : code;
+}
+
 const args = process.argv.slice(2);
 if (args.length > 0) {
   const { code, text } = await run(args);
   process.stdout.write(text);
-  process.exit(code);
+  process.exit(withRules(code));
 }
 
 const { routes } = JSON.parse(readFileSync('.desk/config.json', 'utf8'));
@@ -79,7 +90,7 @@ try {
   const table = [...new Set(lines.filter((line) => !FAULT.test(line)))];
   console.log([...table, '', ...faults].join('\n'));
   console.log(`request-budget: ${Object.keys(routes.budgets).length} routes in ${PARTS} parts, ${faults.length} lines of faults, ${((performance.now() - start) / 1000).toFixed(0)} s`);
-  process.exitCode = exitCodeOf({ results, faults, open });
+  process.exitCode = withRules(exitCodeOf({ results, faults, open }));
 } finally {
   rmSync(dir, { recursive: true, force: true });
 }

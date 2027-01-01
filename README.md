@@ -523,7 +523,7 @@ Run the check on the runners:
 desk try --only request-budget
 ```
 
-The section `routes` of `.desk/config.json` holds the list of the routes and their limits. The folder `test/request-budget` holds the data and the calls. `sh scripts/request-budget.sh --list` compares the list with the code and starts no server.
+The section `routes` of `.desk/config.json` holds the list of the routes and their limits. The folder `test/request-budget` holds the data and the calls. The check compares the list with the code.
 
 When you add an endpoint, a page or an MCP tool, do these steps:
 

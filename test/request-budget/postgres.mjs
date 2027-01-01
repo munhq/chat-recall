@@ -9,7 +9,7 @@ import { promisify } from 'node:util';
 import { freePort } from './free-port.mjs';
 
 const { REQUEST_BUDGET_TOOLS: tools, REQUEST_BUDGET_APP: app } = process.env;
-if (!tools || !app) throw new Error('REQUEST_BUDGET_TOOLS or REQUEST_BUDGET_APP is not set: run sh scripts/request-budget.sh');
+if (!tools || !app) throw new Error('REQUEST_BUDGET_TOOLS or REQUEST_BUDGET_APP is not set: run desk try --only request-budget');
 const BIN = join(tools, 'node_modules/@embedded-postgres/linux-x64/native/bin');
 const START_MS = 30_000;
 /** PostgreSQL refuses to run as root, and a runner can be a container of root. This is the user `nobody`. */
