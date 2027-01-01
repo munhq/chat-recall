@@ -5,8 +5,15 @@
  * are installed or loaded. Agents that did not load the skill called the tools
  * from their one-line descriptions: they guessed line numbers for recall_show,
  * missed, and then read the raw transcript file.
+ *
+ * The first paragraph tells the model when to search. The text held only the
+ * how, and an agent with a memory tool does not look on its own: in a public
+ * test of 80 runs, 0 of 20 looked when only the tool description asked for it,
+ * and 20 of 20 looked when the server instructions did.
  */
 export const SERVER_INSTRUCTIONS = [
+  'Before you start a task, call recall_search once with the subject of the task. Do this before you read or change a file. Past sessions hold the decisions, conventions and failed attempts of this project, and the repository does not show them. Follow what you find, and say so if it conflicts with the request. Skip the search for a question that needs no project knowledge.',
+  '',
   'How to read past work with these tools:',
   '1. If your client has the chat-recall skill, load it before the first recall_* call.',
   '2. To find a past session, use recall_search or recall_memory_search.',

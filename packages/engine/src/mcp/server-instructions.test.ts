@@ -20,6 +20,10 @@ describe('server instructions', () => {
     await server.close();
   });
 
+  test('they open with the search before a task', () => {
+    expect(SERVER_INSTRUCTIONS.split('\n')[0]).toMatch(/^Before you start a task, call recall_search/);
+  });
+
   test('every tool and parameter they name exists', async () => {
     // The list a client receives, not the source text: the schemas are made from the zod schemas.
     const saved = process.env.CHAT_RECALL_MCP_PROFILE;
