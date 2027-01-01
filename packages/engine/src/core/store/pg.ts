@@ -39,7 +39,6 @@ import { currentAuthor, runUnrestricted } from './tenant-context.js';
 import { getObjectStore, rawObjectKey, contentObjectKey, contentDigest, gzipTextAsync, readCachedBody } from './object-store.js';
 import { isStagedSegment, REBUILD_SUFFIX, tailOfSession, tailRange, tailRanges, TAIL_SESSIONS, TAIL_IN_RANGE, messagesOf, VISIT_SEGMENTS, TAIL_SOURCE_TYPE, TAIL_INLINE_MAX_BYTES, TAIL_COMPACT_MAX_SEGMENTS, TAIL_COMPACT_MAX_BYTES, TAIL_COMPACT_IDLE_MS, TAIL_SEGMENT_TARGET_BYTES, tailRowId, parseTailRowId, tailStateOf, mergeEnvelopeWithTails, pageEnvelope, peekEnvelopeTail, markerTail, planPageRead, rebuildTailId, repairTailId, splitInRowRebuild, scanEnvelopeText, INGEST_PARSE_MAX_BYTES, splitIntoPages, TAIL_REPAGE_MIN_BASE_BYTES, type EnvelopePage, type TailBody, type TailState } from './session-tails.js';
 import { cachedSample, FTS_RANK_CAP, sampleWords, searchUsesIndex, selectiveTerms, type WordSample } from './fts-terms.js';
-import { itemHead } from './item-head.js';
 import { embedPolicy, trivialSessionPredicateSql } from './embed-policy.js';
 import { runAfterCommit, runHooks, type CommitHook } from './after-commit.js';
 
@@ -411,17 +410,16 @@ export class PgStore implements StorageDriver {
     const a = currentAuthor();
     const now = Date.now();
     await this.q(
-      `INSERT INTO memory_metadata (tenant,id,source_type,title,project_path,project_id,content_preview,file_path,mtime,indexed_at,extra_json,author_sub,author_device,extra_head,extra_head_at)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)
+      `INSERT INTO memory_metadata (tenant,id,source_type,title,project_path,project_id,content_preview,file_path,mtime,indexed_at,extra_json,author_sub,author_device)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)
        ON CONFLICT (tenant,id,source_type) DO UPDATE SET
          title=excluded.title, project_path=excluded.project_path, project_id=excluded.project_id,
          content_preview=excluded.content_preview, file_path=excluded.file_path, mtime=excluded.mtime,
          indexed_at=excluded.indexed_at, extra_json=excluded.extra_json,
-         extra_head=excluded.extra_head, extra_head_at=excluded.extra_head_at,
          author_sub=COALESCE(memory_metadata.author_sub, excluded.author_sub),
          author_device=COALESCE(memory_metadata.author_device, excluded.author_device)`,
       [this.t, item.id, item.sourceType, item.title, item.projectPath, projectId,
-       item.contentPreview || '', item.filePath, intMs(item.mtime), now, JSON.stringify(item.extra || {}), a.sub, a.device, itemHead(item.sourceType, item.extra), now],
+       item.contentPreview || '', item.filePath, intMs(item.mtime), now, JSON.stringify(item.extra || {}), a.sub, a.device],
     );
   }
 
@@ -1977,16 +1975,15 @@ export class PgStore implements StorageDriver {
     const rows = list.map((it) => {
       const resolved = !it.projectId && it.projectPath ? resolveProjectId(it.projectPath) : null;
       const projectId = it.projectId ?? (resolved && resolved.source !== 'ignored' ? resolved.id : '');
-      return [this.t, it.id, it.sourceType, it.title, it.projectPath, projectId, it.contentPreview || '', it.filePath, intMs(it.mtime), now, JSON.stringify(it.extra || {}), a.sub, a.device, itemHead(it.sourceType, it.extra), now];
+      return [this.t, it.id, it.sourceType, it.title, it.projectPath, projectId, it.contentPreview || '', it.filePath, intMs(it.mtime), now, JSON.stringify(it.extra || {}), a.sub, a.device];
     });
     await bulkInsert(client, 'memory_metadata',
-      ['tenant', 'id', 'source_type', 'title', 'project_path', 'project_id', 'content_preview', 'file_path', 'mtime', 'indexed_at', 'extra_json', 'author_sub', 'author_device', 'extra_head', 'extra_head_at'],
+      ['tenant', 'id', 'source_type', 'title', 'project_path', 'project_id', 'content_preview', 'file_path', 'mtime', 'indexed_at', 'extra_json', 'author_sub', 'author_device'],
       rows,
       `ON CONFLICT (tenant,id,source_type) DO UPDATE SET
          title=excluded.title, project_path=excluded.project_path, project_id=excluded.project_id,
          content_preview=excluded.content_preview, file_path=excluded.file_path, mtime=excluded.mtime,
          indexed_at=excluded.indexed_at, extra_json=excluded.extra_json,
-         extra_head=excluded.extra_head, extra_head_at=excluded.extra_head_at,
          author_sub=COALESCE(memory_metadata.author_sub, excluded.author_sub),
          author_device=COALESCE(memory_metadata.author_device, excluded.author_device)
        WHERE memory_metadata.title           IS DISTINCT FROM excluded.title

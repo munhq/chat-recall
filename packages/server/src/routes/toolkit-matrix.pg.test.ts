@@ -14,13 +14,10 @@ import express from 'express';
 import request from 'supertest';
 import pg from 'pg';
 import { closePgPools, ensurePgSchema, openPgPool, tenantQuery, tenantTx } from '@chat-recall/engine/core/store/pg-pool.js';
-import { itemHead } from '@chat-recall/engine/core/store/item-head.js';
 import { NAME_FIELD } from '@chat-recall/engine/core/toolkit-sync.js';
 import { runUnrestricted, runWithAuthor, runWithTenant } from '@chat-recall/engine/core/store/tenant-context.js';
 import { pgTestUrl } from '@chat-recall/engine/test-support/pg-urls.js';
 import { createStore } from '../imports.js';
-import { job } from '../data/rules.js';
-import { fillToolkitHeads } from '../services/item-heads.js';
 import router from './toolkit.js';
 
 const PG_URL = pgTestUrl();
@@ -115,37 +112,44 @@ interface Sent { sql: string; params: unknown[] }
     expect((await get('/api/toolkit/matrix')).body.skill.s1).toEqual({ 'dev-2:claude': 'claude_skill_s1' });
   });
 
-  test('the matrix follows a write of an earlier version, and the fill writes the head of its item', async () => {
+  test('the matrix and the counts follow a statement that changes the text of an item', async () => {
     const extra = JSON.stringify({ tool: 'codex', skillName: 's2', syncedDeviceId: 'dev-3', body: 'text'.repeat(500) });
-    await sql(`UPDATE memory_metadata SET extra_json=$2, indexed_at=indexed_at+1 WHERE tenant=$1 AND id='claude_skill_s2'`, [extra]);
-    await sql(`UPDATE memory_metadata SET extra_head=NULL, extra_head_at=NULL WHERE tenant=$1 AND id='claude_skill_s3'`);
-    const before = (await get('/api/toolkit/matrix')).body.skill;
-    expect(before.s2).toEqual({ 'dev-3:codex': 'claude_skill_s2' });
-    expect(before.s3).toEqual({ 'dev-1:claude': 'claude_skill_s3' });
+    await sql(`UPDATE memory_metadata SET extra_json=$2 WHERE tenant=$1 AND id='claude_skill_s2'`, [extra]);
+    const { body } = await get('/api/toolkit/matrix');
+    expect(body.skill.s2).toEqual({ 'dev-3:codex': 'claude_skill_s2' });
+    expect(body.devices).toContain('dev-3');
+    const { counts } = (await get('/api/toolkit/status')).body;
+    expect(counts.skill.codex).toBe(1);
+    expect(counts.skill.claude).toBe(SKILLS - 1);
+  });
 
-    expect(await job('item-heads', () => fillToolkitHeads())).toBe(2);
+  test('a deleted item leaves the matrix and the counts', async () => {
+    await sql(`DELETE FROM memory_metadata WHERE tenant=$1 AND id='claude_skill_s3'`);
+    expect((await get('/api/toolkit/matrix')).body.skill.s3).toBeUndefined();
+    expect((await get('/api/toolkit/status')).body.counts.skill.claude).toBe(SKILLS - 2);
+  });
 
-    const { rows } = await sql(`SELECT extra_head FROM memory_metadata WHERE tenant=$1 AND id IN ('claude_skill_s2', 'claude_skill_s3') AND extra_head_at=indexed_at ORDER BY id`);
-    expect(rows.map((r: any) => JSON.parse(r.extra_head))).toEqual([
-      { tool: 'codex', skillName: 's2', syncedDeviceId: 'dev-3' },
-      { tool: 'claude', skillName: 's3', syncedDeviceId: 'dev-1' },
+  test('a system item and a shared item are in the counts and have no cell', async () => {
+    await save([
+      { ...skill(401), extra: { ...skill(401).extra, readonly: true } as never },
+      { ...skill(402), extra: { ...skill(402).extra, shared: true } as never },
     ]);
-    expect((await get('/api/toolkit/matrix')).body.skill).toEqual(before);
-    expect(await job('item-heads', () => fillToolkitHeads())).toBe(0);
+    const { body } = await get('/api/toolkit/matrix');
+    expect(body.skill.s401).toBeUndefined();
+    expect(body.skill.s402).toBeUndefined();
+    expect((await get('/api/toolkit/status')).body.counts.skill.claude).toBe(SKILLS);
   });
 
-  test('the fill leaves a row with a short text', async () => {
-    const extra = JSON.stringify({ tool: 'codex', skillName: 's4', syncedDeviceId: 'dev-4' });
-    await sql(`UPDATE memory_metadata SET extra_json=$2, extra_head=NULL, extra_head_at=NULL WHERE tenant=$1 AND id='claude_skill_s4'`, [extra]);
-    expect(await job('item-heads', () => fillToolkitHeads())).toBe(0);
-    expect((await get('/api/toolkit/matrix')).body.skill.s4).toEqual({ 'dev-4:codex': 'claude_skill_s4' });
-  });
-
-  test('a head holds the name field of each type of the matrix', () => {
-    for (const [type, field] of Object.entries(NAME_FIELD)) {
-      const head = itemHead(type === 'instructions' ? 'claude_md' : type, { [field]: 'a-name', body: 'text' });
-      expect(JSON.parse(head!)).toEqual({ [field]: 'a-name' });
+  test('a cell has the name field of its type, or the title for an item with no name', async () => {
+    const types = Object.entries(NAME_FIELD);
+    await save(types.flatMap(([type, field]) => [`named-${type}`, `title-${type}`].map((name) => ({
+      ...skill(500), id: `claude_${type}_${name}`, sourceType: (type === 'instructions' ? 'claude_md' : type) as 'skill', title: name.startsWith('title') ? name : 'a title',
+      extra: { tool: 'claude', scope: 'user', syncedDeviceId: 'dev-1', ...(name.startsWith('named') ? { [field]: name } : {}) } as never,
+    }))));
+    const { body } = await get('/api/toolkit/matrix');
+    for (const [type] of types) {
+      expect(body[type][`named-${type}`]).toEqual({ 'dev-1:claude': `claude_${type}_named-${type}` });
+      expect(body[type][`title-${type}`]).toEqual({ 'dev-1:claude': `claude_${type}_title-${type}` });
     }
-    expect(itemHead('session', { tool: 'claude' })).toBeNull();
   });
 });

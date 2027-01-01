@@ -880,10 +880,6 @@ END $$;
 -- column exists), same pattern as user_title/tool_title/collector_version above.
 ALTER TABLE memory_metadata       ADD COLUMN IF NOT EXISTS author_sub TEXT;
 ALTER TABLE memory_metadata       ADD COLUMN IF NOT EXISTS author_device TEXT;
--- #119: the short fields of extra_json of a toolkit item, and the indexed_at of the write
--- that made them; see item-head.ts. fillItemHeads writes them for the stored rows.
-ALTER TABLE memory_metadata       ADD COLUMN IF NOT EXISTS extra_head TEXT;
-ALTER TABLE memory_metadata       ADD COLUMN IF NOT EXISTS extra_head_at BIGINT;
 ALTER TABLE memory_chunks         ADD COLUMN IF NOT EXISTS author_sub TEXT;
 ALTER TABLE memory_chunks         ADD COLUMN IF NOT EXISTS author_device TEXT;
 ALTER TABLE session_metadata      ADD COLUMN IF NOT EXISTS author_sub TEXT;
@@ -1025,7 +1021,6 @@ BEGIN
 END $fn$;
 
 -- The triggers and the rows of the stored items come in one transaction, so no write is between them.
--- A head (item-head.ts) is the short form of a long text, so the read of the stored items passes over the texts.
 DO $$
 DECLARE tn TEXT;
 BEGIN
@@ -1045,7 +1040,7 @@ BEGIN
     PERFORM set_config('app.tenant', tn, true);
     PERFORM set_config('app.viewer', '*', true);
     PERFORM toolkit_item_put(m.tenant, m.source_type, m.id, m.title, m.mtime, m.author_sub, m.project_id,
-              toolkit_item_extra(CASE WHEN m.extra_head_at = m.indexed_at THEN m.extra_head ELSE m.extra_json END))
+              toolkit_item_extra(m.extra_json))
       FROM memory_metadata m
      WHERE m.tenant = tn AND m.source_type IN ('skill', 'mcp', 'command', 'agent', 'claude_md', 'hook', 'plugin');
   END LOOP;
