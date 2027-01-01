@@ -3461,9 +3461,14 @@ export class PgStore implements StorageDriver {
    * `.length`. On one tenant that is 11,406 rows per poll, and the panel polls:
    * 19,042 requests over seven days moved roughly 217 million rows to render a
    * number.
+   *
+   * A session id is unique in its tenant. DISTINCT takes the ids in the order of the
+   * primary key, so the planner reads that index. The row policy gives every plan about
+   * the same cost, and `count(*)` read the whole table: 791 blocks for 10,000 archives,
+   * and 421 from the indexes (issue #121).
    */
   async countRawSessions(): Promise<number> {
-    const r = await this.oneRo(`SELECT count(*)::int AS n FROM raw_sessions WHERE tenant=$1`, [this.t]);
+    const r = await this.oneRo(`SELECT count(DISTINCT session_id)::int AS n FROM raw_sessions WHERE tenant=$1`, [this.t]);
     return Number(r?.n ?? 0);
   }
   /**

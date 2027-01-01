@@ -637,6 +637,10 @@ ALTER TABLE raw_sessions ADD COLUMN IF NOT EXISTS scan_version  TEXT    NOT NULL
 ALTER TABLE raw_sessions ADD COLUMN IF NOT EXISTS scan_mark     TEXT    NOT NULL DEFAULT '';
 -- Finds the rows the backfill still has to move.
 CREATE INDEX IF NOT EXISTS idx_raw_unmigrated ON raw_sessions (tenant) WHERE object_key = '';
+-- #121: the count of the archives needs the tenant and the session id, which the primary
+-- key holds. On 2027-01-01 a vacuum had marked 160 of the 744 pages as visible to all, so
+-- the count read the table: 295 to 662 ms in four slow requests of GET /api/status/sync.
+ALTER TABLE raw_sessions SET (autovacuum_vacuum_scale_factor = 0.02, autovacuum_vacuum_insert_scale_factor = 0.02);
 
 CREATE TABLE IF NOT EXISTS wal_log (
   tenant     TEXT NOT NULL DEFAULT 'default',

@@ -259,9 +259,13 @@ export const CONCURRENT_INDEXES: ReadonlyArray<{ name: string; create: string; d
     // Each list of a source type orders by mtime and takes one page. With the
     // source type alone as the key, the first page of 10,000 sessions read and
     // sorted all 10,000 rows.
-    name: 'idx_mm_tenant_source_mtime',
-    create: 'CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_mm_tenant_source_mtime ON memory_metadata (tenant, source_type, mtime DESC)',
-    drops: ['idx_mm_tenant_source'],
+    // The count by source type (getStats) reads the whole range. The row policy reads the
+    // author and the project, so they are in the index and the count needs no block of the
+    // table. It read the table for each row before: 1.0 to 2.4 s in the three slowest
+    // requests of GET /api/status/sync on 2026-12-31 (issue #121).
+    name: 'idx_mm_source_items',
+    create: 'CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_mm_source_items ON memory_metadata (tenant, source_type, mtime DESC) INCLUDE (author_sub, project_id)',
+    drops: ['idx_mm_tenant_source', 'idx_mm_tenant_source_mtime'],
   },
   {
     // The list of projects (listProjectsSummary) counts the rows of each project and takes the path of the
