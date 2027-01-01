@@ -3,7 +3,14 @@
 All notable changes are tracked here, newest first. Versioning follows [SemVer](https://semver.org).
 
 ## [Unreleased]
+### Added
+- **CLI: `init` shows your own history before the sign-in** (munhq/chat-recall#126). It lists the sessions that Claude Code can delete in the next 7 days, and asks for one search in the history on the machine. Secrets are removed from each line, and nothing is sent. The search does not show with `--yes`, outside a terminal, or on a machine that is signed in.
+
+### Changed
+- **MCP: the instructions tell a tool to search past work before a task** (munhq/chat-recall#125). Claude Code searched in 0 of 10 fresh sessions with the earlier text, and in 10 of 10 with the new one.
+
 ### Fixed
+- **Hooks: a headless Claude session starts without a wait** (munhq/chat-recall#28). `claude -p` waited 95 s in the message hook and then failed. The hook now ends at once in a headless session, and a fault of the wait ends with exit code 0.
 - **CLI: the collector asks for the list of the stored sessions once a day** (munhq/chat-recall#122). The time of the last check was in the memory of the process. An MCP daemon whose CLI was updated starts a process for each sync, so it asked `GET /api/status/sessions` every two minutes: 291 requests in 12 hours from one account on 2027-01-01. Six of them met a slow moment of the database and took 232 to 1,347 ms, and they raised the p95 of the route to 1,434 ms. The time is now in `~/.chat-recall/ledger-check.json`. A new login runs the check at its first sync.
 
 ## [0.7.99] — 2027-01-01

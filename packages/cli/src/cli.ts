@@ -350,6 +350,41 @@ program
   .description('Semantic search for Claude Code sessions - recall and resume past conversations')
   .version(pkgVersion);
 
+
+/**
+ * The part of `init` that a person gets before any sign-in: the sessions that
+ * Claude Code deletes next, and one search in the history on this machine. The
+ * search is asked for only in a terminal, and Enter skips it.
+ */
+async function showLocalHistory(
+  rep: { note: (text: string) => void },
+  sessions: import('./local-preview.js').LocalSession[],
+  o: { ask: boolean },
+): Promise<void> {
+  const { expiringSessions, expiringLines, searchLocal, searchLines } = await import('./local-preview.js');
+  const { claudeBackend } = await import('@chat-recall/engine/core/backends/claude.js');
+  const { extractFirstUserPromptSync } = await import('@chat-recall/engine/core/first-prompt.js');
+  const { redactSecrets } = await import('@chat-recall/engine/core/secret-redactor.js');
+  const redact = (text: string) => redactSecrets(text, { force: true });
+  const files = new Map(sessions.filter((s) => s.fullPath).map((s) => [s.rawId, s.fullPath as string]));
+  const titleOf = (id: string) => redact(claudeBackend.getNativeTitle(id) ?? extractFirstUserPromptSync(files.get(id) ?? '', { maxLength: 200 }) ?? '');
+  for (const line of expiringLines(expiringSessions(sessions), titleOf)) rep.note(line);
+
+  if (!o.ask || !process.stdin.isTTY || !process.stdout.isTTY) return;
+  const { getBackend } = await import('@chat-recall/engine/core/tool-backend.js');
+  const { createInterface } = await import('node:readline/promises');
+  const rl = createInterface({ input: process.stdin, output: process.stdout });
+  let query = '';
+  try { query = (await rl.question('Search your history on this machine (Enter to skip): ')).trim(); } catch { /* the input closed */ } finally { rl.close(); }
+  if (!query) return;
+  const result = searchLocal(query, sessions, {
+    readEvents: (s) => getBackend(s.toolId as never)?.readEvents(s.rawId) ?? [],
+    readText: (s, lines) => getBackend(s.toolId as never)?.readEventsFromText?.(lines, s.mtime) ?? null,
+    redact,
+  });
+  for (const line of searchLines(query, result)) rep.note(line);
+}
+
 program
   .command('init')
   .description('Set up chat-recall: connect to your server, configure MCP, ship your local sessions')
@@ -432,7 +467,7 @@ program
           const { countLocalSessions } = await import('./funnel-telemetry.js');
           const backends = listAvailableBackends();
           const lists = backends.map((b) => {
-            let list: Array<{ created: string; projectPath?: string; fullPath?: string; mtime?: number }> = [];
+            let list: Array<{ toolId: string; rawId: string; created: string; projectPath?: string; fullPath?: string; mtime?: number }> = [];
             // No previews: they parse every file, and they made this listing
             // 10.4 s on a history of 13,214 sessions, against 0.9 s without.
             try { list = b.listSessions?.({ previews: false }) ?? []; } catch { list = []; }
@@ -454,6 +489,7 @@ program
             localSecrets = preview.withSecrets;
             const line = secretPreviewLine(preview);
             rep.note(chalk.dim(`  ${line ?? 'Passwords and keys are removed before upload.'} Nothing was sent yet.`));
+            await showLocalHistory(rep, lists.flatMap((l) => l.list), { ask: !options.yes && !options.promptJson && !firstTarget() });
           }
           if (transcripts === 0) {
             rep.warn(chalk.yellow(
