@@ -31,15 +31,21 @@ const isoOrNull = (ms: unknown): string | null => (ms === null || ms === undefin
 const orNull = (value: unknown): string | null => (value === null || value === undefined || value === '' ? null : String(value));
 const sinceOf = (since: Date | null): number => since?.getTime() ?? Date.now() - DEFAULT_WINDOW_MS;
 
-/** The last tool and the last operating system of each workspace, from its newest events of each kind. */
+/** The days that the disk of ClickHouse holds. The older months are in the object store, where one query took 8.3 s. */
+const DISK_DAYS = 30;
+
+/**
+ * The last tool and the last operating system of each workspace, from its newest events of each kind in DISK_DAYS. A
+ * workspace with no event in this time has neither, and the dashboard keeps the values that it has.
+ */
 async function lastClients(): Promise<Map<string, { tool: string; os: string }>> {
   if (!eventStore()) return new Map();
   const rows = await clickhouseRows(`
     SELECT user_id AS account, argMaxIf(tool, at, tool <> '') AS lastTool, argMaxIf(os, at, os <> '') AS lastOs
       FROM (SELECT user_id, ${AT} AS at, ${text('tool')} AS tool, ${text('os')} AS os FROM events
              WHERE (${KEY}) IN (
-               SELECT ${KEY} FROM events WHERE ${OURS} ORDER BY event_time DESC LIMIT ${CLIENT_EVENTS} BY user_id, name))
-     GROUP BY account`);
+               SELECT ${KEY} FROM events WHERE ${SINCE} ORDER BY event_time DESC LIMIT ${CLIENT_EVENTS} BY user_id, name))
+     GROUP BY account`, { since: Date.now() - DISK_DAYS * 86_400_000 });
   return new Map(rows.map((r) => [String(r.account), { tool: String(r.lastTool), os: String(r.lastOs) }]));
 }
 
