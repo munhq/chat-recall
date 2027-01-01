@@ -426,3 +426,64 @@ CHECKS.append(":design_audit")
 filegroup(name = "check", srcs = CHECKS)
 # `marketing-kit modules` runs on the installed packages, as a cached action (munhq/desk#244): the check `modules` builds it.
 node_action(name = "modules", srcs = SOURCES, cmd = "npx marketing-kit modules .", priority = 1)
+
+# The checks of this repository as cached Buck2 steps (workflows/buck-node/README.md of munhq/desk, "script_checks"). Each step names
+# every file that it reads: it runs again only when one of them changes.
+load("@desk_node//:defs.bzl", "script_checks")
+
+script_checks(
+    name = "steps",
+    srcs = [],
+    tree = glob([
+        "**",
+        ".assetguard-allow",
+        ".buckconfig",
+        ".desk/config.json",
+        ".dockerignore",
+        ".env.example",
+        ".gitattributes",
+        ".github/CODE_OF_CONDUCT.md",
+        ".github/CONTRIBUTING.md",
+        ".github/ISSUE_TEMPLATE/bug_report.yml",
+        ".github/ISSUE_TEMPLATE/config.yml",
+        ".github/ISSUE_TEMPLATE/feature_request.yml",
+        ".github/PULL_REQUEST_TEMPLATE.md",
+        ".github/SECURITY.md",
+        ".github/scripts/mcp-boot-check.cjs",
+        ".github/workflows/ci.yml",
+        ".github/workflows/compose-integration.yml",
+        ".github/workflows/fresh-install.yml",
+        ".github/workflows/mcp-registry.yml",
+        ".github/workflows/mcpb-bundle.yml",
+        ".github/workflows/notify-deploy.yml",
+        ".github/workflows/release-npm.yml",
+        ".gitignore",
+        ".npmrc",
+        "packages/cli/.gitignore",
+        "packages/server/client/.gitignore",
+        "packages/server/client/.npmrc",
+        "plugin/.mcp.json",
+    ], exclude = ["**/node_modules/**", "buck-out/**"]),
+    checks = {
+        "version": {
+            "cmd": "node scripts/sync-server-json.mjs --check",
+            "srcs": glob([
+                ".cursor-plugin/marketplace.json",
+                "packages/cli/package.json",
+                "plugin/.claude-plugin/plugin.json",
+                "scripts/sync-server-json.mjs",
+                "server.json",
+            ]),
+        },
+        "whole-archive-reads": {
+            "cmd": "node scripts/check-whole-archive-reads.mjs",
+            "srcs": glob([
+                "packages/**",
+                "packages/cli/.gitignore",
+                "packages/server/client/.gitignore",
+                "packages/server/client/.npmrc",
+                "scripts/check-whole-archive-reads.mjs",
+            ]),
+        },
+    },
+)

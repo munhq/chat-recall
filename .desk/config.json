@@ -21,19 +21,19 @@
     {
       "repo": "munhq/desk",
       "path": ".desk/workflows/buck-base",
-      "at": 1369,
+      "at": 1380,
       "subpath": "workflows/buck-base"
     },
     {
       "repo": "munhq/desk",
       "path": ".desk/workflows/buck-node",
-      "at": 1369,
+      "at": 1380,
       "subpath": "workflows/buck-node"
     },
     {
       "repo": "munhq/desk",
       "path": ".desk/workflows/request-budget",
-      "at": 1369,
+      "at": 1380,
       "subpath": "workflows/request-budget"
     }
   ],
@@ -161,8 +161,8 @@
   ],
   "validation": [
     {
-      "name": "version",
-      "command": "node scripts/sync-server-json.mjs --check",
+      "name": "checks",
+      "command": "sh .desk/workflows/buck-base/scripts/buck-run.sh build //:steps",
       "stage": "land",
       "timeoutMinutes": 2,
       "paths": [
@@ -170,7 +170,21 @@
         "/server.json",
         "/plugin/.claude-plugin/plugin.json",
         "/.cursor-plugin/marketplace.json",
-        "/scripts/sync-server-json.mjs"
+        "/scripts/sync-server-json.mjs",
+        "packages/**",
+        "scripts/check-whole-archive-reads.mjs",
+        "/BUCK",
+        "/.buckconfig",
+        ".desk/config.json"
+      ]
+    },
+    {
+      "name": "check-files",
+      "command": "sh .desk/workflows/buck-base/scripts/buck-run.sh build //:steps-files",
+      "stage": "land",
+      "timeoutMinutes": 10,
+      "paths": [
+        "/BUCK"
       ]
     },
     {
@@ -320,16 +334,6 @@
         "docs/media/design/**",
         "BUCK",
         ".desk/config.json"
-      ]
-    },
-    {
-      "name": "whole-archive-reads",
-      "command": "node scripts/check-whole-archive-reads.mjs",
-      "stage": "land",
-      "timeoutMinutes": 2,
-      "paths": [
-        "packages/**",
-        "scripts/check-whole-archive-reads.mjs"
       ]
     },
     {
