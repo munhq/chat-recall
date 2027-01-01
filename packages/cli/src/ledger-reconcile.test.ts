@@ -2,7 +2,10 @@
  * The ledger check against the server (issue #21). The ledger said 4,000
  * sessions were synced while the server held 479, for four days.
  */
-import { describe, test, expect, beforeEach } from 'vitest';
+import { describe, test, expect, beforeEach, afterEach } from 'vitest';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import {
   planReconcile, reconcileLedger, reconcileLedgerIfDue, reconcileMode, fetchServerSessions,
   RECONCILE_MAX_PER_RUN, RECONCILE_INTERVAL_MS, RECONCILE_BACKLOG_RETRY_MS, _resetReconcileClockForTests,
@@ -13,7 +16,19 @@ const rows = (entries: Array<[string, number]>): Map<string, { m: number }> =>
   new Map(entries.map(([id, m]) => [id, { m }]));
 const list = (ids: string[], deleted: string[] = []): ServerSessionList => ({ ids: new Set(ids), deleted: new Set(deleted) });
 
-beforeEach(() => _resetReconcileClockForTests());
+let dir = '';
+let savedDir: string | undefined;
+
+beforeEach(() => {
+  savedDir = process.env.CHAT_RECALL_DATA_DIR;
+  dir = mkdtempSync(join(tmpdir(), 'ledger-check-'));
+  process.env.CHAT_RECALL_DATA_DIR = dir;
+  _resetReconcileClockForTests();
+});
+afterEach(() => {
+  if (savedDir === undefined) delete process.env.CHAT_RECALL_DATA_DIR; else process.env.CHAT_RECALL_DATA_DIR = savedDir;
+  rmSync(dir, { recursive: true, force: true });
+});
 
 describe('fetchServerSessions', () => {
   const okBody = { sessions: [{ id: 'a' }, { id: 'b' }], deleted: ['c'] };
@@ -154,6 +169,48 @@ describe('reconcileLedgerIfDue', () => {
     expect(calls.n).toBe(1);
     await reconcileLedgerIfDue('https://backlog.test', 't', 1_000 + RECONCILE_BACKLOG_RETRY_MS, backlog);
     expect(calls.n).toBe(2);
+  });
+
+  // An MCP daemon with a newer CLI on disk starts a process for each sync, every two minutes (issue #122).
+  test('a sync in a new process within a day sends no request', async () => {
+    const calls = { n: 0 };
+    for (let tick = 0; tick < 30; tick++) {
+      _resetReconcileClockForTests();
+      await reconcileLedgerIfDue('https://child.test', 't', 1_000 + tick * 120_000, deps(calls));
+    }
+    expect(calls.n).toBe(1);
+    _resetReconcileClockForTests();
+    await reconcileLedgerIfDue('https://child.test', 't', 1_000 + RECONCILE_INTERVAL_MS, deps(calls));
+    expect(calls.n).toBe(2);
+  });
+
+  test('a new process keeps the half hour of a backlog', async () => {
+    const calls = { n: 0 };
+    const many = rows(Array.from({ length: RECONCILE_MAX_PER_RUN + 5 }, (_, i) => [`s-${i}`, i] as [string, number]));
+    const backlog = { ...deps(calls), ledgerRows: () => many };
+    for (const [at, want] of [[0, 1], [RECONCILE_BACKLOG_RETRY_MS - 1, 1], [RECONCILE_BACKLOG_RETRY_MS, 2]]) {
+      _resetReconcileClockForTests();
+      await reconcileLedgerIfDue('https://backlog-child.test', 't', 1_000 + at, backlog);
+      expect(calls.n).toBe(want);
+    }
+  });
+
+  test('a new login on the same server runs at once', async () => {
+    const calls = { n: 0 };
+    await reconcileLedgerIfDue('https://login.test', 'first', 1_000, deps(calls));
+    await reconcileLedgerIfDue('https://login.test', 'second', 2_000, deps(calls));
+    expect(calls.n).toBe(2);
+  });
+
+  test('a clock that was ahead, or a file that does not parse, does not stop the check', async () => {
+    const calls = { n: 0 };
+    await reconcileLedgerIfDue('https://clock.test', 't', 1_000 + 10 * RECONCILE_INTERVAL_MS, deps(calls));
+    await reconcileLedgerIfDue('https://clock.test', 't', 1_000, deps(calls));
+    expect(calls.n).toBe(2);
+    _resetReconcileClockForTests();
+    writeFileSync(join(dir, 'ledger-check.json'), '{"https://clo');
+    await reconcileLedgerIfDue('https://clock.test', 't', 2_000, deps(calls));
+    expect(calls.n).toBe(3);
   });
 
   test('each server has its own clock', async () => {

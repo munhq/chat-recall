@@ -3,6 +3,8 @@
 All notable changes are tracked here, newest first. Versioning follows [SemVer](https://semver.org).
 
 ## [Unreleased]
+### Fixed
+- **CLI: the collector asks for the list of the stored sessions once a day** (munhq/chat-recall#122). The time of the last check was in the memory of the process. An MCP daemon whose CLI was updated starts a process for each sync, so it asked `GET /api/status/sessions` every two minutes: 291 requests in 12 hours from one account on 2027-01-01. Six of them met a slow moment of the database and took 232 to 1,347 ms, and they raised the p95 of the route to 1,434 ms. The time is now in `~/.chat-recall/ledger-check.json`. A new login runs the check at its first sync.
 
 ## [0.7.99] — 2027-01-01
 ### Added

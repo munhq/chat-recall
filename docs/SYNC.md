@@ -130,10 +130,13 @@ The rule is in `packages/server/src/routes/tombstone-guard.ts`.
 
 ## The ledger against the server
 For four days the ledger marked 4,000 sessions as synced while the server held
-479, and nothing compared the two. At the first walk of a process, and once a
-day after that, the collector asks `GET /api/status/sessions` for the id and
-mtime of every session the server stores, plus the ids that carry a tombstone
-(the server refuses those). The answer is about 1 MB for 12,000 sessions.
+479, and nothing compared the two. Once a day for each server, the
+collector asks `GET /api/status/sessions` for the id and mtime of every session
+the server stores, plus the ids that carry a tombstone (the server refuses
+those). The answer is about 1 MB for 12,000 sessions. The time of the next check
+is in `~/.chat-recall/ledger-check.json`, so a restart, or an MCP daemon that
+starts a process for each sync, does not ask again. A new login runs the check at
+its first sync.
 
 A ledger row whose session the server does not list is cleared, newest session
 first and at most 2,000 rows per run. The walk that follows sends those sessions

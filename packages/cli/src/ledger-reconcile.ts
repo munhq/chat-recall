@@ -10,6 +10,10 @@
  * missing. A session with a tombstone on the server is left alone: the server
  * refuses it.
  */
+import { createHash } from 'node:crypto';
+import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { getDataDir } from '@chat-recall/engine/core/paths.js';
 import { fetchWithTimeout } from './http.js';
 import { getSyncedRows, forgetSessions } from './sync-ledger.js';
 
@@ -110,29 +114,65 @@ export async function reconcileLedger(
   return { mode, missing: plan.missing.length, cleared: plan.queued.length, first };
 }
 
-const lastRunAt = new Map<string, number>();
+/**
+ * When the next check of each server is due, in `ledger-check.json` of the data
+ * directory. An MCP daemon whose CLI was updated runs each sync as a new process
+ * (sync-delegate.ts), so a clock in memory was empty at every sync: on 2027-01-01
+ * one account with two such daemons asked for the list 291 times in 12 hours (issue #122).
+ * `login` is a hash of the token: a new login can be another account, so its first
+ * sync runs the check.
+ */
+interface Due { at: number; login: string }
+
+const dueInMemory = new Map<string, Due>();
+
+function dueFile(): string { return join(getDataDir(), 'ledger-check.json'); }
+
+function readDue(): Record<string, Due> {
+  try {
+    const raw: unknown = JSON.parse(readFileSync(dueFile(), 'utf-8'));
+    return raw && typeof raw === 'object' && !Array.isArray(raw) ? raw as Record<string, Due> : {};
+  } catch { return {}; }
+}
+
+function setDue(server: string, due: Due): void {
+  // The memory holds the clock of a process that cannot write its data directory.
+  dueInMemory.set(server, due);
+  try {
+    mkdirSync(getDataDir(), { recursive: true });
+    const temp = `${dueFile()}.${process.pid}.tmp`;
+    writeFileSync(temp, JSON.stringify({ ...readDue(), [server]: due }));
+    renameSync(temp, dueFile());
+  } catch { /* the clock only saves a request, so it never fails a sync */ }
+}
 
 /**
- * The first call of a process runs, and later calls run once a day. A failure is
- * logged and does not stop the walk: the ledger stays as it was.
+ * Runs once a day for each server and login, in whichever process syncs. A failure is
+ * logged and does not stop the walk: the ledger stays as it was, and the next sync tries again.
  */
 export async function reconcileLedgerIfDue(
   server: string, token: string, now: number = Date.now(), deps: ReconcileDeps = {},
 ): Promise<ReconcileResult | null> {
-  const last = lastRunAt.get(server);
-  if (last !== undefined && now - last < RECONCILE_INTERVAL_MS) return null;
-  lastRunAt.set(server, now);
+  const login = createHash('sha256').update(token).digest('hex').slice(0, 16);
+  const waits = (due: Due | undefined): boolean =>
+    // A time more than one interval ahead comes from a clock that was wrong, so the check runs.
+    !!due && due.login === login && due.at > now && due.at - now <= RECONCILE_INTERVAL_MS;
+  if (waits(dueInMemory.get(server)) || waits(readDue()[server])) return null;
+  const mode = reconcileMode();
+  // `off` sends no request, so it leaves the clock alone and a later `act` runs at once.
+  if (mode === 'off') return reconcileLedger(server, token, mode, deps);
   try {
-    const result = await reconcileLedger(server, token, reconcileMode(), deps);
+    const result = await reconcileLedger(server, token, mode, deps);
     // A run clears at most RECONCILE_MAX_PER_RUN rows. When sessions are left, the
     // next run is due in half an hour, so a backlog of thousands does not wait days.
-    if (result.mode === 'act' && result.missing > result.cleared) lastRunAt.set(server, now - RECONCILE_INTERVAL_MS + RECONCILE_BACKLOG_RETRY_MS);
+    const backlog = result.mode === 'act' && result.missing > result.cleared;
+    setDue(server, { at: now + (backlog ? RECONCILE_BACKLOG_RETRY_MS : RECONCILE_INTERVAL_MS), login });
     return result;
   } catch (err) {
-    lastRunAt.delete(server);
     (deps.log ?? ((l: string) => console.error(l)))(`[sync] ledger check against the server failed (the walk goes on): ${err instanceof Error ? err.message : err}`);
     return null;
   }
 }
 
-export function _resetReconcileClockForTests(): void { lastRunAt.clear(); }
+/** Forget the clock in memory, as a new process does. */
+export function _resetReconcileClockForTests(): void { dueInMemory.clear(); }
