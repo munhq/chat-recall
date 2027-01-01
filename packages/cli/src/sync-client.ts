@@ -1253,14 +1253,6 @@ async function syncToTargetInScope(cred: Credentials, opts: SyncToTargetOpts = {
     sessionMeta: sync?.upload?.sessionMeta !== false,
     findings: sync?.upload?.findings !== false,
   };
-  // Token usage by hour, account, tool and model (usage-sync.ts). It goes out
-  // before the walk: a walk that the server stops part way ended the report too,
-  // and the page Tokens stayed empty.
-  if (upload.sessionMeta) try {
-    await syncUsage(cred, { full: opts.useLedger === false && opts.sinceMs === undefined, excludeTools });
-  } catch (err) {
-    console.error(`[sync] token usage not sent (it is retried next sync): ${err instanceof Error ? err.message : err}`);
-  }
   // Cleartext paths: explicit flag wins, else the persistent setting
   // (sync.pathsCleartext — what the watch daemon uses).
   const cleartext = opts.cleartextPaths ?? sync?.pathsCleartext === true;
@@ -1283,6 +1275,20 @@ async function syncToTargetInScope(cred: Credentials, opts: SyncToTargetOpts = {
     const r = resolveProjectId(projectPath);
     return isProjectSyncable(r.source === 'ignored' ? '' : r.id, projectPath, { syncMode: 'only', syncOnly });
   };
+  // Token usage by hour, account, tool and model (usage-sync.ts). It goes out
+  // before the walk: a walk that the server stops part way ended the report too,
+  // and the page Tokens stayed empty.
+  // A project that does not sync sends no tokens, unless the user counts them.
+  const onlyMode = (sync?.syncMode ?? 'all') === 'only';
+  const unsynced = sync?.countExcludedTokens === true || (excludeProjects.length === 0 && !onlyMode) ? null : {
+    rules: JSON.stringify([[...new Set(excludeProjects)].sort(), onlyMode ? [...syncOnly].sort() : null]),
+    skip: (projectPath: string): boolean => excluded(projectPath) || !includedProject(projectPath),
+  };
+  if (upload.sessionMeta) try {
+    await syncUsage(cred, { full: opts.useLedger === false && opts.sinceMs === undefined, excludeTools, skipped: unsynced });
+  } catch (err) {
+    console.error(`[sync] token usage not sent (it is retried next sync): ${err instanceof Error ? err.message : err}`);
+  }
 
   // Ledger mode walks ALL sessions (the ledger does the skipping — that's
   // what lets a previously-failed session retry no matter how old it is).

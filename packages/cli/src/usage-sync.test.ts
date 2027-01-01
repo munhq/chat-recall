@@ -67,3 +67,14 @@ test('a part that the server limits goes out again after the time the server ask
   expect(waits).toEqual([3000, 3000]);
   expect(c.states).toEqual([null]);
 });
+
+test('a changed rule reads all time again, one time', async () => {
+  const c = collector(); const s = server(200);
+  const skipped = { rules: '["/home/user/acme"]', skip: () => true };
+  const run = (minute: number, rule: typeof skipped | null) => syncUsage(cred, { now: T0 + minute * 60_000, fetch: s.fetch, collect: c.collect as never, skipped: rule });
+  await run(0, null);
+  await run(6, skipped);
+  await run(12, skipped);
+  await run(18, null);
+  expect(c.states).toEqual([null, null, c.state, null]);
+});

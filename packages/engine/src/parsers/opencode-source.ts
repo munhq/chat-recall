@@ -11,6 +11,7 @@
  * - project: id, worktree, name
  */
 
+import { opencodeProjectPath } from '../core/backends/opencode-project.js';
 import type { DatabaseSync } from 'node:sqlite';
 import { openOpencodeDbOrThrow } from '../core/backends/opencode-v2.js';
 import { existsSync } from 'fs';
@@ -141,7 +142,7 @@ export class OpenCodeSource implements MemorySource {
           id: OPENCODE.toPrefixedId(sess.id),
           sourceType: 'session',
           title: sess.title || `OpenCode Session ${sess.id.slice(4, 12)}`,
-          projectPath: sess.project_path || sess.directory || '',
+          projectPath: opencodeProjectPath(sess.project_path, sess.directory),
           filePath: this.dbPath,
           mtime: sess.time_updated || sess.time_created,
           contentPreview: preview,

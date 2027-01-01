@@ -6,6 +6,7 @@
  * Groups todos by session for discovery.
  */
 
+import { opencodeProjectPath } from '../core/backends/opencode-project.js';
 import type { DatabaseSync } from 'node:sqlite';
 import { openOpencodeDbOrThrow } from '../core/backends/opencode-v2.js';
 import { existsSync } from 'fs';
@@ -85,7 +86,7 @@ export class OpenCodeTodoSource implements MemorySource {
           id: `${OPENCODE.idPrefix}todo_${sess.session_id}`,
           sourceType: 'task',
           title,
-          projectPath: sess.project_path || sess.directory || '',
+          projectPath: opencodeProjectPath(sess.project_path, sess.directory),
           filePath: this.dbPath,
           mtime: sess.last_updated || Date.now(),
           contentPreview: preview,

@@ -549,6 +549,11 @@ function resolveAgyProject(logsDir: string, homeDir: string): string {
   return extractProjectPathFromTranscript(deriveFrom, homeDir);
 }
 
+/** The project path of one conversation, '' when its transcript names none. */
+export function agyProjectOf(brainDir: string, rawId: string): string {
+  return resolveAgyProject(join(brainDir, rawId, '.system_generated', 'logs'), agyHomeDir());
+}
+
 function extractProjectPathFromTranscript(path: string, homeDir: string): string {
   let content: string;
   try {

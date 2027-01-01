@@ -10,6 +10,7 @@
  * IDs are prefixed: 'opencode_<session-id>'.
  */
 
+import { opencodeProjectPath } from './opencode-project.js';
 import type { DatabaseSync } from 'node:sqlite';
 import { openOpencodeDb, openOpencodeDbOrThrow } from './opencode-v2.js';
 import { existsSync } from 'fs';
@@ -172,7 +173,7 @@ export class OpencodeBackend implements ToolBackend {
         path: this.dbPathFor(rawId),
         format: 'sqlite',
         projectDir: '',
-        projectPath: row.project_path || row.directory || '',
+        projectPath: opencodeProjectPath(row.project_path, row.directory),
         mtime: row.time_updated || 0,
       };
     } finally { db.close(); }
@@ -218,7 +219,7 @@ export class OpencodeBackend implements ToolBackend {
 
       const out: SessionRef[] = [];
       for (const row of rows) {
-        const projectPath = row.project_path || row.directory || '';
+        const projectPath = opencodeProjectPath(row.project_path, row.directory);
         if (filter && !projectPath.toLowerCase().includes(filter)) continue;
 
         const firstPrompt = opts.previews === false ? '' : this.firstUserPrompt(db, row.id);
@@ -563,7 +564,7 @@ export class OpencodeBackend implements ToolBackend {
 
       const edits: SessionEdit[] = [];
       for (const r of rows) {
-        const projectPath = r.project_path || r.directory || '';
+        const projectPath = opencodeProjectPath(r.project_path, r.directory);
         if (opts.projectFilter && !projectPath.toLowerCase().includes(opts.projectFilter.toLowerCase())) continue;
 
         let d: any;

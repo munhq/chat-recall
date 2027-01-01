@@ -9,7 +9,8 @@
  * the second source. Transcripts of older versions have no such line.
  */
 import { readFileSync } from 'node:fs';
-import { basename, dirname, join, sep } from 'node:path';
+import { basename, dirname, join, relative, sep } from 'node:path';
+import { resolveProjectDirName } from '../project-dir-name.js';
 import { sourceId } from '../source-discovery.js';
 import { claudeHomeDir, claudeProjectDirs } from '../tool-paths.js';
 import { matchingLines, startOf, transcriptsSince } from './jsonl.js';
@@ -108,6 +109,7 @@ async function* readClaude(projects: string, opts: ReadUsageOpts): AsyncGenerato
   for (const { path, size } of files) {
     const parent = parentTranscript(path);
     const session = basename(parent ?? path, '.jsonl');
+    const project = opts.projects ? { project: resolveProjectDirName(relative(projects, path).split(sep)[0]) } : {};
     const at = startOf(path, size, opts);
     let owner = at.owner ?? '';
     let next = -1;
@@ -120,7 +122,7 @@ async function* readClaude(projects: string, opts: ReadUsageOpts): AsyncGenerato
         const rec = claudeRecord(o);
         if (!rec) continue;
         if (next === -1 && rec.ts >= opts.nextSinceMs) next = offset;
-        if (rec.ts >= opts.sinceMs) records.push({ ...rec, session, origin: originOf(o, parent !== null) });
+        if (rec.ts >= opts.sinceMs) records.push({ ...rec, ...project, session, origin: originOf(o, parent !== null) });
       }
     } catch (err) {
       if ((err as NodeJS.ErrnoException).code === 'ENOENT') continue;

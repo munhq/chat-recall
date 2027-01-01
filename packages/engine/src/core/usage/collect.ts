@@ -31,7 +31,11 @@ export interface CollectResult {
 
 export async function collectUsage(
   previous: UsageState | null,
-  opts: { now?: number; readers?: readonly UsageReader[] } = {},
+  opts: {
+    now?: number; readers?: readonly UsageReader[];
+    /** Says that the replies of a project do not count. The path is '' when the files name no project. */
+    skipProject?: (projectPath: string) => boolean;
+  } = {},
 ): Promise<CollectResult> {
   const now = opts.now ?? Date.now();
   const nextOpenFrom = hourOf(now) - (OPEN_HOURS - 1) * HOUR_MS;
@@ -39,6 +43,13 @@ export async function collectUsage(
   const state: UsageState = { version: USAGE_VERSION, tools: {} };
   const buckets: UsageBucket[] = [];
   const failed: CollectResult['failed'] = [];
+  const verdicts = new Map<string, boolean>();
+  const skipped = (path: string): boolean => {
+    if (!opts.skipProject) return false;
+    let v = verdicts.get(path);
+    if (v === undefined) verdicts.set(path, v = opts.skipProject(path));
+    return v;
+  };
 
   for (const reader of opts.readers ?? USAGE_READERS) {
     const old = before[reader.tool];
@@ -54,8 +65,9 @@ export async function collectUsage(
         const account = { id: ids[i], name: accountName(reader.tool, path) };
         const records = reader.read(path, {
           sinceMs, nextSinceMs: nextOpenFrom, cursors: known ? old.files : {}, nextCursors: files,
+          projects: opts.skipProject !== undefined,
         });
-        for await (const r of records) rollup.add(reader.tool, account, r);
+        for await (const r of records) if (!skipped(r.project ?? '')) rollup.add(reader.tool, account, r);
       }
       for (const b of rollup.result()) buckets.push(b);
       state.tools[reader.tool] = { openFrom: nextOpenFrom, sources: ids, files };

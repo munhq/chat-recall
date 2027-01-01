@@ -4150,6 +4150,7 @@ exclude
     console.log(`  tools:    ${s.sync.excludeTools.length ? s.sync.excludeTools.join(', ') : chalk.dim('none')}`);
     console.log(`  projects: ${s.sync.excludeProjects.length ? '' : chalk.dim('none')}`);
     for (const p of s.sync.excludeProjects) console.log(`    ${p}`);
+    console.log(`  tokens of excluded projects: ${s.sync.countExcludedTokens ? chalk.yellow('counted') : 'not counted'}` + chalk.dim('  (chat-recall exclude count-tokens on|off)'));
     const deny = s.privacy.projectDenylist || [];
     console.log(`  index denylist (never even indexed): ${deny.length ? '' : chalk.dim('none')}`);
     for (const p of deny) console.log(`    ${p}`);
@@ -4392,6 +4393,23 @@ exclude
     s.sync.excludeProjects.push(abs);
     saveSettings(s);
     console.log(chalk.green(`✓ Excluded ${abs}`) + chalk.dim(' — takes effect next sync; already-synced rows stay until deleted.'));
+  });
+
+exclude
+  .command('count-tokens <on|off>')
+  .description('Count the tokens of excluded projects on the Tokens page (default: off)')
+  .action(async (value: string) => {
+    if (value !== 'on' && value !== 'off') {
+      console.error(chalk.red(`'${value}' is not on or off.`));
+      process.exit(1);
+    }
+    const { loadSettings, saveSettings } = await import('@chat-recall/engine/core/settings.js');
+    const s = loadSettings();
+    s.sync.countExcludedTokens = value === 'on';
+    saveSettings(s);
+    console.log(value === 'on'
+      ? chalk.green('✓ The tokens of excluded projects count') + chalk.dim(' — the next sync sends their hourly totals with the session id. It sends no text and no project name.')
+      : chalk.green('✓ The tokens of excluded projects do not count') + chalk.dim(' — the next sync sends none. Totals that the server already has stay there.'));
   });
 
 exclude

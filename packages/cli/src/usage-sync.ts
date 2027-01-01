@@ -10,7 +10,8 @@ const EVERY_MS = 5 * 60_000;
 const BUCKETS_PER_REQUEST = 1000;
 const TIMEOUT_MS = 60_000;
 
-interface Saved { state: UsageState | null; at: number }
+/** `rules` is the exclusion rules that the totals of `state` followed. */
+interface Saved { state: UsageState | null; at: number; rules?: string }
 type SavedByServer = Record<string, Saved>;
 
 const statePath = (): string => join(getDataDir(), 'usage-sync.json');
@@ -30,7 +31,13 @@ function save(server: string, saved: Saved): void {
   renameSync(`${path}.tmp`, path);
 }
 
-export interface UsageSyncOpts { full?: boolean; excludeTools?: ReadonlySet<string>; now?: number; fetch?: typeof fetch; collect?: typeof collectUsage; wait?: Wait }
+/** The projects whose tokens do not count. `rules` changes when the answer of `skip` can change. */
+export interface SkippedProjects { rules: string; skip: (projectPath: string) => boolean }
+
+export interface UsageSyncOpts {
+  full?: boolean; excludeTools?: ReadonlySet<string>; skipped?: SkippedProjects | null;
+  now?: number; fetch?: typeof fetch; collect?: typeof collectUsage; wait?: Wait;
+}
 
 /** Returns the number of buckets sent, or null when no report was due or the server has no usage route. */
 export async function syncUsage(cred: { serverUrl: string; token?: string | null }, opts: UsageSyncOpts = {}): Promise<number | null> {
@@ -49,19 +56,22 @@ export async function syncUsage(cred: { serverUrl: string; token?: string | null
   // The first read covers all transcripts, so ask first whether the server has the route.
   const probe = await send({ version: USAGE_VERSION, buckets: [] });
   if (probe.status === 404) {
-    save(base, { state: saved?.state ?? null, at: now });
+    save(base, { ...saved, state: saved?.state ?? null, at: now });
     return null;
   }
   if (!probe.ok) throw new Error(`HTTP ${probe.status}`);
 
-  const { buckets, state, failed } = await (opts.collect ?? collectUsage)(opts.full ? null : saved?.state ?? null, {
-    now, readers: USAGE_READERS.filter((r) => !opts.excludeTools?.has(r.tool)),
+  // A changed rule changes the totals of old hours too, so this read covers all time.
+  const rules = opts.skipped?.rules ?? '';
+  const sameRules = (saved?.rules ?? '') === rules;
+  const { buckets, state, failed } = await (opts.collect ?? collectUsage)(opts.full || !sameRules ? null : saved?.state ?? null, {
+    now, skipProject: opts.skipped?.skip, readers: USAGE_READERS.filter((r) => !opts.excludeTools?.has(r.tool)),
   });
   for (let i = 0; i < buckets.length; i += BUCKETS_PER_REQUEST) {
     const res = await send({ version: state.version, buckets: buckets.slice(i, i + BUCKETS_PER_REQUEST) });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
   }
-  save(base, { state, at: now });
+  save(base, { state, at: now, rules });
   for (const f of failed) console.error(`[sync] the token usage of ${f.tool} was not read: ${f.error}`);
   return buckets.length;
 }

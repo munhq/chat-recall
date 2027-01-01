@@ -3,7 +3,12 @@
 All notable changes are tracked here, newest first. Versioning follows [SemVer](https://semver.org).
 
 ## [Unreleased]
+### Added
+- **CLI: `chat-recall exclude count-tokens on|off`** (munhq/chat-recall#110). It counts the tokens of the excluded projects on the page Tokens. The default is off.
+
 ### Fixed
+- **CLI: an excluded project sends no token totals** (munhq/chat-recall#110). The hourly totals held the tokens of each session, with its id, also when a rule kept its project on the computer. The totals now follow `exclude project` and `sync-only`. After a change of the rules, the next sync reads all transcripts one time. Totals that the server already has stay there.
+- **CLI: an exclude rule finds an OpenCode session outside a git repository** (munhq/chat-recall#110). OpenCode gives all such folders one project with the path `/`, so `exclude project` with the folder did not match and the session was sent. The folder of the session now names its project.
 - **Server: the sync status counts from indexes** (munhq/chat-recall#121). `GET /api/status/sync` read a table for each item that it counted by source type, and the whole table of the archives. The p95 of the route was 552 ms over 6 hours on 2026-12-31, and the first count took 2,384 of the 2,609 ms of the slowest request. The index `idx_mm_source_items` now holds the columns that the row policy reads: 12,000 items take 267 blocks, from 1,241. The count of 10,000 archives takes 421 blocks, from 791, and PostgreSQL vacuums `raw_sessions` after 2% of the rows changed. The first start after the update builds the index in the background, and then drops `idx_mm_tenant_source_mtime`.
 - **Server: a token report changes only its own days** (munhq/chat-recall#120). Each report of `POST /api/sync/usage` also gave ten older days the projects of their sessions before it answered, and it read the rows of all days of the device to find its own. The first report after that change took 864 ms on 2026-12-31. A report now finds its days in an index, and the server fills the older days after the answer.
 - **Server: the cross-tool matrix reads no text of a skill** (munhq/chat-recall#119). `GET /api/toolkit/matrix` read the text of each skill and of its files to get its name, its tool and its device. The p95 of the route was 998 ms over 6 hours on 2026-12-31, and that read took 810 ms of a request of 1,018 ms. Each toolkit item now keeps these short fields in a column of its own, and `GET /api/toolkit/status` reads them too. A worker writes the column for the stored items after the update.

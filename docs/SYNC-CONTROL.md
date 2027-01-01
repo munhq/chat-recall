@@ -41,8 +41,17 @@ server until you delete them.
 The page **Tokens** needs the token counts of each computer. A sync sends one total for each hour, session, account, tool and model. It sends the totals before the sessions, at most each 5 minutes. The first count reads all transcripts and can take some minutes.
 
 - A total holds the id of the session. It holds no text and no project name.
-- The totals include excluded projects. The page shows such a session as "Session not synced". An excluded tool or folder sends none.
+- An excluded project sends no totals. An excluded tool or folder sends none either.
+- With `sync-only`, a project that is not on the list sends none.
 - If `sync.upload.sessionMeta` is `false`, the computer sends no totals.
+
+To see the full use of an account, count the excluded projects too:
+
+```bash
+chat-recall exclude count-tokens on
+```
+
+Their totals then go out with the id of the session, and the page shows "Session not synced". Run the command with `off` to stop it. Totals that the server already has stay there.
 
 ## Sync only chosen projects
 

@@ -29,6 +29,8 @@ export interface UsageRecord {
   /** The id that chat-recall gives the session. A subagent of Claude has the id of its session. */
   session?: string;
   origin?: UsageOrigin;
+  /** The project path of the session, when the read asked for it. It stays on this machine: a bucket has no such field. */
+  project?: string;
 }
 
 /** Who started the work: a person, a session for its subagent, or a script. '' when the files do not say. */
@@ -54,6 +56,8 @@ export interface ReadUsageOpts {
   /** The cursors of the last read, by path. The reader writes the new ones to `nextCursors`. */
   cursors: FileCursors;
   nextCursors: FileCursors;
+  /** Give each record its project path. */
+  projects?: boolean;
 }
 
 /** The usage of one tool. A source is one home of the tool, which is one account. */

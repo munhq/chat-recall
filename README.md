@@ -143,6 +143,7 @@ It indexes every AI session on this disk, so `init` shows you what would upload 
 ```bash
 chat-recall exclude project ~/work/client   # a path, and everything under it, never syncs
 chat-recall exclude tool cursor             # one AI tool never syncs
+chat-recall exclude count-tokens on         # count the tokens of excluded projects (default: off)
 chat-recall sync-only add git:github.com/me/app   # invert it: ship ONLY what you list
 chat-recall sources decline ~/.claude-work  # a whole transcript profile stays out
                                             #   (--delete-remote purges what it already sent)

@@ -127,6 +127,25 @@ test('claude: the entry point says if a person or a script started the session',
   expect(buckets.map((b) => `${b.session} ${b.origin}`).sort()).toEqual(['s1 person', 's2 script']);
 });
 
+test('a skipped project sends no total, and its subagents send none', async () => {
+  process.env.CHAT_RECALL_CLAUDE_HOME = join(root, '.claude');
+  process.env.CHAT_RECALL_CODEX_HOME = join(root, '.codex');
+  const at = '2026-12-30T08:00:00Z';
+  const projects = join(root, '.claude', 'projects');
+  put(join(projects, '-home-user-acme', 's1.jsonl'), [reply('m1', at, 1)]);
+  put(join(projects, '-home-user-acme', 's1', 'subagents', 'a.jsonl'), [reply('m2', at, 1)]);
+  put(join(projects, '-home-user-example', 's2.jsonl'), [reply('m3', at, 1)]);
+  const count = (n: number) => ({ type: 'event_msg', timestamp: at, payload: { type: 'token_count', info: { total_token_usage: { input_tokens: n }, last_token_usage: { input_tokens: n } } } });
+  for (const [name, n] of [['acme', 8], ['example', 9]] as const) {
+    put(join(root, '.codex', 'sessions', `rollout-${name}.jsonl`), [{ type: 'session_meta', payload: { id: name, cwd: `/home/user/${name}` } }, count(n)]);
+  }
+  const all = { now: NOW, readers: [reader('claude'), reader('codex')] };
+  expect((await collectUsage(null, all)).buckets).toHaveLength(5);
+  const { buckets } = await collectUsage(null, { ...all, skipProject: (p) => p === '/home/user/acme' });
+  expect(buckets.map((b) => b.session).sort()).toEqual(['codex_example', 's2']);
+  expect(JSON.stringify(buckets)).not.toContain('/home/user');
+});
+
 describe('the other tools', () => {
   test('codex: a repeated total counts one time, and cached input is apart', async () => {
     process.env.CHAT_RECALL_CODEX_HOME = join(root, '.codex');
@@ -158,6 +177,25 @@ describe('the other tools', () => {
     const { buckets } = await collectUsage(null, { now: NOW, readers: [reader('opencode')] });
     expect(buckets).toHaveLength(1);
     expect(buckets[0]).toMatchObject({ account: 'opencode', provider: 'acme', model: 'm-1', input: 5, output: 8, cacheRead: 7, cacheWrite: 1, reasoning: 2 });
+  });
+
+  test('opencode: the folder names the project of a session outside a git repository', async () => {
+    const path = join(root, 'opencode', 'opencode.db');
+    mkdirSync(dirname(path), { recursive: true });
+    process.env.CHAT_RECALL_OPENCODE_DB = path;
+    const db = new DatabaseSync(path);
+    db.exec(`CREATE TABLE message (id TEXT, session_id TEXT, time_created INTEGER, time_updated INTEGER, data TEXT);
+      CREATE TABLE project (id TEXT, worktree TEXT);
+      CREATE TABLE session (id TEXT, project_id TEXT, parent_id TEXT, directory TEXT);
+      INSERT INTO project VALUES ('global', '/'), ('p', '/home/user/code/example');
+      INSERT INTO session VALUES ('s1', 'global', NULL, '/home/user/acme'), ('s2', 'p', NULL, '/home/user/code/example/src')`);
+    const add = db.prepare('INSERT INTO message VALUES (?, ?, ?, ?, ?)');
+    for (const s of ['s1', 's2']) add.run(s, s, NOW, NOW, JSON.stringify({ role: 'assistant', tokens: { input: 5 } }));
+    db.close();
+    const asked: string[] = [];
+    const { buckets } = await collectUsage(null, { now: NOW, readers: [reader('opencode')], skipProject: (p) => { asked.push(p); return p === '/home/user/acme'; } });
+    expect(asked.sort()).toEqual(['/home/user/acme', '/home/user/code/example']);
+    expect(buckets.map((b) => b.session)).toEqual(['opencode_s2']);
   });
 
   test('antigravity: the time of a reply is the time of its first step', () => {

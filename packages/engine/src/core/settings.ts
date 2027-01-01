@@ -269,6 +269,12 @@ export interface SyncSettings {
   /** Project paths whose findings/meta never leave the device. */
   excludeProjects: string[];
   /**
+   * Count the tokens of the projects that do not sync. Absent or false: the
+   * hourly totals leave them out. True: a total goes out with the id of its
+   * session, and the page Tokens shows the full use of an account.
+   */
+  countExcludedTokens?: boolean;
+  /**
    * Opt personal folders (Pictures/Music/Documents/… — see PERSONAL_DIR_PATTERNS)
    * back INTO code-index discovery. Those folders are skipped by default so
    * chat-recall never walks personal media/docs (and never trips the macOS

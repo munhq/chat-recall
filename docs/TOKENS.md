@@ -33,6 +33,17 @@ account name on this page.
   model has no known price, so the real amount is higher.
 - **Hours** shows on which days and hours you used the most.
 
+## If the numbers are lower than you expect
+
+The page does not count the projects that you excluded from the sync. To count
+their tokens, run this command on the computer:
+
+```bash
+chat-recall exclude count-tokens on
+```
+
+Their conversations still stay on your computer.
+
 ## If an account or a computer is missing
 
 Open **Computers** and look at its last sync. Then, on that computer, run:
