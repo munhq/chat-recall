@@ -16,6 +16,7 @@ import pg from 'pg';
 import { buildConcurrentIndexes, closePgPools, ensurePgSchema, openPgPool, tenantQuery, tenantTx, viewerGuc } from '@chat-recall/engine/core/store/pg-pool.js';
 import { runUnrestricted, runWithAuthor, runWithTenant } from '@chat-recall/engine/core/store/tenant-context.js';
 import { pgTestUrl } from '@chat-recall/engine/test-support/pg-urls.js';
+import { vacuumUntilVisible } from '@chat-recall/engine/test-support/visible-pages.js';
 import router from './status.js';
 
 const PG_URL = pgTestUrl();
@@ -38,17 +39,6 @@ interface Sent { sql: string; params: unknown[]; viewer: string }
       await tenantQuery(pool, TENANT, `DELETE FROM ${table} WHERE ${table === 'team_project_shares' ? 'team_slug' : 'tenant'}=$1`, [TENANT]);
     }
   });
-
-  /** VACUUM leaves a page out while a transaction of another test file is older than its rows. */
-  async function vacuum() {
-    for (;;) {
-      await client.query(`VACUUM ANALYZE ${TABLES.join(', ')}`);
-      const { rows } = await client.query(
-        `SELECT bool_and(relallvisible >= 0.9 * relpages) AS visible FROM pg_class WHERE oid = ANY($1::regclass[])`, [TABLES]);
-      if (rows[0].visible) break;
-      await new Promise((done) => setTimeout(done, 100));
-    }
-  }
 
   beforeAll(async () => {
     process.env.CHAT_RECALL_STORAGE = 'postgres';
@@ -89,7 +79,7 @@ interface Sent { sql: string; params: unknown[]; viewer: string }
       await c.query(
         `INSERT INTO team_project_shares (team_slug, owner_sub, project_id, shared_at) VALUES ($1, 'bob', 'git:example.com/acme/shared', 1)`, [TENANT]);
     }));
-    await vacuum();
+    await vacuumUntilVisible(TENANT, TABLES);
   }, 60_000);
 
   afterAll(async () => {

@@ -16,6 +16,7 @@ import pg from 'pg';
 import { buildConcurrentIndexes, closePgPools, ensurePgSchema, openPgPool, tenantQuery, tenantTx } from '@chat-recall/engine/core/store/pg-pool.js';
 import { runUnrestricted, runWithAuthor, runWithTenant } from '@chat-recall/engine/core/store/tenant-context.js';
 import { pgTestUrl } from '@chat-recall/engine/test-support/pg-urls.js';
+import { vacuumUntilVisible } from '@chat-recall/engine/test-support/visible-pages.js';
 import router from './projects.js';
 
 const PG_URL = pgTestUrl();
@@ -80,15 +81,7 @@ interface Node { id: string; name: string; totalCount: number; lastMtime?: numbe
       await local('local-2', '/home/user/code/new-name', 20);
       await local('local-3', '', 300);
     }));
-    // VACUUM leaves a page out while a transaction of another test file is older than its rows, and each
-    // row of such a page costs a read of the table. On 2026-12-31 that gave 910 blocks.
-    for (;;) {
-      await client.query('VACUUM ANALYZE memory_metadata');
-      const { rows } = await client.query(
-        `SELECT relallvisible >= 0.9 * relpages AS visible FROM pg_class WHERE oid = 'memory_metadata'::regclass`);
-      if (rows[0].visible) break;
-      await new Promise((done) => setTimeout(done, 100));
-    }
+    await vacuumUntilVisible(TENANT, ['memory_metadata']);
   }, 60_000);
 
   afterAll(async () => {

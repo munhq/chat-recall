@@ -880,6 +880,9 @@ END $$;
 -- column exists), same pattern as user_title/tool_title/collector_version above.
 ALTER TABLE memory_metadata       ADD COLUMN IF NOT EXISTS author_sub TEXT;
 ALTER TABLE memory_metadata       ADD COLUMN IF NOT EXISTS author_device TEXT;
+-- toolkit_items holds the short fields of a toolkit item, so their copy on the item goes.
+ALTER TABLE memory_metadata       DROP COLUMN IF EXISTS extra_head;
+ALTER TABLE memory_metadata       DROP COLUMN IF EXISTS extra_head_at;
 ALTER TABLE memory_chunks         ADD COLUMN IF NOT EXISTS author_sub TEXT;
 ALTER TABLE memory_chunks         ADD COLUMN IF NOT EXISTS author_device TEXT;
 ALTER TABLE session_metadata      ADD COLUMN IF NOT EXISTS author_sub TEXT;

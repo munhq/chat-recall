@@ -15,6 +15,7 @@ import pg from 'pg';
 import { buildConcurrentIndexes, closePgPools, ensurePgSchema, openPgPool, tenantQuery, tenantTx } from '@chat-recall/engine/core/store/pg-pool.js';
 import { runUnrestricted, runWithAuthor, runWithTenant } from '@chat-recall/engine/core/store/tenant-context.js';
 import { pgTestUrl } from '@chat-recall/engine/test-support/pg-urls.js';
+import { vacuumUntilVisible } from '@chat-recall/engine/test-support/visible-pages.js';
 import router from './conversations.js';
 
 const PG_URL = pgTestUrl();
@@ -90,16 +91,7 @@ const HOUR = 3_600_000;
          SELECT $1, md5(n::text), 'session', 'Session ' || n, 'git:example.com/acme/other', '/home/bob/code/other', repeat('text ', 100), n, n, 'bob'
            FROM generate_series(1, $2::int) n`, [OTHER, 2 * SESSIONS]);
     }));
-    // VACUUM leaves a page out while a transaction of another test file is older than its rows, and each
-    // row of such a page costs a read of the table.
-    for (;;) {
-      await client.query('VACUUM ANALYZE memory_metadata, session_outcome_cache');
-      const { rows } = await client.query(
-        `SELECT bool_and(relallvisible >= 0.9 * relpages) AS visible FROM pg_class
-          WHERE oid IN ('memory_metadata'::regclass, 'session_outcome_cache'::regclass)`);
-      if (rows[0].visible) break;
-      await new Promise((done) => setTimeout(done, 100));
-    }
+    await vacuumUntilVisible(TENANT, ['memory_metadata', 'session_outcome_cache']);
   }, 60_000);
 
   afterAll(async () => {

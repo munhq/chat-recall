@@ -16,6 +16,7 @@ import pg from 'pg';
 import { buildConcurrentIndexes, closePgPools, ensurePgSchema, openPgPool, tenantQuery, tenantTx, viewerGuc } from '@chat-recall/engine/core/store/pg-pool.js';
 import { runUnrestricted, runWithAuthor, runWithTenant } from '@chat-recall/engine/core/store/tenant-context.js';
 import { pgTestUrl } from '@chat-recall/engine/test-support/pg-urls.js';
+import { vacuumUntilVisible } from '@chat-recall/engine/test-support/visible-pages.js';
 import router from './status.js';
 
 const PG_URL = pgTestUrl();
@@ -90,15 +91,7 @@ interface Sent { sql: string; params: unknown[]; viewer: string }
         [TENANT]);
       await c.query(`INSERT INTO session_tombstones (tenant, session_id, deleted_at) VALUES ($1, 'deleted-1', 1)`, [TENANT]);
     }));
-    // VACUUM leaves a page out until the commit of its rows is in the log on the disk, and while a
-    // transaction of another test file is older than its rows.
-    for (;;) {
-      await client.query(`VACUUM ANALYZE ${TABLES.join(', ')}`);
-      const { rows } = await client.query(
-        `SELECT bool_and(relallvisible >= 0.9 * relpages) AS visible FROM pg_class WHERE oid = ANY($1::regclass[])`, [TABLES]);
-      if (rows[0].visible) break;
-      await new Promise((done) => setTimeout(done, 100));
-    }
+    await vacuumUntilVisible(TENANT, TABLES);
   }, 60_000);
 
   afterAll(async () => {
