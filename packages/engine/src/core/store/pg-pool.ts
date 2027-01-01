@@ -130,7 +130,40 @@ export async function openPgPoolRo(): Promise<any> {
   const primary = process.env.DATABASE_URL || process.env.CHAT_RECALL_DATABASE_URL;
   // No RO DSN, or it's literally the primary ⇒ just use the primary pool.
   if (!roUrl || roUrl === primary) return openPgPool(primary);
-  return openPgPool(roUrl);
+  const pool = await openPgPool(roUrl);
+  if (!primaryOf.has(pool)) {
+    primaryOf.set(pool, () => openPgPool(primary));
+    const query = pool.query.bind(pool);
+    pool.query = (...args: unknown[]) => readOnReplica(() => query(...args), async () => (await openPgPool(primary)).query(...args));
+  }
+  return pool;
+}
+
+/** The primary behind each replica pool, for a read that the replica cancels. */
+const primaryOf = new WeakMap<object, () => Promise<any>>();
+
+/**
+ * True when a replica cancelled the read: it replays a change of the rows or of the table that the read uses. Two
+ * transactions in conflict have the same SQLSTATE and another message.
+ */
+export function isReplicaCancel(e: unknown): boolean {
+  const err = e as { code?: unknown; message?: unknown } | null | undefined;
+  return err?.code === '40001' && String(err.message).includes('conflict with recovery');
+}
+
+/**
+ * A read that the replica cancels runs once more on the replica, and then on the primary, which replays nothing. A replica
+ * that is late cancels each read in conflict at once, so the second attempt can fail too.
+ */
+async function readOnReplica<T>(replica: () => Promise<T>, primary: () => Promise<T>): Promise<T> {
+  for (let attempt = 1; attempt <= 2; attempt++) {
+    try {
+      return await replica();
+    } catch (e) {
+      if (!isReplicaCancel(e)) throw e;
+    }
+  }
+  return primary();
 }
 
 /**
@@ -811,27 +844,38 @@ export function pgTenant(t?: string): string {
  * so Row-Level-Security policies isolate rows by tenant. LOCAL is mandatory:
  * a session-level SET would leak the tenant across the shared pool's next
  * checkout. Self-host pins tenant='default' and the policy passes trivially.
+ *
+ * On a pool of `openPgPoolRo`, the whole transaction runs again when the replica cancels it.
  */
 export async function tenantQuery(
-  pool: any, tenant: string, sql: string, params: unknown[] = [],
-  opts: {
-    /**
-     * `SET LOCAL lock_timeout` for this transaction, in ms.
-     *
-     * For a caller that would rather FAIL than wait behind a lock — monitoring
-     * reads, above all. A tenant-scoped read touching several tables holds
-     * ACCESS SHARE on each one for the length of the transaction, and the
-     * migrate init container runs `ALTER TABLE … ADD COLUMN IF NOT EXISTS` on
-     * every pod start (so on every autoscaler event). That is a lock cycle, and
-     * Postgres resolves it by killing one side: production logged `deadlock
-     * detected` on the metrics scrape, and the victim could just as easily have
-     * been the migration — a failed migration crashloops a pod.
-     *
-     * With a timeout the reader gives up quickly and its caller serves the last
-     * snapshot, so monitoring can never be the reason a schema change fails.
-     */
-    lockTimeoutMs?: number;
-  } = {},
+  pool: any, tenant: string, sql: string, params: unknown[] = [], opts: TenantQueryOptions = {},
+): Promise<any> {
+  const primary = primaryOf.get(pool);
+  const once = () => tenantQueryOnce(pool, tenant, sql, params, opts);
+  return primary ? readOnReplica(once, async () => tenantQueryOnce(await primary(), tenant, sql, params, opts)) : once();
+}
+
+export interface TenantQueryOptions {
+  /**
+   * `SET LOCAL lock_timeout` for this transaction, in ms.
+   *
+   * For a caller that would rather FAIL than wait behind a lock — monitoring
+   * reads, above all. A tenant-scoped read touching several tables holds
+   * ACCESS SHARE on each one for the length of the transaction, and the
+   * migrate init container runs `ALTER TABLE … ADD COLUMN IF NOT EXISTS` on
+   * every pod start (so on every autoscaler event). That is a lock cycle, and
+   * Postgres resolves it by killing one side: production logged `deadlock
+   * detected` on the metrics scrape, and the victim could just as easily have
+   * been the migration — a failed migration crashloops a pod.
+   *
+   * With a timeout the reader gives up quickly and its caller serves the last
+   * snapshot, so monitoring can never be the reason a schema change fails.
+   */
+  lockTimeoutMs?: number;
+}
+
+async function tenantQueryOnce(
+  pool: any, tenant: string, sql: string, params: unknown[], opts: TenantQueryOptions,
 ): Promise<any> {
   const c = await pool.connect();
   // A connection-level error (server closing the backend, pooler reset, FATAL
@@ -909,7 +953,10 @@ export async function tenantQueryRo(
 ): Promise<any> {
   if (!roPool || roPool === rwPool) return tenantQuery(rwPool, tenant, sql, params, opts);
   try {
-    return await tenantQuery(roPool, tenant, sql, params, opts);
+    return await readOnReplica(
+      () => tenantQueryOnce(roPool, tenant, sql, params, opts),
+      () => tenantQueryOnce(rwPool, tenant, sql, params, opts),
+    );
   } catch (e) {
     if (!isReplicaUnavailable(e)) throw e;
     const now = Date.now();
