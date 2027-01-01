@@ -38,7 +38,7 @@ import { SERVER_DETECTOR } from '../secret-detectors.js';
 import { currentAuthor, runUnrestricted } from './tenant-context.js';
 import { getObjectStore, rawObjectKey, contentObjectKey, contentDigest, gzipTextAsync, readCachedBody } from './object-store.js';
 import { isStagedSegment, REBUILD_SUFFIX, tailOfSession, tailRange, tailRanges, TAIL_SESSIONS, TAIL_IN_RANGE, messagesOf, VISIT_SEGMENTS, TAIL_SOURCE_TYPE, TAIL_INLINE_MAX_BYTES, TAIL_COMPACT_MAX_SEGMENTS, TAIL_COMPACT_MAX_BYTES, TAIL_COMPACT_IDLE_MS, TAIL_SEGMENT_TARGET_BYTES, tailRowId, parseTailRowId, tailStateOf, mergeEnvelopeWithTails, pageEnvelope, peekEnvelopeTail, markerTail, planPageRead, rebuildTailId, repairTailId, splitInRowRebuild, scanEnvelopeText, INGEST_PARSE_MAX_BYTES, splitIntoPages, TAIL_REPAGE_MIN_BASE_BYTES, type EnvelopePage, type TailBody, type TailState } from './session-tails.js';
-import { cachedSample, FTS_RANK_CAP, sampleWords, searchUsesIndex, selectiveTerms, startTime, type WordSample } from './fts-terms.js';
+import { cachedSample, FTS_RANK_CAP, sampleWords, searchUsesIndex, selectiveTerms, startPercent, widerPercent, type WordSample } from './fts-terms.js';
 import { sharedRedis } from './clients.js';
 import { embedPolicy, trivialSessionPredicateSql } from './embed-policy.js';
 import { runAfterCommit, runHooks, type CommitHook } from './after-commit.js';
@@ -2632,17 +2632,24 @@ export class PgStore implements StorageDriver {
     let rows: any[];
     try {
       // The newest FTS_RANK_CAP matches are the same with a start time and without one. When fewer than that come back
-      // after the start time, the search reads the matches of all times.
+      // after the start time, their count gives an earlier one. After that, the search reads the matches of all times.
       const run = async (select: string, rank: string, all = false) => {
         params[1] = select;
         params[2] = rank;
         const words = select.split(/:\*(?: [&|] )?/).filter(Boolean);
-        const start = sample && !projectIdFilter ? startTime(words, all, sample) : undefined;
-        if (start !== undefined && start > (windowFloor ?? 0)) {
+        /** The newest `percent` of the chunks: its rows when they hold enough matches, and the number of the matches. */
+        const newest = async (percent: number | undefined): Promise<{ rows?: any[]; seen: number }> => {
+          const start = percent === undefined ? undefined : sample?.times[percent - 1];
+          if (start === undefined || start <= (windowFloor ?? 0)) return { seen: 0 };
           const recent = await this.qr(sql(` AND mtime >= $${params.length + 1}`), [...params, start]);
-          if (Number(recent[0]?.seen) >= FTS_RANK_CAP) return recent;
-        }
-        return this.qr(sql(''), params);
+          const seen = Number(recent[0]?.seen ?? 0);
+          return seen >= FTS_RANK_CAP ? { rows: recent, seen } : { seen };
+        };
+        const percent = sample && !projectIdFilter ? startPercent(words, all, sample) : undefined;
+        const first = await newest(percent);
+        if (first.rows) return first.rows;
+        const second = percent !== undefined && first.seen > 0 ? await newest(widerPercent(percent, first.seen)) : first;
+        return second.rows ?? this.qr(sql(''), params);
       };
       // Each attempt is wider than the one before it. The next one runs when
       // fewer than 3 rows came back:

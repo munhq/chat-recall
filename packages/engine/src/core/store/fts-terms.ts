@@ -161,7 +161,9 @@ function prefixRows(sample: WordSample, prefix: string): number {
 }
 
 /** The matches after the start time, by estimate, for each match that the rank takes. It covers a word that is rarer now. */
-const START_MARGIN = 3;
+const START_MARGIN = 2;
+/** A start time that leaves more than this share of the chunks saves too little, so the search reads all times. */
+const START_MAX_PERCENT = 50;
 
 /**
  * The estimate of the chunks that hold a word of a query, with no call to the database. The sample holds stems, and the
@@ -178,19 +180,30 @@ function wordRows(sample: WordSample, word: string): number {
 }
 
 /**
- * A start time for a search with many matches, or undefined when the search reads the matches of all times.
+ * The newest share of the chunks, in percent, that a search with many matches reads, or undefined for all times.
+ * `times` of the sample holds the start time of each percent.
  *
  * The rank takes the newest `cap` matches, and the search index holds the time of each chunk, so with a start time the
  * search reads no older match from the table (#95). `all` is true when a match holds every word. An unknown word is a
- * stop word or a rare one, and it does not count. The estimate can be too high, so the caller reads all times when fewer
- * than `cap` matches come back.
+ * stop word or a rare one, and it does not count. The estimate can be too high, so the caller asks `widerPercent` when
+ * fewer than `cap` matches come back.
  */
-export function startTime(words: string[], all: boolean, sample: WordSample, cap = FTS_RANK_CAP): number | undefined {
+export function startPercent(words: string[], all: boolean, sample: WordSample, cap = FTS_RANK_CAP): number | undefined {
   const rows = words.map((word) => wordRows(sample, word)).filter((n) => n > 0);
   if (!rows.length) return undefined;
   const matches = all ? Math.min(...rows) : Math.max(...rows);
   const percent = Math.ceil((100 * START_MARGIN * cap) / matches);
-  return percent <= 50 ? sample.times[percent - 1] : undefined;
+  return percent <= START_MAX_PERCENT ? percent : undefined;
+}
+
+/**
+ * The share to read after the newest `percent` held only `seen` matches, or undefined for all times. The count is real,
+ * so it corrects the estimate. Before it, a search with a high estimate read the matches of all times: 304 ms for the
+ * newest ones and then 437 ms, in a trace of 2027-01-01 (#95).
+ */
+export function widerPercent(percent: number, seen: number, cap = FTS_RANK_CAP): number | undefined {
+  const next = Math.ceil((percent * START_MARGIN * cap) / seen);
+  return next <= START_MAX_PERCENT ? next : undefined;
 }
 
 /**

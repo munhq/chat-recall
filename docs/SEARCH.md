@@ -37,8 +37,9 @@ match, so this bound sets the cost of a search on a large database.
 3. If fewer than 3 chunks match, the search uses every word.
 4. If more than 3,000 chunks match, the search ranks the newest 3,000. The search
    index holds the time of each chunk. For a common word, the search starts at a
-   time that holds about 9,000 matches, and it reads no older match from the
-   table. If fewer than 3,000 come back, it reads the matches of all times.
+   time that holds about 6,000 matches, and it reads no older match from the
+   table. If fewer than 3,000 come back, their number gives an earlier start
+   time. If that is not enough, it reads the matches of all times.
 5. The best 500 are then scored from their rank, type and timestamp.
 
 The word frequencies and the start time come from a sample of the chunks that you can see. Each

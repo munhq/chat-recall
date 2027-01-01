@@ -1,6 +1,6 @@
 /** #60: the words of a long query that select its candidates. */
 import { describe, expect, test, vi } from 'vitest';
-import { cachedSample, selectiveTerms, startTime, type WordSample } from './fts-terms.js';
+import { cachedSample, selectiveTerms, startPercent, widerPercent, type WordSample } from './fts-terms.js';
 
 // 1,000 sampled chunks of a corpus of 300,000.
 const sample = (total = 300_000): WordSample => ({
@@ -28,24 +28,36 @@ describe('selectiveTerms (#60)', () => {
   });
 });
 
-describe('startTime (#95)', () => {
-  test('a common word starts at the time that holds three times the cap', () => {
-    // 'issu' has 90,000 chunks, so 9,000 of them are in the newest 10%.
-    for (const word of ['issu', 'issue', 'issues']) expect(startTime([word], false, sample())).toBe(991);
+describe('startPercent (#95)', () => {
+  test('a common word starts at the percent that holds two times the cap', () => {
+    // 'issu' has 90,000 chunks, so 6,300 of them are in the newest 7%.
+    for (const word of ['issu', 'issue', 'issues']) expect(startPercent([word], false, sample())).toBe(7);
   });
   test('all the words have the matches of the rarest, and any word has those of the most common', () => {
-    expect(startTime(['working', 'issue'], true, sample())).toBe(991);
-    expect(startTime(['working', 'issue'], false, sample())).toBe(996);
+    expect(startPercent(['working', 'issue'], true, sample())).toBe(7);
+    expect(startPercent(['working', 'issue'], false, sample())).toBe(4);
   });
   test('a stop word or an unknown word does not change the start', () => {
-    expect(startTime(['the', 'issue', 'pgbouncer'], true, sample())).toBe(991);
+    expect(startPercent(['the', 'issue', 'pgbouncer'], true, sample())).toBe(7);
   });
   test('a rare word, an unknown word, no word and a small corpus have no start', () => {
-    for (const words of [['failover'], ['pgbouncer'], ['the'], []]) expect(startTime(words, false, sample())).toBeUndefined();
-    expect(startTime(['work'], false, sample(3000))).toBeUndefined();
+    for (const words of [['failover'], ['pgbouncer'], ['the'], []]) expect(startPercent(words, false, sample())).toBeUndefined();
+    expect(startPercent(['work'], false, sample(3000))).toBeUndefined();
   });
   test('a word with a y has the stem with an i', () => {
-    expect(startTime(['library'], false, { ...sample(), words: ['librari'], counts: [300] })).toBe(991);
+    expect(startPercent(['library'], false, { ...sample(), words: ['librari'], counts: [300] })).toBe(7);
+  });
+});
+
+describe('widerPercent (#95)', () => {
+  test('the count of the first part gives the size of the next part', () => {
+    // 2,400 matches in the newest 18% are 6,000 in the newest 45%.
+    expect(widerPercent(18, 2400)).toBe(45);
+    expect(widerPercent(4, 2999)).toBe(9);
+  });
+  test('few matches, or none, give all times', () => {
+    expect(widerPercent(18, 2000)).toBeUndefined();
+    expect(widerPercent(1, 0)).toBeUndefined();
   });
 });
 

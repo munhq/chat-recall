@@ -55,10 +55,12 @@ const INDEX = 'idx_chunks_tenant_tsv_time';
     await sql('ALTER FUNCTION pg_catalog.ts_match_vq(tsvector, tsquery) LEAKPROOF');
     await sql('INSERT INTO tenants (tenant, created_at) VALUES ($1, 1) ON CONFLICT DO NOTHING', [T]);
     // 'quokka' is in half of the chunks of all times. 'wombat' is in the older half only, so its start time is wrong.
+    // 'numbat' is in a third of the newest 8,000 chunks and in each older one, so its first start time is too late.
     await sql(
       `INSERT INTO memory_chunks (tenant, chunk_id, item_id, source_type, title, text, chunk_type, mtime, author_sub)
        SELECT $1, 'c' || g, 's' || g, 'session', 'a session',
               repeat('quokka ', CASE WHEN g % 2 = 0 THEN 1 + g % 7 ELSE 0 END) || CASE WHEN g > $3::int / 2 THEN 'wombat ' ELSE '' END ||
+              CASE WHEN g > 8000 OR g % 3 = 0 THEN repeat('numbat ', 1 + g % 5) ELSE '' END ||
               (SELECT string_agg('w' || ((g * 31 + n * 7919) % 50000), ' ') FROM generate_series(1, 20 + g % 11) n),
               'user', $2::bigint - g::bigint * 60000, 'alice' FROM generate_series(1, $3::int) g`, [T, Date.now(), CHUNKS]);
     for (;;) {
@@ -93,6 +95,16 @@ const INDEX = 'idx_chunks_tenant_tsv_time';
     expect(recent.items).toHaveLength(20);
     expect(recent.items).toEqual(all.items);
     expect(recent.ranks.map((r) => r.recent)).toEqual([true, false]);
+  }, 60_000);
+
+  test('a word that is rarer in the new chunks is found in two steps, with no read of all times', async () => {
+    const all = await search('numbat', false);
+    const recent = await search('numbat');
+    console.log('the rank of a word that is rarer now, all times and in steps:', all.ranks, recent.ranks);
+    expect(recent.items).toHaveLength(20);
+    expect(recent.items).toEqual(all.items);
+    expect(recent.ranks).toMatchObject([{ recent: true, index: true }, { recent: true, index: true }]);
+    expect(recent.ranks[1].blocks).toBeLessThan(all.ranks[0].blocks);
   }, 60_000);
 
   test('a statement of a member runs with no compile step', async () => {
