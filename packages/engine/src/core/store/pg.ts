@@ -39,6 +39,7 @@ import { currentAuthor, runUnrestricted } from './tenant-context.js';
 import { getObjectStore, rawObjectKey, contentObjectKey, contentDigest, gzipTextAsync, readCachedBody } from './object-store.js';
 import { isStagedSegment, REBUILD_SUFFIX, tailOfSession, tailRange, tailRanges, TAIL_SESSIONS, TAIL_IN_RANGE, messagesOf, VISIT_SEGMENTS, TAIL_SOURCE_TYPE, TAIL_INLINE_MAX_BYTES, TAIL_COMPACT_MAX_SEGMENTS, TAIL_COMPACT_MAX_BYTES, TAIL_COMPACT_IDLE_MS, TAIL_SEGMENT_TARGET_BYTES, tailRowId, parseTailRowId, tailStateOf, mergeEnvelopeWithTails, pageEnvelope, peekEnvelopeTail, markerTail, planPageRead, rebuildTailId, repairTailId, splitInRowRebuild, scanEnvelopeText, INGEST_PARSE_MAX_BYTES, splitIntoPages, TAIL_REPAGE_MIN_BASE_BYTES, type EnvelopePage, type TailBody, type TailState } from './session-tails.js';
 import { cachedSample, FTS_RANK_CAP, sampleWords, searchUsesIndex, selectiveTerms, startTime, type WordSample } from './fts-terms.js';
+import { sharedRedis } from './clients.js';
 import { embedPolicy, trivialSessionPredicateSql } from './embed-policy.js';
 import { runAfterCommit, runHooks, type CommitHook } from './after-commit.js';
 
@@ -2597,6 +2598,15 @@ export class PgStore implements StorageDriver {
     // The importance term (the classifier tags decisions/milestones as
     // ':imp4'/':imp5' in chunk_type) is a small bounded boost above
     // equal-keyword chatter (imp5 → +0.10, untagged → +0.02).
+    // Named-conversation matches. A user-assigned title (Claude Code /rename
+    // parity) is the strongest "find the one I named X" intent signal, so these
+    // sessions surface FIRST. Read straight from session_metadata.user_title —
+    // durable across re-index, unlike a synthetic FTS chunk (addChunksFTS wipes
+    // an item's chunks on every re-sync). groupChunks preserves insertion order,
+    // so prepending puts named hits at the top; a session that is both a named
+    // hit and an FTS hit merges into the single named entry.
+    // They are read while the words are ranked. One after the other, the two took 438 and 179 ms in a trace of 2027-01-01 (#95).
+    const named = this.namedSessions(query.trim(), topK, sourceTypes, projectIdFilter, windowFloor);
     const sample = await this.wordSample();
     // The cut sorts the places of the rows, and then reads the word list of each row that stays. With the lists in the
     // sort, 3,000 of them passed work_mem, and the sort went to the disk.
@@ -2716,44 +2726,44 @@ export class PgStore implements StorageDriver {
       return [];
     }
 
-    // Named-conversation matches. A user-assigned title (Claude Code /rename
-    // parity) is the strongest "find the one I named X" intent signal, so these
-    // sessions surface FIRST. Read straight from session_metadata.user_title —
-    // durable across re-index, unlike a synthetic FTS chunk (addChunksFTS wipes
-    // an item's chunks on every re-sync). groupChunks preserves insertion order,
-    // so prepending puts named hits at the top; a session that is both a named
-    // hit and an FTS hit merges into the single named entry.
-    let namedRows: any[] = [];
-    const q = query.trim();
-    if (q && (!sourceTypes || sourceTypes.includes('session'))) {
-      const np: unknown[] = [this.t, `%${PgStore.likeLiteral(q)}%`];
-      // Match a user-assigned name OR the tool's native title (Claude ai-title,
-      // OpenCode session.title). The display title prefers the user name.
-      let nwhere = `mm.source_type='session'`;
-      if (projectIdFilter) { np.push(`%${PgStore.likeLiteral(projectIdFilter)}%`); nwhere += ` AND mm.project_path ILIKE $${np.length}`; }
-      if (windowFloor !== undefined) { np.push(windowFloor); nwhere += ` AND mm.mtime >= $${np.length}`; }
-      np.push(topK);
-      try {
-        namedRows = await this.qr(
-          `SELECT sm.session_id AS chunk_id, sm.session_id AS item_id, 'session' AS source_type,
-                  COALESCE(NULLIF(sm.user_title,''), sm.tool_title) AS title,
-                  COALESCE(NULLIF(sm.user_title,''), sm.tool_title) AS text,
-                  CASE WHEN sm.user_title ILIKE $2 THEN 'user:title' ELSE 'tool:title' END AS chunk_type,
-                  mm.project_path, mm.file_path, mm.mtime, 1.0 AS rank
-           FROM (
-             -- idx_session_titles holds these columns. Its condition and its order are here, because Postgres
-             -- gives the row policy most of the cost of each plan, and then sees no difference between the two.
-             SELECT session_id, user_title, tool_title FROM session_metadata
-              WHERE tenant=$1 AND (user_title ILIKE $2 OR tool_title ILIKE $2) AND (user_title <> '' OR tool_title <> '')
-              ORDER BY tenant, session_id
-           ) sm
-           JOIN memory_metadata mm ON mm.tenant=$1 AND mm.id=sm.session_id
-           WHERE ${nwhere}
-           ORDER BY mm.mtime DESC NULLS LAST
-           LIMIT $${np.length}`, np);
-      } catch { namedRows = []; }
+    return groupChunks([...await named, ...rows], topK);
+  }
+
+  /**
+   * The sessions whose name holds the words of a search. It does not throw.
+   */
+  private async namedSessions(q: string, topK: number, sourceTypes: readonly string[] | undefined, projectIdFilter: string | undefined, windowFloor: number | undefined): Promise<any[]> {
+    if (!q || (sourceTypes && !sourceTypes.includes('session'))) return [];
+    const np: unknown[] = [this.t, `%${PgStore.likeLiteral(q)}%`];
+    // Match a user-assigned name OR the tool's native title (Claude ai-title,
+    // OpenCode session.title). The display title prefers the user name.
+    let nwhere = `mm.source_type='session'`;
+    if (projectIdFilter) { np.push(`%${PgStore.likeLiteral(projectIdFilter)}%`); nwhere += ` AND mm.project_path ILIKE $${np.length}`; }
+    if (windowFloor !== undefined) { np.push(windowFloor); nwhere += ` AND mm.mtime >= $${np.length}`; }
+    np.push(topK);
+    try {
+      return await this.qr(
+        `SELECT sm.session_id AS chunk_id, sm.session_id AS item_id, 'session' AS source_type,
+                COALESCE(NULLIF(sm.user_title,''), sm.tool_title) AS title,
+                COALESCE(NULLIF(sm.user_title,''), sm.tool_title) AS text,
+                CASE WHEN sm.user_title ILIKE $2 THEN 'user:title' ELSE 'tool:title' END AS chunk_type,
+                mm.project_path, mm.file_path, mm.mtime, 1.0 AS rank
+         FROM (
+           -- idx_session_titles holds these columns. Its condition and its order are here, because Postgres
+           -- gives the row policy most of the cost of each plan, and then sees no difference between the two.
+           SELECT session_id, user_title, tool_title FROM session_metadata
+            WHERE tenant=$1 AND (user_title ILIKE $2 OR tool_title ILIKE $2) AND (user_title <> '' OR tool_title <> '')
+            ORDER BY tenant, session_id
+         ) sm
+         JOIN memory_metadata mm ON mm.tenant=$1 AND mm.id=sm.session_id
+         WHERE ${nwhere}
+         ORDER BY mm.mtime DESC NULLS LAST
+         LIMIT $${np.length}`, np);
+    } catch (e) {
+      const { createLogger } = await import('../logger.js');
+      createLogger('pg').warn({ err: e }, 'the search by session name failed — the results have no named sessions');
+      return [];
     }
-    return groupChunks([...namedRows, ...rows], topK);
   }
 
   /** The word frequencies of the chunks this viewer can search, or null when the read failed. */
@@ -2770,7 +2780,7 @@ export class PgStore implements StorageDriver {
             }
           }
           return sampleWords(query, this.t);
-        });
+        }, Date.now(), sharedRedis());
     } catch (e) {
       const { createLogger } = await import('../logger.js');
       createLogger('pg').warn({ err: e }, 'word sample failed — the search ranks every match');

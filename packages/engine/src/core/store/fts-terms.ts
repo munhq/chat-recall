@@ -1,3 +1,8 @@
+import { createHash } from 'node:crypto';
+import { createLogger } from '../logger.js';
+
+const log = createLogger('word-sample');
+
 /**
  * Which words of a long query select the candidates of a full-text search (#60).
  *
@@ -76,24 +81,70 @@ export async function searchUsesIndex(query: Query): Promise<boolean> {
 
 const samples = new Map<string, { at: number; value: Promise<WordSample> }>();
 
+/** How long the shared copy of a sample lives. */
+const SHARED_TTL_S = 24 * 60 * 60;
+
+/** The Redis that the processes share (`clients.ts`). */
+export interface SharedCache {
+  get(key: string): Promise<string | null>;
+  set(key: string, value: string, mode: 'EX', seconds: number): Promise<unknown>;
+}
+
+const isSample = (v: any): v is { at: number; value: WordSample } =>
+  Number.isFinite(v?.at) && Number.isFinite(v.value?.chunks) && Number.isFinite(v.value.total)
+  && [v.value.words, v.value.counts, v.value.times].every(Array.isArray) && v.value.words.length === v.value.counts.length;
+
+/** The shared copy, or null. A Redis that is down is a miss. */
+async function readShared(shared: SharedCache, key: string): Promise<{ at: number; value: WordSample } | null> {
+  try {
+    const text = await shared.get(key);
+    const copy = text ? JSON.parse(text) : null;
+    return isSample(copy) ? copy : null;
+  } catch (err) {
+    log.warn({ err }, 'no word sample from Redis — this process reads its own');
+    return null;
+  }
+}
+
 /**
  * The sample of one viewer, kept for an hour. After the hour the old sample
- * answers while the new one loads, so one search in the life of a process waits.
+ * answers while the new one loads.
+ *
+ * A new process takes the copy that another process put into Redis. On
+ * 2027-01-01 the first search of each process read the sample from the table:
+ * 513 and 614 ms of searches of 791 and 1,441 ms (#95). The name of a copy is a
+ * hash, because `key` holds the address of the database.
  */
-export function cachedSample(key: string, load: () => Promise<WordSample>, now = Date.now()): Promise<WordSample> {
-  const hit = samples.get(key);
-  if (hit && now - hit.at < SAMPLE_TTL_MS) return hit.value;
-  const value = load();
-  if (hit) {
+export async function cachedSample(key: string, load: () => Promise<WordSample>, now = Date.now(), shared: SharedCache | null = null): Promise<WordSample> {
+  const name = `cr:words:1:${createHash('sha256').update(key).digest('hex')}`;
+  const fresh = async (): Promise<WordSample> => {
+    const value = await load();
+    // The search does not wait for the copy, and a copy that fails is made again in an hour.
+    void shared?.set(name, JSON.stringify({ at: now, value }), 'EX', SHARED_TTL_S).catch((err) => log.warn({ err }, 'the word sample is not in Redis — each new process reads its own'));
+    return value;
+  };
+  let hit = samples.get(key);
+  if (!hit) {
+    if (samples.size >= SAMPLE_CACHE_MAX) samples.delete(samples.keys().next().value!);
+    const first = { at: now, value: undefined as unknown as Promise<WordSample> };
+    first.value = (async () => {
+      const copy = shared && await readShared(shared, name);
+      if (!copy) return fresh();
+      first.at = copy.at;
+      return copy.value;
+    })();
+    samples.set(key, first);
+    first.value.catch(() => { if (samples.get(key) === first) samples.delete(key); });
+    await first.value;
+    hit = first;
+  }
+  if (now - hit.at >= SAMPLE_TTL_MS) {
     // Callers during the load read the old sample, and a failed load keeps it.
     hit.at = now;
-    value.then(() => samples.set(key, { at: now, value }), () => {});
-    return hit.value;
+    const value = fresh();
+    value.then(() => samples.set(key, { at: now, value }), (err) => log.warn({ err }, 'the new word sample failed — the old one answers for an hour more'));
   }
-  if (samples.size >= SAMPLE_CACHE_MAX) samples.delete(samples.keys().next().value!);
-  samples.set(key, { at: now, value });
-  value.catch(() => samples.delete(key));
-  return value;
+  return hit.value;
 }
 
 /** The estimate of the chunks that hold a word with this prefix. */

@@ -1,5 +1,5 @@
 /** #60: the words of a long query that select its candidates. */
-import { describe, expect, test } from 'vitest';
+import { describe, expect, test, vi } from 'vitest';
 import { cachedSample, selectiveTerms, startTime, type WordSample } from './fts-terms.js';
 
 // 1,000 sampled chunks of a corpus of 300,000.
@@ -58,6 +58,31 @@ describe('cachedSample (#60)', () => {
     expect(await cachedSample('k', async () => { throw new Error('down'); }, hour)).toBe(old);
     expect(await cachedSample('k', async () => next, 2 * hour)).toBe(old);
     expect(await cachedSample('k', async () => old, 2 * hour + 1)).toBe(next);
+  });
+  test('a new process takes the shared copy, and loads a new sample only when the copy is an hour old (#95)', async () => {
+    const hour = 60 * 60 * 1000;
+    const kept = new Map<string, string>();
+    const shared = { get: async (k: string) => kept.get(k) ?? null, set: async (k: string, v: string) => kept.set(k, v) };
+    const secret = 'postgres://app:word@db/one';
+    expect((await cachedSample(secret, async () => sample(5), 0, shared)).total).toBe(5);
+    expect([...kept.keys()].join()).not.toContain('word@');
+    // Another process has an empty memory: a new copy of the module.
+    vi.resetModules();
+    const other = await import('./fts-terms.js');
+    let loads = 0;
+    const load = async () => { loads++; return sample(6); };
+    expect((await other.cachedSample(secret, load, hour - 1, shared)).total).toBe(5);
+    expect(loads).toBe(0);
+    expect((await other.cachedSample(secret, load, hour, shared)).total).toBe(5);
+    expect(loads).toBe(1);
+    expect((await other.cachedSample(secret, load, hour + 1, shared)).total).toBe(6);
+  });
+  test('a shared copy that is damaged, or a Redis that is down, gives a load', async () => {
+    const answers = [async () => '{"at":1}', async () => 'no json', async () => { throw new Error('down'); }];
+    for (const [i, get] of answers.entries()) {
+      const shared = { get, set: async () => { throw new Error('down'); } };
+      expect((await cachedSample(`d${i}`, async () => sample(7), 0, shared)).total).toBe(7);
+    }
   });
   test('a first load that fails is tried again', async () => {
     await expect(cachedSample('f', async () => { throw new Error('down'); }, 0)).rejects.toThrow('down');
