@@ -3,6 +3,8 @@
 All notable changes are tracked here, newest first. Versioning follows [SemVer](https://semver.org).
 
 ## [Unreleased]
+
+## [0.7.99] — 2027-01-01
 ### Added
 - **CLI: `chat-recall exclude count-tokens on|off`** (munhq/chat-recall#110). It counts the tokens of the excluded projects on the page Tokens. The default is off.
 
