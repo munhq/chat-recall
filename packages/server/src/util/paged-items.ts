@@ -11,7 +11,7 @@
  * again: 10,000 rows took 11 queries, 171 ms and 82,753 blocks.
  */
 import { createLogger } from '@chat-recall/engine/core/logger.js';
-import type { ItemHeadRow, StorageDriver } from '@chat-recall/engine/core/store/driver.js';
+import type { StorageDriver, ToolkitItemRow } from '@chat-recall/engine/core/store/driver.js';
 import type { SourceType, MemoryMetadataRow } from '../imports.js';
 
 const log = createLogger('paged-items');
@@ -50,13 +50,13 @@ export async function listItemsPaged(
   return atCap(await store.listItems(type, cap + 1, 0, sinceMs), type, cap, context);
 }
 
-/** `listItemsPaged` for a caller that needs the name, the tool and the device of each item of some toolkit types. */
-export async function listItemHeadsPaged(
-  store: Pick<StorageDriver, 'listItemHeads'>,
+/** `listItemsPaged` for the toolkit items of some types. */
+export async function listToolkitItemsPaged(
+  store: Pick<StorageDriver, 'listToolkitItems'>,
   types: readonly SourceType[],
   { cap, context }: Omit<ListItemsPagedOpts, 'sinceMs'>,
-): Promise<ItemHeadRow[]> {
-  return atCap(await store.listItemHeads(types, cap + 1), types.join(','), cap, context);
+): Promise<ToolkitItemRow[]> {
+  return atCap(await store.listToolkitItems(types, cap + 1), types.join(','), cap, context);
 }
 
 function atCap<T>(rows: T[], type: string, cap: number, context?: string): T[] {

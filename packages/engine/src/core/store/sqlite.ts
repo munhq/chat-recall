@@ -15,6 +15,7 @@ import { messagesOf, TAIL_SOURCE_TYPE, tailRowId, tailStateOf, mergeEnvelopeWith
 
 import type { LiveSession, StorageDriver } from './driver.js';
 import { itemBytes } from './driver.js';
+import { toolkitItemOf } from './toolkit-item.js';
 import type { MemoryMetadataRow, SourceType } from '../../types/memory.js';
 
 type Args<M extends keyof MemoryStore> = MemoryStore[M] extends (...a: infer A) => any ? A : never;
@@ -47,10 +48,10 @@ export class SqliteStore implements StorageDriver {
   }
   async needsUpdate(...a: Args<'needsUpdate'>) { return this.inner.needsUpdate(...a); }
   async listItems(...a: Args<'listItems'>) { return this.inner.listItems(...a); }
-  async listItemHeads(sourceTypes: readonly SourceType[], limit: number) {
+  async listToolkitItems(sourceTypes: readonly SourceType[], limit: number) {
     return sourceTypes.flatMap((type) => this.inner.listItems(type, limit))
       .sort((a, b) => b.mtime - a.mtime).slice(0, limit)
-      .map(({ id, source_type, title, project_path, extra_json }) => ({ id, source_type, title, project_path, extra_json }));
+      .map(toolkitItemOf);
   }
   async exportPage(sourceType: SourceType, projectId: string | null, offset: number, maxBytes: number) {
     const found = this.inner.listItems(sourceType, 1_001, offset);

@@ -101,3 +101,35 @@ describe('toolkit_presence seed', () => {
     expect(policies.map((p: { policyname: string }) => p.policyname)).toContain('tenant_isolation');
   }, 60_000);
 });
+
+describe('toolkit_items seed', () => {
+  pgTest('the first start of this version fills the table, and a later start keeps it', async () => {
+    await boot();
+    await scratch.query(`INSERT INTO tenants (tenant, created_at) VALUES ('initech', 1), ('umbrella', 1) ON CONFLICT DO NOTHING`);
+    // Back to a database of the version before: the items exist, the table and its triggers do not.
+    await scratch.query(`DROP TRIGGER toolkit_item_added ON memory_metadata; DROP TRIGGER toolkit_item_changed ON memory_metadata;
+      DROP TRIGGER toolkit_item_deleted ON memory_metadata; DROP TABLE toolkit_items`);
+    // The head of the skill is valid, so the fill takes it for the text. The head of the command is old.
+    await scratch.query(`INSERT INTO memory_metadata (tenant, id, source_type, title, mtime, indexed_at, author_sub, extra_json, extra_head, extra_head_at) VALUES
+      ('initech', 'skill_a', 'skill', 'a', 5, 2, 'user-1', 'not json at all', '{"skillName":"from-head","tool":"codex"}', 2),
+      ('initech', 'command_b', 'command', 'b', 6, 2, 'user-1', '{"commandName":"from-text","syncedDeviceId":"laptop"}', '{"commandName":"old"}', 1),
+      ('initech', 'plan_c', 'plan', 'c', 7, 2, 'user-1', '{}', NULL, NULL),
+      ('umbrella', 'hook_d', 'hook', 'd', 8, 2, NULL, '{"readonly":true}', NULL, NULL)`);
+    await boot();
+    const items = async () => (await scratch.query(
+      `SELECT tenant, id, name, tool, device, readonly, mtime::int, author_sub FROM toolkit_items WHERE tenant IN ('initech', 'umbrella') ORDER BY id`)).rows;
+    const filled = [
+      { tenant: 'initech', id: 'command_b', name: 'from-text', tool: 'claude', device: 'laptop', readonly: false, mtime: 6, author_sub: 'user-1' },
+      { tenant: 'umbrella', id: 'hook_d', name: 'd', tool: 'claude', device: '', readonly: true, mtime: 8, author_sub: null },
+      { tenant: 'initech', id: 'skill_a', name: 'from-head', tool: 'codex', device: '', readonly: false, mtime: 5, author_sub: 'user-1' },
+    ];
+    expect(await items()).toEqual(filled);
+
+    await scratch.query(`DELETE FROM memory_metadata WHERE id = 'hook_d'`);
+    await boot();
+    expect(await items()).toEqual(filled.filter((row) => row.id !== 'hook_d'));
+
+    const policies = (await scratch.query(`SELECT policyname FROM pg_policies WHERE tablename = 'toolkit_items' ORDER BY 1`)).rows;
+    expect(policies.map((p: { policyname: string }) => p.policyname)).toEqual(['author_visibility', 'tenant_isolation']);
+  }, 60_000);
+});

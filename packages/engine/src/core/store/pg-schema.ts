@@ -960,6 +960,99 @@ BEGIN
   IF total > 0 THEN RAISE NOTICE 'toolkit_presence seeded with % row(s)', total; END IF;
 END $$;
 
+-- The name, the tool and the device of each toolkit item, for the matrix and the counts
+-- (toolkit-item.ts). The text of a skill is in memory_metadata, and a row here has about
+-- 200 bytes. author_sub and project_id decide who sees the row, as they do for the item.
+CREATE TABLE IF NOT EXISTS toolkit_items (
+  tenant      TEXT NOT NULL DEFAULT 'default',
+  source_type TEXT NOT NULL,
+  id          TEXT NOT NULL,
+  name        TEXT NOT NULL,
+  tool        TEXT NOT NULL,
+  device      TEXT NOT NULL,
+  readonly    BOOLEAN NOT NULL,
+  shared      BOOLEAN NOT NULL,
+  mtime       BIGINT NOT NULL,
+  author_sub  TEXT,
+  project_id  TEXT,
+  PRIMARY KEY (tenant, source_type, id)
+);
+
+-- The fields of extra_json. jsonb refuses the escape of a NUL and of half a surrogate pair, and
+-- the text of a skill can hold both: the second read replaces them. Other text gives no fields.
+CREATE OR REPLACE FUNCTION toolkit_item_extra(extra TEXT) RETURNS jsonb LANGUAGE plpgsql IMMUTABLE AS $fn$
+BEGIN
+  RETURN coalesce(nullif(extra, ''), '{}')::jsonb;
+EXCEPTION WHEN others THEN
+  BEGIN
+    RETURN regexp_replace(extra, '\\\\u(0000|[dD][89a-fA-F][0-9a-fA-F]{2})', '\\\\ufffd', 'g')::jsonb;
+  EXCEPTION WHEN others THEN
+    RETURN '{}'::jsonb;
+  END;
+END $fn$;
+
+CREATE OR REPLACE FUNCTION toolkit_item_put(
+  m_tenant TEXT, m_type TEXT, m_id TEXT, m_title TEXT, m_mtime BIGINT, m_author TEXT, m_project TEXT, x jsonb
+) RETURNS void LANGUAGE sql AS $fn$
+  INSERT INTO toolkit_items AS t (tenant, source_type, id, name, tool, device, readonly, shared, mtime, author_sub, project_id)
+  VALUES (m_tenant, m_type, m_id,
+    coalesce(nullif(x ->> CASE m_type WHEN 'skill' THEN 'skillName' WHEN 'mcp' THEN 'mcpName' WHEN 'command' THEN 'commandName'
+                                      WHEN 'agent' THEN 'agentName' WHEN 'claude_md' THEN 'filename' END, ''), m_title, ''),
+    coalesce(nullif(x ->> 'tool', ''), 'claude'),
+    coalesce(x ->> 'syncedDeviceId', ''),
+    coalesce(x ->> 'readonly', '') NOT IN ('', 'false', '0'),
+    coalesce(x ->> 'shared', '') NOT IN ('', 'false', '0'),
+    coalesce(m_mtime, 0), m_author, m_project)
+  ON CONFLICT (tenant, source_type, id) DO UPDATE SET
+    name = excluded.name, tool = excluded.tool, device = excluded.device, readonly = excluded.readonly, shared = excluded.shared,
+    mtime = excluded.mtime, author_sub = excluded.author_sub, project_id = excluded.project_id;
+$fn$;
+
+-- Each statement that writes an item writes its row. The function sees the rows of each author,
+-- because a worker can write the item of a member.
+CREATE OR REPLACE FUNCTION toolkit_item_follow() RETURNS trigger LANGUAGE plpgsql AS $fn$
+DECLARE
+  viewer TEXT := coalesce(current_setting('app.viewer', true), '');
+BEGIN
+  PERFORM set_config('app.viewer', '*', true);
+  IF TG_OP = 'DELETE' THEN
+    DELETE FROM toolkit_items WHERE tenant = OLD.tenant AND source_type = OLD.source_type AND id = OLD.id;
+  ELSE
+    PERFORM toolkit_item_put(NEW.tenant, NEW.source_type, NEW.id, NEW.title, NEW.mtime, NEW.author_sub, NEW.project_id, toolkit_item_extra(NEW.extra_json));
+  END IF;
+  PERFORM set_config('app.viewer', viewer, true);
+  RETURN NULL;
+END $fn$;
+
+-- The triggers and the rows of the stored items come in one transaction, so no write is between them.
+-- A head (item-head.ts) is the short form of a long text, so the read of the stored items passes over the texts.
+DO $$
+DECLARE tn TEXT;
+BEGIN
+  IF EXISTS (SELECT 1 FROM pg_trigger WHERE tgname = 'toolkit_item_added' AND tgrelid = 'memory_metadata'::regclass) THEN RETURN; END IF;
+  CREATE TRIGGER toolkit_item_added AFTER INSERT ON memory_metadata
+    FOR EACH ROW WHEN (NEW.source_type IN ('skill', 'mcp', 'command', 'agent', 'claude_md', 'hook', 'plugin'))
+    EXECUTE FUNCTION toolkit_item_follow();
+  CREATE TRIGGER toolkit_item_changed AFTER UPDATE ON memory_metadata
+    FOR EACH ROW WHEN (NEW.source_type IN ('skill', 'mcp', 'command', 'agent', 'claude_md', 'hook', 'plugin')
+      AND (OLD.title, OLD.mtime, OLD.author_sub, OLD.project_id, OLD.extra_json)
+        IS DISTINCT FROM (NEW.title, NEW.mtime, NEW.author_sub, NEW.project_id, NEW.extra_json))
+    EXECUTE FUNCTION toolkit_item_follow();
+  CREATE TRIGGER toolkit_item_deleted AFTER DELETE ON memory_metadata
+    FOR EACH ROW WHEN (OLD.source_type IN ('skill', 'mcp', 'command', 'agent', 'claude_md', 'hook', 'plugin'))
+    EXECUTE FUNCTION toolkit_item_follow();
+  FOR tn IN SELECT tenant FROM tenants UNION SELECT 'default' LOOP
+    PERFORM set_config('app.tenant', tn, true);
+    PERFORM set_config('app.viewer', '*', true);
+    PERFORM toolkit_item_put(m.tenant, m.source_type, m.id, m.title, m.mtime, m.author_sub, m.project_id,
+              toolkit_item_extra(CASE WHEN m.extra_head_at = m.indexed_at THEN m.extra_head ELSE m.extra_json END))
+      FROM memory_metadata m
+     WHERE m.tenant = tn AND m.source_type IN ('skill', 'mcp', 'command', 'agent', 'claude_md', 'hook', 'plugin');
+  END LOOP;
+  PERFORM set_config('app.tenant', '', true);
+  PERFORM set_config('app.viewer', '', true);
+END $$;
+
 -- ── Team collaboration control plane ─────────────────────────────────────
 -- Per-project opt-in sharing: a member (owner_sub) opts THEIR work on a
 -- project_id into team visibility. Default is private — nothing is visible to
@@ -1139,7 +1232,7 @@ BEGIN
     'wal_log','diary_entries','sync_intents','raw_sessions',
     'code_projects','code_findings','code_hotspots','code_actions',
     'client_events','device_state','team_tasks','team_task_comments','live_sessions','session_messages',
-    'team_installs','vault_uploads','toolkit_presence','token_usage','token_usage_sessions'
+    'team_installs','vault_uploads','toolkit_presence','toolkit_items','token_usage','token_usage_sessions'
   ] LOOP
     -- IDEMPOTENT: only configure a table that isn't already locked down. The
     -- ALTER/DROP/CREATE POLICY statements each take an ACCESS EXCLUSIVE lock on
@@ -1293,6 +1386,19 @@ BEGIN
                  WHERE s.team_slug = memory_metadata.tenant
                    AND s.owner_sub = memory_metadata.author_sub
                    AND s.project_id = memory_metadata.project_id)
+    );
+  END IF;
+
+  -- toolkit_items — the rule of the item that the row describes.
+  IF NOT EXISTS (SELECT 1 FROM pg_policies WHERE tablename='toolkit_items' AND policyname='author_visibility') THEN
+    CREATE POLICY author_visibility ON toolkit_items AS RESTRICTIVE FOR SELECT USING (
+      current_setting('app.viewer', true) = '*'
+      OR toolkit_items.author_sub IS NULL
+      OR toolkit_items.author_sub = current_setting('app.viewer', true)
+      OR EXISTS (SELECT 1 FROM team_project_shares s
+                 WHERE s.team_slug = toolkit_items.tenant
+                   AND s.owner_sub = toolkit_items.author_sub
+                   AND s.project_id = toolkit_items.project_id)
     );
   END IF;
 

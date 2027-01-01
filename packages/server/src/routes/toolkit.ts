@@ -11,9 +11,11 @@
 import express from 'express';
 import { basename } from 'node:path';
 import { createStore, copyArtifactToTool, rowFromStore, currentTenant, createControlPlane } from '../imports.js';
-import type { SourceType } from '../imports.js';
+import type { MemoryMetadataRow, SourceType } from '../imports.js';
+import type { ToolkitItemRow } from '@chat-recall/engine/core/store/driver.js';
+import { toolkitItemOf } from '@chat-recall/engine/core/store/toolkit-item.js';
 import { requireLocalMode } from '../util/mode.js';
-import { listItemHeadsPaged, listItemsPaged } from '../util/paged-items.js';
+import { listToolkitItemsPaged, listItemsPaged } from '../util/paged-items.js';
 import { createLogger } from '@chat-recall/engine/core/logger.js';
 import {
   SUPPORTED_TARGETS as ENGINE_SUPPORTED_TARGETS,
@@ -42,6 +44,14 @@ function storeTypeFor(t: ToolkitType): SourceType {
   return (t === 'instructions' ? 'claude_md' : t) as SourceType;
 }
 
+/** An instructions file of the matrix. The name of a file of a project has the folder in front. */
+function instructionsItem(row: MemoryMetadataRow): ToolkitItemRow {
+  const item = toolkitItemOf(row);
+  let scope: unknown;
+  try { scope = JSON.parse(row.extra_json || '{}')?.scope; } catch { /* no scope */ }
+  return item.name && scope !== 'user' && row.project_path ? { ...item, name: `${basename(row.project_path)}/${item.name}` } : item;
+}
+
 // GET /api/toolkit/status — counts per (type, tool) so the UI can render
 // "skill: 43 claude · 43 opencode · 0 codex" without listing items.
 router.get('/status', async (_req, res) => {
@@ -50,13 +60,11 @@ router.get('/status', async (_req, res) => {
     const out: Record<string, Record<string, number>> = {};
     const typeOf = new Map(VALID_TOOLKIT_TYPES.map((t) => [storeTypeFor(t) as string, t]));
     for (const t of VALID_TOOLKIT_TYPES) out[t] = Object.fromEntries(TARGET_TOOLS.map((tool) => [tool, 0]));
-    // The tool of the newest 35,000 items, in one read. Their texts stay in the database.
-    const items = await listItemHeadsPaged(store, VALID_TOOLKIT_TYPES.map(storeTypeFor), { cap: 35_000, context: 'toolkit-status' });
+    // The tool of the newest 35,000 items, in one read.
+    const items = await listToolkitItemsPaged(store, VALID_TOOLKIT_TYPES.map(storeTypeFor), { cap: 35_000, context: 'toolkit-status' });
     for (const it of items) {
       const counts = out[typeOf.get(it.source_type)!];
-      let tool = 'claude';
-      try { tool = JSON.parse(it.extra_json || '{}').tool || 'claude'; } catch {}
-      if (tool in counts) counts[tool]++;
+      if (it.tool in counts) counts[it.tool]++;
     }
     res.json({ counts: out });
   } catch (error) {
@@ -241,31 +249,24 @@ router.get('/matrix', async (_req, res) => {
     }
 
     // One read gives the items of the four types. A read for each type sent its own transaction.
-    const headTypes = types.filter((t) => t !== 'instructions').map(storeTypeFor);
-    const heads = await listItemHeadsPaged(store, headTypes, { cap: 80_000, context: 'toolkit-matrix' });
-    const headsOf = new Map<string, typeof heads>(headTypes.map((type) => [type, []]));
-    for (const row of heads) headsOf.get(row.source_type)?.push(row);
+    const storeTypes = types.filter((t) => t !== 'instructions').map(storeTypeFor);
+    const items = await listToolkitItemsPaged(store, storeTypes, { cap: 80_000, context: 'toolkit-matrix' });
+    const itemsOf = new Map<string, typeof items>(storeTypes.map((type) => [type, []]));
+    for (const row of items) itemsOf.get(row.source_type)?.push(row);
     for (const type of types) {
       // For instructions, the cross-device matrix tracks user-global files
       // (project_id = '' — ~/.claude/CLAUDE.md, ~/.gemini/GEMINI.md, ~/.codex/AGENTS.md, ...),
       // not hundreds of repo-local worktree CLAUDE.md files. Using listItemsByProjectId
       // hits idx_mm_project_overview directly and keeps the matrix query bounded.
       const rows = type === 'instructions'
-        ? await store.listItemsByProjectId('claude_md', '', 500)
-        : headsOf.get(storeTypeFor(type)) ?? [];
+        ? (await store.listItemsByProjectId('claude_md', '', 500)).map(instructionsItem)
+        : itemsOf.get(storeTypeFor(type)) ?? [];
       for (const row of rows) {
-        let extra: any = {};
-        try { extra = JSON.parse(row.extra_json || '{}'); } catch { /* skip */ }
         // System/bundled/shared artifacts aren't sync candidates — keep them
         // out of the matrix so the UI never offers to fan them out.
-        if (extra.readonly || extra.shared) continue;
-        const tool = String(extra.tool || 'claude');
-        const rawName = String(extra[NAME_FIELD[type]] || row.title);
-        if (!rawName) continue;
-        const name = type === 'instructions' && extra.scope !== 'user' && row.project_path
-          ? `${basename(row.project_path)}/${rawName}`
-          : rawName;
-        const deviceId = String(extra.syncedDeviceId || 'local');
+        if (row.readonly || row.shared || !row.name) continue;
+        const { name, tool } = row;
+        const deviceId = row.device || 'local';
         deviceSet.add(deviceId);
 
         out[type][name] = out[type][name] || {};

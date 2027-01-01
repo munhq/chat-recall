@@ -272,8 +272,20 @@ export const ITEM_ROW_BYTES = 400;
 export const itemBytes = (row: MemoryMetadataRow): number =>
   ITEM_ROW_BYTES + Buffer.byteLength(row.extra_json) + Buffer.byteLength(row.content_preview);
 
-/** A toolkit item with the short fields of its `extra_json`. */
-export type ItemHeadRow = Pick<MemoryMetadataRow, 'id' | 'source_type' | 'title' | 'project_path' | 'extra_json'>;
+/** A toolkit item in the matrix and in the counts. */
+export interface ToolkitItemRow {
+  id: string;
+  source_type: string;
+  /** The name that the tool uses, or the title of the item. */
+  name: string;
+  tool: string;
+  /** The device that sent the item last, or '' for an item with none. */
+  device: string;
+  /** The item belongs to the system or to a bundle. */
+  readonly: boolean;
+  /** The item is one file that several tools read. */
+  shared: boolean;
+}
 
 export interface StorageDriver {
   // ── metadata / items ──
@@ -293,11 +305,8 @@ export interface StorageDriver {
    * `more` tells whether rows follow.
    */
   exportPage(sourceType: SourceType, projectId: string | null, offset: number, maxBytes: number): Promise<ExportPage>;
-  /**
-   * The newest items of these toolkit types in one read, the newest first. Their `extra_json` holds
-   * the name, the tool, the device and the flags of the item. It can hold more fields.
-   */
-  listItemHeads(sourceTypes: readonly SourceType[], limit: number): Promise<ItemHeadRow[]>;
+  /** The newest items of these toolkit types in one read, the newest first. */
+  listToolkitItems(sourceTypes: readonly SourceType[], limit: number): Promise<ToolkitItemRow[]>;
   listItemsByProject: AsyncMethod<MemoryStore['listItemsByProject']>;
   listItemsByProjectId: AsyncMethod<MemoryStore['listItemsByProjectId']>;
   listAllProjectIdPaths: AsyncMethod<MemoryStore['listAllProjectIdPaths']>;

@@ -133,6 +133,7 @@ export const STORE_TABLE_CLASSES: Record<string, TableClass> = {
   device_state: { class: 'record', retention: 'forever, the table has one row for each device', text: 'The last report, the last heartbeat and the last failure of each device' },
   token_usage: { class: 'record', page: '/app?view=tokens', retention: 'forever, a device has one row for each day', reason: 'a report of a device replaces hours inside its row, and the row is the only copy after the tool deletes the transcript', text: 'The tokens that each session, account and model used in each hour of a day' },
   token_usage_sessions: { class: 'record', retention: 'forever, a row goes when the workspace is deleted', reason: 'a session that moves or goes away changes the project in each day that holds its tokens', text: 'The days that hold the tokens of each session' },
+  toolkit_items: { class: 'record', retention: 'forever, a row goes with its item', reason: 'the database writes a row in the transaction that writes its item, and the matrix must show that write', text: 'The name, the tool and the device of each skill, command and server' },
   toolkit_presence: { class: 'record', retention: 'forever, a row goes when the device no longer has the item', text: 'The devices that have a skill, a command or a server' },
   team_project_shares: { class: 'record', retention: 'forever, a row goes when the person stops the share', text: 'The projects that a member shares with a team' },
   team_tasks: { class: 'record', text: 'The cards of the task board' },

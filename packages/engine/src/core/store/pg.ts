@@ -25,7 +25,7 @@ import type {
 import type {
   StorageDriver, RawSessionArchive, TopicSessions, TeamTask, TeamTaskComment, TeamTaskCount, CreateTeamTaskInput, UpdateTeamTaskPatch,
   LiveSession, LiveSessionUpdate, SessionMessage, SendSessionMessagesInput,
-  CodeProjectSignals, ItemHeadRow,
+  CodeProjectSignals, ToolkitItemRow,
 } from './driver.js';
 import { EXPORT_PART_ROWS, type ExportPage, ITEM_ROW_BYTES, SessionOwnedElsewhereError, isFolderAddress, normalizeFolder, LIVE_SESSION_STALE_MS } from './driver.js';
 import { findingsEvidence, hotspotsEvidence, storedEvidence, type StoredEvidence } from '../code/recommendations.js';
@@ -103,7 +103,7 @@ const ITEM_COLUMNS: WideColumns = {
   id: 'text', source_type: 'text', title: 'text', project_path: 'text', project_id: 'text',
   content_preview: 'text', file_path: 'text', mtime: 'number', indexed_at: 'number', extra_json: 'text',
 };
-const ITEM_HEAD_COLUMNS: WideColumns = { id: 'text', source_type: 'text', title: 'text', project_path: 'text', extra_json: 'text' };
+const TOOLKIT_ITEM_COLUMNS: WideColumns = { id: 'text', source_type: 'text', name: 'text', tool: 'text', device: 'text', readonly: 'boolean', shared: 'boolean' };
 /** The columns that `rowToTeamTask` reads. */
 const TASK_COLUMNS: WideColumns = {
   id: 'text', project_id: 'text', title: 'text', description: 'text', status: 'text', assignee_sub: 'text',
@@ -503,11 +503,11 @@ export class PgStore implements StorageDriver {
     return read(`SELECT ${PgStore.COLS} FROM memory_metadata WHERE tenant=$1 AND source_type=$2 ORDER BY mtime DESC LIMIT $3 OFFSET $4`, [this.t, sourceType, limit, offset]);
   }
 
-  async listItemHeads(sourceTypes: readonly SourceType[], limit: number): Promise<ItemHeadRow[]> {
+  async listToolkitItems(sourceTypes: readonly SourceType[], limit: number): Promise<ToolkitItemRow[]> {
     return this.qrWide(
-      `SELECT id, source_type, title, project_path, CASE WHEN extra_head_at = indexed_at THEN extra_head ELSE extra_json END AS extra_json
-         FROM memory_metadata WHERE tenant=$1 AND source_type = ANY($2) ORDER BY mtime DESC LIMIT $3`,
-      [this.t, [...sourceTypes], limit], ITEM_HEAD_COLUMNS) as Promise<ItemHeadRow[]>;
+      `SELECT id, source_type, name, tool, device, readonly, shared
+         FROM toolkit_items WHERE tenant=$1 AND source_type = ANY($2) ORDER BY mtime DESC LIMIT $3`,
+      [this.t, [...sourceTypes], limit], TOOLKIT_ITEM_COLUMNS) as Promise<ToolkitItemRow[]>;
   }
 
   async exportPage(sourceType: SourceType, projectId: string | null, offset: number, maxBytes: number): Promise<ExportPage> {

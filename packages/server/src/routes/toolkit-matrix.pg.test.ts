@@ -27,8 +27,8 @@ const PG_URL = pgTestUrl();
 const TENANT = `toolkit_matrix_${process.pid}`;
 const ALICE = { sub: 'alice', device: 'dev-1' };
 const SKILLS = 300;
-/** 40 KB of text for each skill is 5 blocks or more: the read of all texts takes over 1,500. */
-const MAX_BLOCKS = 700;
+/** The rows of toolkit_items have about 200 bytes. The items themselves are over 1,500 blocks with their texts. */
+const MAX_BLOCKS = 40;
 
 interface Sent { sql: string; params: unknown[] }
 
@@ -73,7 +73,7 @@ interface Sent { sql: string; params: unknown[] }
     const sent: Sent[] = [];
     const query = pg.Client.prototype.query;
     pg.Client.prototype.query = function (this: pg.Client, ...args: any[]) {
-      if (typeof args[0] === 'string' && args[0].includes('memory_metadata')) sent.push({ sql: args[0], params: args[1] });
+      if (typeof args[0] === 'string' && /memory_metadata|toolkit_items/.test(args[0])) sent.push({ sql: args[0], params: args[1] });
       return (query as any).apply(this, args);
     } as typeof query;
     try {
@@ -110,12 +110,12 @@ interface Sent { sql: string; params: unknown[] }
     expect((await get('/api/toolkit/status')).body.counts.skill.claude).toBe(SKILLS);
   });
 
-  test('a head follows the next write of its item', async () => {
+  test('the matrix follows the next write of an item', async () => {
     await save([skill(1, 'dev-2')]);
     expect((await get('/api/toolkit/matrix')).body.skill.s1).toEqual({ 'dev-2:claude': 'claude_skill_s1' });
   });
 
-  test('a row of an earlier version is read from its text, and the fill writes its head', async () => {
+  test('the matrix follows a write of an earlier version, and the fill writes the head of its item', async () => {
     const extra = JSON.stringify({ tool: 'codex', skillName: 's2', syncedDeviceId: 'dev-3', body: 'text'.repeat(500) });
     await sql(`UPDATE memory_metadata SET extra_json=$2, indexed_at=indexed_at+1 WHERE tenant=$1 AND id='claude_skill_s2'`, [extra]);
     await sql(`UPDATE memory_metadata SET extra_head=NULL, extra_head_at=NULL WHERE tenant=$1 AND id='claude_skill_s3'`);
@@ -134,7 +134,7 @@ interface Sent { sql: string; params: unknown[] }
     expect(await job('item-heads', () => fillToolkitHeads())).toBe(0);
   });
 
-  test('the fill leaves a row with a short text, and the matrix reads that text', async () => {
+  test('the fill leaves a row with a short text', async () => {
     const extra = JSON.stringify({ tool: 'codex', skillName: 's4', syncedDeviceId: 'dev-4' });
     await sql(`UPDATE memory_metadata SET extra_json=$2, extra_head=NULL, extra_head_at=NULL WHERE tenant=$1 AND id='claude_skill_s4'`, [extra]);
     expect(await job('item-heads', () => fillToolkitHeads())).toBe(0);

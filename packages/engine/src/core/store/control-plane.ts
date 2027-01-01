@@ -1403,6 +1403,7 @@ class PgControlPlane implements ControlPlane {
         'summary_errors', 'compute_cache', 'session_outcome_cache', 'kg_entities',
         'kg_triples', 'wal_log', 'diary_entries', 'team_tasks', 'team_task_comments',
         'live_sessions', 'session_messages', 'device_state', 'token_usage', 'token_usage_sessions',
+        'toolkit_presence',
       ];
       // `memory_vectors` exists only with pgvector.
       const vectors = (await client.query(`SELECT to_regclass('memory_vectors') IS NOT NULL AS there`)).rows[0]?.there;
