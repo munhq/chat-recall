@@ -22,7 +22,7 @@
 import express from 'express';
 import { openPgPool, openPgPoolRo, tenantQuery } from '@chat-recall/engine/core/store/pg-pool.js';
 import { createLogger } from '@chat-recall/engine/core/logger.js';
-import { embedPolicy, embeddableChunkFlagSql } from '@chat-recall/engine/core/store/embed-policy.js';
+import { embedPolicy } from '@chat-recall/engine/core/store/embed-policy.js';
 import { latestPoolStats, queryCostSummary } from '../middleware/request-cost.js';
 import { edition } from '../util/mode.js';
 import { billingEnabled } from '../util/billing.js';
@@ -34,7 +34,7 @@ import {
   gUp, gSessions, gChunks, gRawSessions, gSecretFindings, gSecretFindingsVerified, gTenants,
   gClientFailures24h, gCollectorsActive, gCollectorsStale,
   gPoolTotal, gPoolIdle, gPoolWaiting,
-  gPendingVectors, gPendingVectorsCapped, gPendingSummaries, gPendingRealSummaries,
+  gPendingVectors, gPendingVectorsCapped, gChunkTotalsWrong, gPendingSummaries, gPendingRealSummaries,
   gSubscriptions, gSubscriptionsByPlan, gMrrUsd, gTrialsActive, gTrialsExpiring24h,
   gTeamsTotal, gMembersTotal, gSignups24h, gConversions24h, gChurn24h,
 } from '../metrics/registry.js';
@@ -154,7 +154,7 @@ async function collectCapacity(pool: any, slugs: string[]) {
       r = (await tenantQuery(pool, t, `
         SELECT
           (SELECT count(*) FROM memory_metadata WHERE tenant=$1 AND source_type='session') AS sessions,
-          (SELECT count(*) FROM memory_chunks   WHERE tenant=$1) AS chunks,
+          (SELECT COALESCE(sum(chunks), 0) FROM chunk_totals WHERE tenant=$1) AS chunks,
           (SELECT count(*) FROM raw_sessions    WHERE tenant=$1) AS raw,
           (SELECT count(*) FROM secret_findings WHERE tenant=$1) AS findings,
           (SELECT count(*) FROM secret_findings WHERE tenant=$1 AND verified=1) AS verified
@@ -288,15 +288,12 @@ async function collectBacklog(pool: any, slugs: string[]) {
     let v: Record<string, unknown> | undefined;
     let s: Record<string, unknown> | undefined;
     try {
-      // The chunk check: bounded, index-only, and the only statement the
-      // "under 50 ms" goal measures.
+      // The database keeps the sums in the transaction of each write. This
+      // worker puts the small rows together, so each read stays short.
+      await tenantQuery(pool, t, 'SELECT chunk_totals_fold($1)', [t], { lockTimeoutMs: METRICS_LOCK_TIMEOUT_MS });
       v = (await tenantQuery(pool, t, `
-      SELECT count(*) AS pending_vectors FROM (
-        SELECT 1 FROM memory_chunks c
-          WHERE c.tenant = $1 AND c.text <> '' AND c.has_vector = false
-            ${embeddableChunkFlagSql('c', policy)}
-          LIMIT $2
-      ) pv
+      SELECT LEAST(COALESCE(SUM(${policy.includeAll ? 'pending_all' : 'pending'}), 0), $2) AS pending_vectors
+        FROM chunk_totals WHERE tenant = $1
       `, [t, cap], { lockTimeoutMs: METRICS_LOCK_TIMEOUT_MS })).rows[0];
       s = (await tenantQuery(pool, t, `
       SELECT
@@ -448,6 +445,30 @@ export function backlogRefreshMs(raw: string | undefined = process.env.BACKLOG_R
   return Math.max(5000, Number(raw) || DEFAULT_BACKLOG_REFRESH_MS);
 }
 
+/** The compare reads every chunk, 9.3 s on the largest workspace on 2027-01-01, so it runs one time a day for each pod. */
+const TOTALS_CHECK_MS = 24 * 60 * 60 * 1000;
+
+/** Compare the kept sums of the chunks with a count of them, and report each difference. */
+export async function checkChunkTotals(pool: any): Promise<number> {
+  const slugs = (await pool.query('SELECT tenant FROM tenants')).rows.map((r: { tenant: string }) => r.tenant) as string[];
+  let wrong = 0;
+  for (const t of slugs) {
+    const rows = (await tenantQuery(pool, t, 'SELECT kind, kept, counted FROM chunk_totals_wrong($1)', [t])).rows; // desk: allow Q-PERF-5 row security opens one workspace at a time, and the check runs one time a day
+    for (const r of rows) log.error({ tenant: t, kind: r.kind, kept: Number(r.kept), counted: Number(r.counted) }, 'the kept sum of the chunks is wrong');
+    wrong += rows.length;
+  }
+  gChunkTotalsWrong.set(wrong);
+  return wrong;
+}
+
+async function runTotalsCheck(): Promise<void> {
+  try {
+    await checkChunkTotals(await openPgPool());
+  } catch (e) {
+    log.warn({ err: e instanceof Error ? e.message : String(e) }, 'the compare of the chunk sums did not run');
+  }
+}
+
 let backlogStarted = false;
 /** Start the background backlog refresher (server mode). Idempotent. */
 export function startBacklogRefresher(): void {
@@ -456,6 +477,9 @@ export function startBacklogRefresher(): void {
   void job('backlog-metrics', refreshBacklog);             // warm immediately at boot
   const ms = backlogRefreshMs();
   setInterval(() => { void job('backlog-metrics', refreshBacklog); }, ms).unref();
+  // The first compare waits for the busy start of the pod.
+  setTimeout(() => { void job('chunk-totals-check', runTotalsCheck); }, 10 * 60 * 1000).unref();
+  setInterval(() => { void job('chunk-totals-check', runTotalsCheck); }, TOTALS_CHECK_MS).unref();
 }
 
 // ── Capacity/fleet/business cache (scrape-safe) ─────────────────────────────

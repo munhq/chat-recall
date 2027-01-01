@@ -543,6 +543,21 @@ export class MemoryStore {
     return rows.map((r) => ({ preview: r.preview, occurrences: r.occurrences, verified: r.live === 1 }));
   }
 
+  /** The project paths with a secret that one of its rules makes matter. `matters` decides it for a detector and a rule. */
+  secretProjects(matters: (detector: string, rule: string) => boolean): string[] {
+    const pairs = (this.db.prepare(`SELECT DISTINCT detector, rule FROM secret_findings`).all() as Array<{ detector: string; rule: string }>)
+      .filter((p) => matters(p.detector, p.rule));
+    return (this.db.prepare(`
+      SELECT DISTINCT m.project_path AS path
+      FROM secret_findings f JOIN memory_metadata m ON m.id = f.session_id AND m.source_type = 'session'
+      WHERE m.project_path <> '' AND f.preview IN (
+        SELECT s.preview FROM secret_findings s JOIN json_each(?) p
+          ON s.detector = json_extract(p.value, '$.detector') AND s.rule = json_extract(p.value, '$.rule')
+        WHERE s.preview <> '')
+      ORDER BY 1
+    `).all(JSON.stringify(pairs)) as Array<{ path: string }>).map((r) => r.path);
+  }
+
   secretFindingsBySession(): Array<{ session_id: string; detector: string; n: number; project_path: string; title: string; mtime: number }> {
     return this.db
       .prepare(`

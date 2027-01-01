@@ -358,6 +358,7 @@ export class SqliteStore implements StorageDriver {
   async secretFindingsByProject(...a: Args<'secretFindingsByProject'>) { return this.inner.secretFindingsByProject(...a); }
   async secretFindingsTrend(...a: Args<'secretFindingsTrend'>) { return this.inner.secretFindingsTrend(...a); }
   async secretFindingsByRule(...a: Args<'secretFindingsByRule'>) { return this.inner.secretFindingsByRule(...a); }
+  async secretProjects(...a: Args<'secretProjects'>) { return this.inner.secretProjects(...a); }
   async secretPreviewTotals(...a: Args<'secretPreviewTotals'>) { return this.inner.secretPreviewTotals(...a); }
   async secretFindingsByDistinctSecret(...a: Args<'secretFindingsByDistinctSecret'>) { return this.inner.secretFindingsByDistinctSecret(...a); }
   async secretCrossSessionCount(...a: Args<'secretCrossSessionCount'>) { return this.inner.secretCrossSessionCount(...a); }

@@ -569,15 +569,9 @@ router.post('/tasks/write', express.json(), async (req, res) => {
 router.get('/tasks/tracked', async (_req, res) => {
   const store = await createStore();
   try {
-    const all = (await store.secretFindingsByDistinctSecret()) as DistinctSecret[];
-    const paths = new Set<string>();
-    for (const s of all) {
-      if (classifyDistinct(s).severity === 'noise') continue;
-      for (const x of s.sessions) {
-        if (x.project && x.project !== '/' && x.project.startsWith('/')) paths.add(x.project);
-      }
-    }
-    res.json({ projects: [...paths].sort() });
+    // A secret is noise when each of its rules is, as in classifyDistinct.
+    const paths = await store.secretProjects((detector, rule) => classifySecret(detector, rule).severity !== 'noise');
+    res.json({ projects: paths.filter((path) => path !== '/' && path.startsWith('/')).sort() });
   } catch (e) {
     res.status(500).json({ error: e instanceof Error ? e.message : 'failed' });
   } finally { await store.close(); }

@@ -11,7 +11,7 @@ import { describe, test, expect, beforeAll, afterAll } from 'vitest';
 import pg from 'pg';
 
 import { PG_SCHEMA } from './pg-schema.js';
-import { applySchemaWithRetry } from './pg-pool.js';
+import { applySchemaWithRetry, fillChunkTotals } from './pg-pool.js';
 import { pgAdminUrl, pgTestUrl } from '../../test-support/pg-urls.js';
 
 const PG_URL = pgTestUrl();
@@ -22,10 +22,13 @@ let scratchUrl = '';
 
 /** One server boot: the bootstrap schema, applied as the app role. The store
  *  applies it once per process, and a real boot is a new process. */
-const boot = async () => {
+const boot = async (schema = PG_SCHEMA) => {
   const app = new pg.Client({ connectionString: scratchUrl });
   await app.connect();
-  try { await applySchemaWithRetry((sql) => app.query(sql), PG_SCHEMA); } finally { await app.end(); }
+  try {
+    await applySchemaWithRetry((sql) => app.query(sql), schema);
+    await fillChunkTotals(app);
+  } finally { await app.end(); }
 };
 const presence = async () =>
   (await scratch.query(`SELECT source_type, id, device FROM toolkit_presence ORDER BY 1, 2, 3`)).rows;
@@ -130,5 +133,57 @@ describe('toolkit_items seed', () => {
 
     const policies = (await scratch.query(`SELECT policyname FROM pg_policies WHERE tablename = 'toolkit_items' ORDER BY 1`)).rows;
     expect(policies.map((p: { policyname: string }) => p.policyname)).toEqual(['author_visibility', 'tenant_isolation']);
+  }, 60_000);
+});
+
+describe('chunk_totals first fill (#79)', () => {
+  const wrong = async () => (await scratch.query(`SELECT t.tenant, w.* FROM tenants t CROSS JOIN LATERAL chunk_totals_wrong(t.tenant) w`)).rows;
+  const owners = async () => (await scratch.query(`SELECT item_id, author_sub, project_id, chunks FROM item_chunks WHERE tenant = 'hooli' ORDER BY 1`)).rows;
+  const chunk = (tenant: string, id: string, item: string, rest = `false, false, 'words'`) =>
+    `INSERT INTO memory_chunks (tenant, chunk_id, item_id, source_type, chunk_type, author_sub, has_vector, trivial, text) VALUES ('${tenant}', '${id}', '${item}', 'session', 'user', 'user-1', ${rest})`;
+
+  pgTest('the stored chunks and the writes during the fill are each counted one time', async () => {
+    await boot();
+    await scratch.query(`INSERT INTO tenants (tenant, created_at) VALUES ('hooli', 1), ('vandelay', 1) ON CONFLICT DO NOTHING`);
+    await scratch.query(`INSERT INTO memory_metadata (tenant, id, source_type, title, indexed_at, author_sub, project_id) VALUES
+      ('hooli', 'a', 'session', 'a', 1, 'user-1', 'p1'), ('hooli', 'b', 'session', 'b', 1, NULL, 'p2')`);
+    // Chunks of the version before: no trigger counts them.
+    await scratch.query(`ALTER TABLE memory_chunks DISABLE TRIGGER USER`);
+    await scratch.query([chunk('hooli', 'a1', 'a'), chunk('hooli', 'a2', 'a', `true, false, 'words'`), chunk('hooli', 'b1', 'b', `false, true, 'words'`),
+      chunk('hooli', 'b2', 'b', `false, false, ''`), chunk('hooli', 'c1', 'c'), chunk('hooli', 'gone1', 'gone'), chunk('vandelay', 'v1', 'v')].join(';'));
+    await scratch.query(`ALTER TABLE memory_chunks ENABLE TRIGGER USER`);
+    expect((await wrong()).length).toBeGreaterThan(0);
+
+    // An old server writes between the triggers and the fill: a new chunk, a vector and a delete.
+    await scratch.query(chunk('hooli', 'a3', 'a'));
+    await scratch.query(`UPDATE memory_chunks SET has_vector = true WHERE tenant = 'hooli' AND chunk_id = 'a1'`);
+    await scratch.query(`DELETE FROM memory_chunks WHERE tenant = 'hooli' AND item_id = 'gone'`);
+    // One more write is open while the fill reads, and it ends after the read.
+    const late = new pg.Client({ connectionString: (() => { const u = new URL(pgAdminUrl()!); u.pathname = `/${DB}`; return u.toString(); })() });
+    await late.connect();
+    await late.query('BEGIN');
+    await late.query(chunk('hooli', 'b3', 'b'));
+    await late.query(`UPDATE memory_metadata SET author_sub = 'user-2' WHERE tenant = 'hooli' AND id = 'a'`);
+    // The schema is in place, so this start does only the fill.
+    const start = boot('SELECT 1');
+    await new Promise((done) => setTimeout(done, 500));
+    await late.query('COMMIT');
+    await late.end();
+    await start;
+
+    expect(await wrong()).toEqual([]);
+    const filled = [
+      { item_id: 'a', author_sub: 'user-2', project_id: 'p1', chunks: 3 },
+      { item_id: 'b', author_sub: null, project_id: 'p2', chunks: 3 },
+      { item_id: 'c', author_sub: 'user-1', project_id: null, chunks: 1 },
+    ];
+    expect(await owners()).toEqual(filled);
+    expect((await scratch.query(`SELECT tenant FROM chunk_totals_filled WHERE tenant IN ('hooli', 'vandelay') ORDER BY 1`)).rows).toEqual([{ tenant: 'hooli' }, { tenant: 'vandelay' }]);
+
+    // A start that ended before its mark runs the fill again, and adds nothing.
+    await scratch.query(`DELETE FROM chunk_totals_filled`);
+    await boot();
+    expect(await wrong()).toEqual([]);
+    expect(await owners()).toEqual(filled);
   }, 60_000);
 });

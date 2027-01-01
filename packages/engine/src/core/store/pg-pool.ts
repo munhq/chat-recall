@@ -583,6 +583,22 @@ export async function applySchemaWithRetry(
   }
 }
 
+/**
+ * Count the chunks of each workspace that has no kept counts yet (munhq/chat-recall#79). The hash of the schema is
+ * recorded after the fill, so a server that stops in the middle leaves the rest to the next start.
+ */
+export async function fillChunkTotals(client: { query: (sql: string, params?: unknown[]) => Promise<{ rows: any[] }> }): Promise<void> {
+  const { rows } = await client.query(
+    `SELECT t.tenant FROM (SELECT tenant FROM tenants UNION SELECT 'default') t
+      WHERE NOT EXISTS (SELECT 1 FROM chunk_totals_filled f WHERE f.tenant = t.tenant) ORDER BY 1`);
+  for (const { tenant } of rows) {
+    // Each step is a transaction of its own, so the locks of a workspace end before the next one.
+    for (const step of ['chunk_totals_fill', 'chunk_totals_fill_owners']) {
+      await applySchemaWithRetry((sql) => client.query(sql, [tenant]), `SELECT ${step}($1)`); // desk: allow Q-PERF-5 one short transaction for each workspace
+    }
+  }
+}
+
 /** The hash of a schema text, as recorded in `schema_bootstrap`. */
 export function schemaHash(sql: string): string {
   return createHash('sha256').update(sql).digest('hex');
@@ -662,6 +678,7 @@ export async function ensurePgSchema(databaseUrl?: string): Promise<void> {
           // schema_bootstrap.
           if (await appliedSchemaHash(client) !== wanted) {
             await applySchemaWithRetry((sql) => client.query(sql), PG_SCHEMA);
+            await fillChunkTotals(client);
             await client.query(
               `INSERT INTO schema_bootstrap (id, schema_hash, applied_at) VALUES (1, $1, now())
                ON CONFLICT (id) DO UPDATE SET schema_hash = EXCLUDED.schema_hash, applied_at = EXCLUDED.applied_at`,

@@ -572,6 +572,7 @@ export interface StorageDriver {
   secretFindingsTrend: AsyncMethod<MemoryStore['secretFindingsTrend']>;
   secretFindingsByRule: AsyncMethod<MemoryStore['secretFindingsByRule']>;
   secretPreviewTotals: AsyncMethod<MemoryStore['secretPreviewTotals']>;
+  secretProjects: AsyncMethod<MemoryStore['secretProjects']>;
   secretFindingsByDistinctSecret: AsyncMethod<MemoryStore['secretFindingsByDistinctSecret']>;
   secretCrossSessionCount: AsyncMethod<MemoryStore['secretCrossSessionCount']>;
   secretFindingsForSession: AsyncMethod<MemoryStore['secretFindingsForSession']>;

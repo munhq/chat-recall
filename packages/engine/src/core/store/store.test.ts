@@ -341,7 +341,7 @@ describe('SqliteStore — wiring parity (wrapper === inner)', () => {
     ['getLinksFrom', ['plan', 'p1']], ['getLinksTo', ['session', 's1']], ['getAllLinks', ['plan', 'p1']],
     ['getLinkCount', []], ['getCachedContent', ['p1', 'plan', 1000]], ['secretFindingsSummary', []],
     ['secretFindingsBySession', []], ['secretFindingsByProject', []], ['secretFindingsTrend', [30]],
-    ['secretFindingsByRule', []], ['secretFindingsByDistinctSecret', []], ['secretFindingsByDistinctSecret', ['/p']], ['secretPreviewTotals', []], ['secretCrossSessionCount', ['****QVGY', 'other']],
+    ['secretFindingsByRule', []], ['secretProjects', [(_detector: string, rule: string) => rule !== 'generic-api-key']], ['secretFindingsByDistinctSecret', []], ['secretFindingsByDistinctSecret', ['/p']], ['secretPreviewTotals', []], ['secretCrossSessionCount', ['****QVGY', 'other']],
     ['secretFindingsForSession', ['s1']], ['listSecretRules', []], ['getSecretDismissals', []],
     ['searchFTS', ['oauth']], ['getFTSCount', []], ['countDistinctItemsMatching', ['oauth']],
     ['kvGet', ['s', 'k']], ['kvList', ['s']],

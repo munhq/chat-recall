@@ -8,6 +8,7 @@
  * generated `tsv tsvector` column + GIN index (Postgres full-text search).
  * Vectors (pgvector) are added by PgVectorStore separately.
  */
+import { embeddableChunkTypeSql } from './embed-policy.js';
 import { STORE_TABLE_CLASSES, tableCommentsSql } from './table-classes.js';
 
 export const PG_SCHEMA = /* sql */ `
@@ -1051,6 +1052,225 @@ BEGIN
   PERFORM set_config('app.viewer', '', true);
 END $$;
 
+-- The number of the items and the chunks of each source type, for getStats (munhq/chat-recall#79), and of the chunks
+-- that wait for a vector. On 2027-01-01 GET /api/status counted every chunk of the workspace in 9.3 s of its 9.5 s.
+--
+-- item_chunks holds the chunks of each item, with the author and the project of the item. A statement that changes it adds small
+-- rows to chunk_totals, so two syncs never wait for one shared row. A read adds up the rows, and a worker folds them
+-- (chunk_totals_fold). Each row is written in the transaction that writes the chunks.
+CREATE TABLE IF NOT EXISTS item_chunks (
+  tenant      TEXT NOT NULL,
+  source_type TEXT NOT NULL,
+  item_id     TEXT NOT NULL,
+  author_sub  TEXT,
+  project_id  TEXT,
+  chunks      INTEGER NOT NULL,
+  PRIMARY KEY (tenant, source_type, item_id)
+);
+-- author_sub decides who sees the row. NULL is an item that each member sees, and '-' is a row of no member.
+CREATE TABLE IF NOT EXISTS chunk_totals (
+  tenant      TEXT NOT NULL,
+  source_type TEXT NOT NULL,
+  author_sub  TEXT,
+  project_id  TEXT,
+  items       INTEGER NOT NULL DEFAULT 0,
+  chunks      INTEGER NOT NULL DEFAULT 0,
+  -- The chunks that wait for a vector: of the types that the worker embeds, and of every type (EMBED_INCLUDE_ALL_CHUNKS).
+  pending     INTEGER NOT NULL DEFAULT 0,
+  pending_all INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS idx_chunk_totals_tenant ON chunk_totals(tenant);
+
+-- The change of the totals that one statement makes: one row for each source type, author and project, for any number of
+-- items. An item counts in the sum when it has a chunk.
+CREATE OR REPLACE FUNCTION item_chunks_total() RETURNS trigger LANGUAGE plpgsql AS $fn$
+BEGIN
+  IF TG_OP = 'INSERT' THEN
+    INSERT INTO chunk_totals (tenant, source_type, author_sub, project_id, items, chunks)
+    SELECT tenant, source_type, author_sub, project_id, sum((chunks > 0)::int), sum(chunks) FROM added
+     GROUP BY 1, 2, 3, 4 HAVING sum((chunks > 0)::int) <> 0 OR sum(chunks) <> 0;
+  ELSIF TG_OP = 'DELETE' THEN
+    INSERT INTO chunk_totals (tenant, source_type, author_sub, project_id, items, chunks)
+    SELECT tenant, source_type, author_sub, project_id, -sum((chunks > 0)::int), -sum(chunks) FROM removed
+     GROUP BY 1, 2, 3, 4 HAVING sum((chunks > 0)::int) <> 0 OR sum(chunks) <> 0;
+  ELSE
+    INSERT INTO chunk_totals (tenant, source_type, author_sub, project_id, items, chunks)
+    SELECT tenant, source_type, author_sub, project_id, sum(n * (chunks > 0)::int), sum(n * chunks)
+      FROM (SELECT tenant, source_type, author_sub, project_id, chunks, 1 AS n FROM added
+            UNION ALL
+            SELECT tenant, source_type, author_sub, project_id, chunks, -1 FROM removed) c
+     GROUP BY 1, 2, 3, 4 HAVING sum(n * (chunks > 0)::int) <> 0 OR sum(n * chunks) <> 0;
+  END IF;
+  RETURN NULL;
+END $fn$;
+CREATE OR REPLACE TRIGGER item_chunks_added AFTER INSERT ON item_chunks REFERENCING NEW TABLE AS added
+  FOR EACH STATEMENT EXECUTE FUNCTION item_chunks_total();
+CREATE OR REPLACE TRIGGER item_chunks_changed AFTER UPDATE ON item_chunks REFERENCING NEW TABLE AS added OLD TABLE AS removed
+  FOR EACH STATEMENT EXECUTE FUNCTION item_chunks_total();
+CREATE OR REPLACE TRIGGER item_chunks_removed AFTER DELETE ON item_chunks REFERENCING OLD TABLE AS removed
+  FOR EACH STATEMENT EXECUTE FUNCTION item_chunks_total();
+
+CREATE OR REPLACE FUNCTION chunk_pending(vector BOOLEAN, trivial BOOLEAN, body TEXT) RETURNS INTEGER
+  LANGUAGE sql IMMUTABLE AS $fn$ SELECT (NOT vector AND NOT trivial AND body <> '')::int $fn$;
+CREATE OR REPLACE FUNCTION chunk_embeddable(chunk_type TEXT) RETURNS INTEGER
+  LANGUAGE sql IMMUTABLE AS $fn$ SELECT (${embeddableChunkTypeSql()})::int $fn$;
+
+-- One call for each statement that writes chunks. The function sees the rows of each author, because a worker can write
+-- the chunks of a member.
+-- A session keeps the first plan of each statement here. The settings make it a plan by index, so a large first write
+-- leaves no plan that reads a whole table for each later write of one row.
+CREATE OR REPLACE FUNCTION chunk_counts_follow() RETURNS trigger LANGUAGE plpgsql
+  SET enable_seqscan = off SET enable_hashjoin = off SET enable_mergejoin = off AS $fn$
+DECLARE
+  viewer TEXT := coalesce(current_setting('app.viewer', true), '');
+BEGIN
+  PERFORM set_config('app.viewer', '*', true);
+  IF TG_OP = 'UPDATE' THEN
+    -- No statement moves a chunk to another item, so an update changes only the chunks that wait for a vector.
+    INSERT INTO chunk_totals (tenant, source_type, author_sub, pending, pending_all)
+    SELECT tenant, source_type, '-', sum(n * waits * chunk_embeddable(chunk_type)), sum(n * waits)
+      FROM (SELECT tenant, source_type, chunk_type, 1 AS n, chunk_pending(has_vector, trivial, text) AS waits FROM added
+            UNION ALL
+            SELECT tenant, source_type, chunk_type, -1, chunk_pending(has_vector, trivial, text) FROM removed) c
+     GROUP BY tenant, source_type
+    HAVING sum(n * waits * chunk_embeddable(chunk_type)) <> 0 OR sum(n * waits) <> 0;
+  ELSIF TG_OP = 'INSERT' THEN
+    INSERT INTO item_chunks AS i (tenant, source_type, item_id, author_sub, project_id, chunks)
+    SELECT c.tenant, c.source_type, c.item_id, CASE WHEN m.id IS NULL THEN coalesce(c.author, '-') ELSE m.author_sub END, m.project_id, c.n
+      FROM (SELECT tenant, source_type, item_id, max(author_sub) AS author, count(*)::int AS n FROM added GROUP BY 1, 2, 3) c
+      LEFT JOIN memory_metadata m ON m.tenant = c.tenant AND m.source_type = c.source_type AND m.id = c.item_id
+     ORDER BY c.tenant, c.source_type, c.item_id
+    ON CONFLICT (tenant, source_type, item_id) DO UPDATE SET chunks = i.chunks + excluded.chunks;
+    INSERT INTO chunk_totals (tenant, source_type, author_sub, pending, pending_all)
+    SELECT tenant, source_type, '-', sum(waits * chunk_embeddable(chunk_type)), sum(waits)
+      FROM (SELECT tenant, source_type, chunk_type, chunk_pending(has_vector, trivial, text) AS waits FROM added) c
+     GROUP BY tenant, source_type HAVING sum(waits) <> 0;
+  ELSE
+    INSERT INTO item_chunks AS i (tenant, source_type, item_id, chunks)
+    SELECT tenant, source_type, item_id, -count(*)::int FROM removed GROUP BY 1, 2, 3 ORDER BY 1, 2, 3
+    ON CONFLICT (tenant, source_type, item_id) DO UPDATE SET chunks = i.chunks + excluded.chunks;
+    DELETE FROM item_chunks i USING (SELECT DISTINCT tenant, source_type, item_id FROM removed) c
+     WHERE i.tenant = c.tenant AND i.source_type = c.source_type AND i.item_id = c.item_id AND i.chunks = 0;
+    INSERT INTO chunk_totals (tenant, source_type, author_sub, pending, pending_all)
+    SELECT tenant, source_type, '-', -sum(waits * chunk_embeddable(chunk_type)), -sum(waits)
+      FROM (SELECT tenant, source_type, chunk_type, chunk_pending(has_vector, trivial, text) AS waits FROM removed) c
+     GROUP BY tenant, source_type HAVING sum(waits) <> 0;
+  END IF;
+  PERFORM set_config('app.viewer', viewer, true);
+  RETURN NULL;
+END $fn$;
+
+-- The author and the project of an item come from its row in memory_metadata. An item with no such row keeps its author.
+CREATE OR REPLACE FUNCTION item_chunks_owner() RETURNS trigger LANGUAGE plpgsql
+  SET enable_seqscan = off SET enable_hashjoin = off SET enable_mergejoin = off AS $fn$
+DECLARE
+  viewer TEXT := coalesce(current_setting('app.viewer', true), '');
+BEGIN
+  PERFORM set_config('app.viewer', '*', true);
+  IF TG_OP = 'DELETE' THEN
+    UPDATE item_chunks i SET author_sub = coalesce(i.author_sub, '-'), project_id = NULL FROM removed m
+     WHERE i.tenant = m.tenant AND i.source_type = m.source_type AND i.item_id = m.id;
+  ELSE
+    UPDATE item_chunks i SET author_sub = m.author_sub, project_id = m.project_id FROM added m
+     WHERE i.tenant = m.tenant AND i.source_type = m.source_type AND i.item_id = m.id
+       AND (i.author_sub, i.project_id) IS DISTINCT FROM (m.author_sub, m.project_id);
+  END IF;
+  PERFORM set_config('app.viewer', viewer, true);
+  RETURN NULL;
+END $fn$;
+
+-- Put the rows of a workspace together: one for each source type, author and project. Two workers at the same time take
+-- different rows. A few rows stay as they are.
+CREATE OR REPLACE FUNCTION chunk_totals_fold(slug TEXT) RETURNS void LANGUAGE plpgsql AS $fn$
+BEGIN
+  IF (SELECT count(*) FROM (SELECT 1 FROM chunk_totals WHERE tenant = slug LIMIT 51) few) <= 50 THEN RETURN; END IF;
+  WITH taken AS (
+    DELETE FROM chunk_totals WHERE ctid = ANY (ARRAY(SELECT t.ctid FROM chunk_totals t WHERE t.tenant = slug FOR UPDATE SKIP LOCKED))
+    RETURNING source_type, author_sub, project_id, items, chunks, pending, pending_all
+  )
+  INSERT INTO chunk_totals (tenant, source_type, author_sub, project_id, items, chunks, pending, pending_all)
+  SELECT slug, source_type, author_sub, project_id, sum(items), sum(chunks), sum(pending), sum(pending_all)
+    FROM taken GROUP BY source_type, author_sub, project_id
+  HAVING sum(items) <> 0 OR sum(chunks) <> 0 OR sum(pending) <> 0 OR sum(pending_all) <> 0;
+END $fn$;
+
+-- The groups of a workspace whose kept sums differ from a count of its chunks. One statement reads both, so a write at
+-- the same time changes neither. A worker runs it one time a day.
+CREATE OR REPLACE FUNCTION chunk_totals_wrong(slug TEXT) RETURNS TABLE (kind TEXT, kept BIGINT, counted BIGINT) LANGUAGE sql STABLE AS $fn$
+  WITH kept AS (
+    SELECT source_type, sum(items) AS items, sum(chunks) AS chunks, sum(pending) AS pending, sum(pending_all) AS pending_all
+      FROM chunk_totals WHERE tenant = slug GROUP BY source_type
+  ), counted AS (
+    SELECT source_type, count(DISTINCT item_id) AS items, count(*) AS chunks,
+           sum(chunk_pending(has_vector, trivial, text) * chunk_embeddable(chunk_type)) AS pending, sum(chunk_pending(has_vector, trivial, text)) AS pending_all
+      FROM memory_chunks WHERE tenant = slug GROUP BY source_type
+  )
+  SELECT source_type || ':' || v.name, coalesce(v.kept, 0), coalesce(v.counted, 0)
+    FROM kept k FULL JOIN counted c USING (source_type)
+   CROSS JOIN LATERAL (VALUES ('items', k.items, c.items), ('chunks', k.chunks, c.chunks), ('pending', k.pending, c.pending),
+                              ('pending_all', k.pending_all, c.pending_all)) AS v(name, kept, counted)
+   WHERE coalesce(v.kept, 0) <> coalesce(v.counted, 0)
+$fn$;
+
+-- Count the chunks that a workspace already has. A start runs it after the triggers are in place (ensurePgSchema), and
+-- the old servers write at the same time. Each statement reads the chunks and the kept counts in one snapshot and adds
+-- the difference, so a write at the same time is counted one time, and a second run adds nothing. The fill holds no
+-- lock on memory_chunks: the schema is one transaction that locks the table, and a count of the chunks took 9.3 s.
+CREATE TABLE IF NOT EXISTS chunk_totals_filled (
+  tenant TEXT PRIMARY KEY
+);
+CREATE OR REPLACE FUNCTION chunk_totals_fill(slug TEXT) RETURNS void LANGUAGE plpgsql AS $fn$
+BEGIN
+  IF EXISTS (SELECT 1 FROM chunk_totals_filled WHERE tenant = slug) THEN RETURN; END IF;
+  PERFORM set_config('app.tenant', slug, true);
+  PERFORM set_config('app.viewer', '*', true);
+  INSERT INTO chunk_totals (tenant, source_type, author_sub, pending, pending_all)
+  SELECT slug, source_type, '-', sum(pending), sum(pending_all)
+    FROM (SELECT source_type, chunk_embeddable(chunk_type) AS pending, 1 AS pending_all
+            FROM memory_chunks WHERE tenant = slug AND NOT has_vector AND NOT trivial AND text <> ''
+          UNION ALL
+          SELECT source_type, -pending, -pending_all FROM chunk_totals WHERE tenant = slug) c
+   GROUP BY source_type HAVING sum(pending) <> 0 OR sum(pending_all) <> 0;
+  INSERT INTO item_chunks AS i (tenant, source_type, item_id, author_sub, project_id, chunks)
+  SELECT slug, c.source_type, c.item_id, CASE WHEN m.id IS NULL THEN coalesce(c.author, '-') ELSE m.author_sub END, m.project_id, c.n
+    FROM (SELECT source_type, item_id, max(author) AS author, sum(n)::int AS n
+            FROM (SELECT source_type, item_id, author_sub AS author, 1 AS n FROM memory_chunks WHERE tenant = slug
+                  UNION ALL
+                  SELECT source_type, item_id, NULL, -chunks FROM item_chunks WHERE tenant = slug) both_counts
+           GROUP BY 1, 2 HAVING sum(n) <> 0) c
+    LEFT JOIN memory_metadata m ON m.tenant = slug AND m.source_type = c.source_type AND m.id = c.item_id
+   ORDER BY c.source_type, c.item_id
+  ON CONFLICT (tenant, source_type, item_id) DO UPDATE SET chunks = i.chunks + excluded.chunks;
+  DELETE FROM item_chunks WHERE tenant = slug AND chunks = 0;
+  PERFORM chunk_totals_fold(slug);
+END $fn$;
+-- The second step of the fill, in a transaction of its own. An item can get a new author while the fill writes its row.
+-- The lock waits for the open writes of items, and then each later write finds the row.
+CREATE OR REPLACE FUNCTION chunk_totals_fill_owners(slug TEXT) RETURNS void LANGUAGE plpgsql AS $fn$
+BEGIN
+  IF EXISTS (SELECT 1 FROM chunk_totals_filled WHERE tenant = slug) THEN RETURN; END IF;
+  PERFORM set_config('app.tenant', slug, true);
+  PERFORM set_config('app.viewer', '*', true);
+  LOCK TABLE memory_metadata IN SHARE MODE;
+  UPDATE item_chunks i SET author_sub = m.author_sub, project_id = m.project_id
+    FROM memory_metadata m
+   WHERE i.tenant = slug AND m.tenant = slug AND m.source_type = i.source_type AND m.id = i.item_id
+     AND (i.author_sub, i.project_id) IS DISTINCT FROM (m.author_sub, m.project_id);
+  INSERT INTO chunk_totals_filled (tenant) VALUES (slug) ON CONFLICT DO NOTHING;
+END $fn$;
+CREATE OR REPLACE TRIGGER chunk_counts_added AFTER INSERT ON memory_chunks REFERENCING NEW TABLE AS added
+  FOR EACH STATEMENT EXECUTE FUNCTION chunk_counts_follow();
+CREATE OR REPLACE TRIGGER chunk_counts_changed AFTER UPDATE ON memory_chunks REFERENCING NEW TABLE AS added OLD TABLE AS removed
+  FOR EACH STATEMENT EXECUTE FUNCTION chunk_counts_follow();
+CREATE OR REPLACE TRIGGER chunk_counts_removed AFTER DELETE ON memory_chunks REFERENCING OLD TABLE AS removed
+  FOR EACH STATEMENT EXECUTE FUNCTION chunk_counts_follow();
+CREATE OR REPLACE TRIGGER item_chunks_owner_added AFTER INSERT ON memory_metadata REFERENCING NEW TABLE AS added
+  FOR EACH STATEMENT EXECUTE FUNCTION item_chunks_owner();
+CREATE OR REPLACE TRIGGER item_chunks_owner_changed AFTER UPDATE ON memory_metadata REFERENCING NEW TABLE AS added
+  FOR EACH STATEMENT EXECUTE FUNCTION item_chunks_owner();
+CREATE OR REPLACE TRIGGER item_chunks_owner_removed AFTER DELETE ON memory_metadata REFERENCING OLD TABLE AS removed
+  FOR EACH STATEMENT EXECUTE FUNCTION item_chunks_owner();
+
 -- ── Team collaboration control plane ─────────────────────────────────────
 -- Per-project opt-in sharing: a member (owner_sub) opts THEIR work on a
 -- project_id into team visibility. Default is private — nothing is visible to
@@ -1230,7 +1450,8 @@ BEGIN
     'wal_log','diary_entries','sync_intents','raw_sessions',
     'code_projects','code_findings','code_hotspots','code_actions',
     'client_events','device_state','team_tasks','team_task_comments','live_sessions','session_messages',
-    'team_installs','vault_uploads','toolkit_presence','toolkit_items','token_usage','token_usage_sessions'
+    'team_installs','vault_uploads','toolkit_presence','toolkit_items','token_usage','token_usage_sessions',
+    'item_chunks','chunk_totals'
   ] LOOP
     -- IDEMPOTENT: only configure a table that isn't already locked down. The
     -- ALTER/DROP/CREATE POLICY statements each take an ACCESS EXCLUSIVE lock on
@@ -1263,7 +1484,7 @@ BEGIN
   FOR slug IN SELECT t.tenant FROM tenants t ORDER BY t.tenant LOOP
     PERFORM set_config('app.tenant', slug, true);
     SELECT count(*) INTO sessions FROM memory_metadata m WHERE m.tenant = slug AND m.source_type = 'session';
-    SELECT count(*) INTO chunks FROM memory_chunks c WHERE c.tenant = slug;
+    SELECT coalesce(sum(c.chunks), 0) INTO chunks FROM chunk_totals c WHERE c.tenant = slug;
     SELECT count(*) INTO raw FROM raw_sessions r WHERE r.tenant = slug;
     SELECT count(*), count(*) FILTER (WHERE f.verified = 1) INTO findings, verified FROM secret_findings f WHERE f.tenant = slug;
     RETURN NEXT;
@@ -1397,6 +1618,19 @@ BEGIN
                  WHERE s.team_slug = toolkit_items.tenant
                    AND s.owner_sub = toolkit_items.author_sub
                    AND s.project_id = toolkit_items.project_id)
+    );
+  END IF;
+
+  -- chunk_totals — the rule of the items that the row counts.
+  IF NOT EXISTS (SELECT 1 FROM pg_policies WHERE tablename='chunk_totals' AND policyname='author_visibility') THEN
+    CREATE POLICY author_visibility ON chunk_totals AS RESTRICTIVE FOR SELECT USING (
+      current_setting('app.viewer', true) = '*'
+      OR chunk_totals.author_sub IS NULL
+      OR chunk_totals.author_sub = current_setting('app.viewer', true)
+      OR EXISTS (SELECT 1 FROM team_project_shares s
+                 WHERE s.team_slug = chunk_totals.tenant
+                   AND s.owner_sub = chunk_totals.author_sub
+                   AND s.project_id = chunk_totals.project_id)
     );
   END IF;
 

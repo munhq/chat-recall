@@ -1846,6 +1846,25 @@ export class PgStore implements StorageDriver {
       { preview: 'text', occurrences: 'number', verified: 'boolean' }) as any;
   }
 
+  async secretProjects(...a: Args<'secretProjects'>): Promise<Ret<'secretProjects'>> {
+    const [matters] = a;
+    const pairs = (await this.qr(
+      `SELECT DISTINCT detector, rule FROM secret_findings WHERE tenant=$1`, [this.t])).filter((p) => matters(p.detector, p.rule));
+    if (pairs.length === 0) return [];
+    // A project counts when one of its sessions holds a secret that matters, also when another session gave the rule.
+    const rows = await this.qr(
+      `WITH found AS MATERIALIZED (
+         SELECT session_id, preview, detector, rule FROM secret_findings WHERE tenant=$1 AND preview<>''),
+       sessions AS MATERIALIZED (
+         SELECT id, project_path FROM memory_metadata WHERE tenant=$1 AND source_type='session')
+       SELECT DISTINCT m.project_path FROM sessions m
+        WHERE m.project_path<>'' AND m.id IN (
+          SELECT session_id FROM found WHERE preview IN (
+            SELECT f.preview FROM found f JOIN unnest($2::text[], $3::text[]) AS p(detector, rule) USING (detector, rule)))
+        ORDER BY 1`, [this.t, pairs.map((p) => p.detector), pairs.map((p) => p.rule)]);
+    return rows.map((r) => r.project_path);
+  }
+
   async secretFindingsByDistinctSecret(...a: Args<'secretFindingsByDistinctSecret'>): Promise<Ret<'secretFindingsByDistinctSecret'>> {
     const [projectPath, previews] = a;
     const params: unknown[] = [this.t];
@@ -2837,7 +2856,7 @@ export class PgStore implements StorageDriver {
   }
 
   async getFTSCount(): Promise<number> {
-    return (await this.oneRo(`SELECT COUNT(*)::int AS count FROM memory_chunks WHERE tenant=$1`, [this.t])).count;
+    return (await this.oneRo(`SELECT COALESCE(SUM(chunks), 0)::int AS count FROM chunk_totals WHERE tenant=$1`, [this.t])).count;
   }
   /** Approximate bytes this tenant actually STORES (chunk text + previews +
    *  the rendered conversation cache). This is the free tier's storage meter:
