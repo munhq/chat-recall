@@ -39,6 +39,8 @@ import { currentAuthor, runUnrestricted } from './tenant-context.js';
 import { getObjectStore, rawObjectKey, contentObjectKey, contentDigest, gzipTextAsync, readCachedBody } from './object-store.js';
 import { isStagedSegment, REBUILD_SUFFIX, tailOfSession, tailRange, tailRanges, TAIL_SESSIONS, TAIL_IN_RANGE, messagesOf, VISIT_SEGMENTS, TAIL_SOURCE_TYPE, TAIL_INLINE_MAX_BYTES, TAIL_COMPACT_MAX_SEGMENTS, TAIL_COMPACT_MAX_BYTES, TAIL_COMPACT_IDLE_MS, TAIL_SEGMENT_TARGET_BYTES, tailRowId, parseTailRowId, tailStateOf, mergeEnvelopeWithTails, pageEnvelope, peekEnvelopeTail, markerTail, planPageRead, rebuildTailId, repairTailId, splitInRowRebuild, scanEnvelopeText, INGEST_PARSE_MAX_BYTES, splitIntoPages, TAIL_REPAGE_MIN_BASE_BYTES, type EnvelopePage, type TailBody, type TailState } from './session-tails.js';
 import { cachedSample, FTS_RANK_CAP, sampleWords, searchUsesIndex, selectiveTerms, startPercent, widerPercent, type WordSample } from './fts-terms.js';
+import { slowPlan } from './slow-plan.js';
+import { createLogger } from '../logger.js';
 import { sharedRedis } from './clients.js';
 import { embedPolicy, trivialSessionPredicateSql } from './embed-policy.js';
 import { runAfterCommit, runHooks, type CommitHook } from './after-commit.js';
@@ -91,6 +93,7 @@ const TRGM_CANDIDATE_CAP = 2000;
  * not a quality knob.
  */
 const FTS_CANDIDATE_CAP = 500;
+const searchLog = createLogger('search');
 
 /** A list with more rows than this one uses `qrWide`. */
 const WIDE_ROWS = 500;
@@ -2641,7 +2644,7 @@ export class PgStore implements StorageDriver {
         const newest = async (percent: number | undefined): Promise<{ rows?: any[]; seen: number }> => {
           const start = percent === undefined ? undefined : sample?.times[percent - 1];
           if (start === undefined || start <= (windowFloor ?? 0)) return { seen: 0 };
-          const recent = await this.qr(sql(` AND mtime >= $${params.length + 1}`), [...params, start]);
+          const recent = await this.timedSearch(sql(` AND mtime >= $${params.length + 1}`), [...params, start]);
           const seen = Number(recent[0]?.seen ?? 0);
           return seen >= FTS_RANK_CAP ? { rows: recent, seen } : { seen };
         };
@@ -2649,7 +2652,7 @@ export class PgStore implements StorageDriver {
         const first = await newest(percent);
         if (first.rows) return first.rows;
         const second = percent !== undefined && first.seen > 0 ? await newest(widerPercent(percent, first.seen)) : first;
-        return second.rows ?? this.qr(sql(''), params);
+        return second.rows ?? this.timedSearch(sql(''), [...params]);
       };
       // Each attempt is wider than the one before it. The next one runs when
       // fewer than 3 rows came back:
@@ -2765,6 +2768,17 @@ export class PgStore implements StorageDriver {
       createLogger('pg').warn({ err: e }, 'the search by session name failed — the results have no named sessions');
       return [];
     }
+  }
+
+  /** The rows of a statement that ranks. A slow one logs the steps of its plan after the answer (`slow-plan.ts`). */
+  private async timedSearch(sql: string, params: unknown[]): Promise<any[]> {
+    const began = performance.now();
+    const rows = await this.qr(sql, params);
+    const ms = Math.round(performance.now() - began);
+    void slowPlan(ms, (prefix) => this.qr(prefix + sql, params)).then(
+      (steps) => { if (steps) searchLog.info({ ms, steps }, 'the plan of a slow search'); },
+      (err) => searchLog.warn({ err }, 'the plan of a slow search is not readable'));
+    return rows;
   }
 
   /** The word frequencies of the chunks this viewer can search, or null when the read failed. */
