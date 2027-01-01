@@ -116,6 +116,7 @@ behavior; consult the server source before setting them.
 | Variable | Default | What it does |
 |---|---|---|
 | `METRICS_TOKEN` | unset | Bearer token for `GET /metrics` (and `/metrics/rl-cost`). Unset exposes the endpoint to anyone who can reach the port; set it in any deployment a stranger can reach. |
+| `REPORT_TOKEN` | unset | Bearer token of 32 characters or more for `GET /api/report/v1/<question>`: the accounts, the messages and the collector events of all workspaces, for the dashboard of the operator. Unset, each route answers 404. |
 | `REQUEST_COST_SAMPLE_RATE` | `1` | The part of the requests, from 0 to 1, that `GET /metrics/rl-cost` and the `chatrecall_request_cost_*` histograms count. `/metrics/rl-cost` reads the newest 20,000 samples of the replica that answers, and `since` is the time of the oldest one. Prometheus holds the history of all replicas. |
 | `DASHBOARD_REFRESH_MS` | `60000` | How often the background refresher recomputes the per-tenant capacity counts (sessions, chunks, raw sessions, secret findings) and fleet health. A scrape serves the last snapshot and runs no COUNT, so this is the ONLY place those counts run — lower it and every API pod runs one count pass per tenant at that rate, over the read pool. Minimum 5000. |
 | `BACKLOG_REFRESH_MS` | `120000` | How often the pending-vector and pending-summary backlog counts are recomputed for the scraper. A scrape serves the last value. Minimum 5000. |

@@ -161,6 +161,10 @@ const MANIFEST: Record<string, { gates: string[]; reason: string }> = {
     gates: ["express.json({ limit: '16mb' })"],
     reason: 'Body-size carve-out only: a full collector run exceeds the global 100kb parser; the /api/code gates still apply to the route itself.',
   },
+  'use /api/report/v1': {
+    gates: ['apiLimiter', 'costMiddleware', 'reportRouter'],
+    reason: 'The reports of all workspaces for the dashboard of the operator: the router takes only the bearer REPORT_TOKEN, compared in constant time, and answers 404 without it and on a server with no token.',
+  },
   'use /metrics': {
     gates: ['metricsRouter'],
     reason: 'Prometheus scrape endpoint; mounted outside /api auth so a cluster scraper reaches it, optionally gated by METRICS_TOKEN inside the router.',

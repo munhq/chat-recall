@@ -23,7 +23,7 @@
     "@munhq/mailkit": "^0.3.0",
     "@munhq/mcp-kit": "^0.26.0",
     "@munhq/otel-kit": "^0.2.0",
-    "@munhq/product-kit": "^0.4.15",
+    "@munhq/product-kit": "^0.4.20",
     "@nats-io/jetstream": "^3.5.0",
     "@nats-io/transport-node": "^3.5.0",
     "@opentelemetry/exporter-trace-otlp-proto": "^0.222.0",

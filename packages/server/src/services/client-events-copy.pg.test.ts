@@ -12,6 +12,7 @@ import { pgAdminUrl } from '@chat-recall/engine/test-support/pg-urls.js';
 import { ensurePgSchema, openPgPool } from '@chat-recall/engine/core/store/pg-pool.js';
 import { clickhouseRows, deleteEvents, failureCounts, readDeviceStates, recentEvents, saveEvents } from '../data/client-events.js';
 import { collectorTelemetryByDevice, fleetTelemetrySummary } from '../routes/fleet-health.js';
+import { EVENTS_PER_KIND, reportAnswers } from '../data/report.js';
 import { copyClientEvents } from './client-events-copy.js';
 
 const PG_URL = process.env.DATABASE_URL || process.env.CHAT_RECALL_DATABASE_URL;
@@ -120,6 +121,52 @@ const HOUR = 3_600_000;
       lastReportAt: now - 2 * HOUR, lastHeartbeatAt: now - 2 * HOUR,
       lastFailureAt: now - 2 * HOUR - 1, lastFailureKind: 'breaker_trip', lastFailureClass: 'dns',
     });
+  });
+
+  test('the report API gives the rows of the old table one time each, and no event of another writer', async () => {
+    await fetch(CH_URL!, {
+      method: 'POST',
+      body: `INSERT INTO events (event_id, event_time, name, user_id, properties) VALUES
+        ('request-1', now64(3), 'request.cost', '${T}', '{"ts": ${now}, "tool": "other", "os": "other"}')`,
+    });
+    const answers = reportAnswers();
+    const all = async <Row>(read: (r: { after: string; limit: number; since: Date }) => Promise<{ rows: Row[]; next: string | null }>, since: Date, limit: number) => {
+      const out: Row[] = [];
+      for (let after: string | null = ''; after !== null;) {
+        const page = await read({ after, limit, since });
+        out.push(...page.rows);
+        after = page.next;
+      }
+      return out;
+    };
+    for (const days of [2, 45, 60]) {
+      const since = new Date(Date.now() - days * 24 * HOUR);
+      const old = await admin.query(
+        `SELECT id::text, tenant AS account, ts, kind, nullif(tool, '') AS tool, cli_version AS version, os, left(message, 500) AS message
+           FROM client_events WHERE ts >= $1 ORDER BY ts DESC, id::text DESC`, [since.getTime()]);
+      expect(old.rows.length).toBeGreaterThan(0);
+      expect(old.rows.length).toBeLessThan(EVENTS_PER_KIND);
+      const totals = await admin.query(
+        `SELECT (to_timestamp(ts / 1000) AT TIME ZONE 'UTC')::date::text AS day, kind, count(*)::int AS events FROM client_events
+          WHERE ts >= $1 GROUP BY 1, kind ORDER BY 1, kind COLLATE "C"`, [since.getTime()]);
+      for (const limit of [1, 7, 500]) {
+        expect(await all(answers.events!, since, limit))
+          .toEqual(old.rows.map((r) => ({ ...r, ts: undefined, at: new Date(Number(r.ts)).toISOString() })));
+        expect(await all(answers['event-totals']!, since, limit)).toEqual(totals.rows);
+      }
+    }
+    await admin.query(`INSERT INTO agent_tokens (tenant, device_id, token_hash, created_at, last_seen_at) VALUES ($1, 'laptop', 'hidden-hash', 1, $2)
+      ON CONFLICT DO NOTHING`, [T, now]);
+    const accounts = await all(answers.accounts!, new Date(0), 1);
+    expect(accounts.find((a) => a.id === T)).toEqual({
+      id: T, name: T, email: null, created: '1970-01-01T00:00:00.000Z', source: null, campaign: null, country: null,
+      sessions: 0, lastActive: new Date(now).toISOString(), installs: 1, lastTool: 'codex', lastOs: 'linux',
+      plan: null, status: null, periodEnd: null,
+    });
+    expect(new Set(accounts.map((a) => a.id)).size).toBe(accounts.length);
+    expect(JSON.stringify(accounts)).not.toContain('hidden-hash');
+    await admin.query(`DELETE FROM agent_tokens WHERE tenant = $1`, [T]);
+    await fetch(CH_URL!, { method: 'POST', body: `DELETE FROM events WHERE name = 'request.cost'` });
   });
 
   test('a delete takes the events of one workspace only', async () => {

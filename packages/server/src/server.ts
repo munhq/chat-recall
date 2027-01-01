@@ -40,6 +40,7 @@ import { costMiddleware, startCostTelemetry } from './middleware/request-cost.js
 import { startLoopWatch } from './middleware/loop-watch.js';
 import metricsRouter, { startBacklogRefresher, startDashboardRefresher, logMetricsExposureAtBoot } from './routes/metrics.js';
 import adminRouter from './routes/admin.js';
+import reportRouter from './routes/report.js';
 import clientEventsRouter from './routes/client-events.js';
 import vaultRouter from './routes/vault.js';
 import accountRouter from './routes/account.js';
@@ -342,6 +343,10 @@ app.use('/api/sync', syncLimiter);
 app.use('/api/sync', ingestBodyGuard());
 app.use('/api/sync', express.json({ limit: '32mb' }));
 app.use('/api/code/index', express.json({ limit: '16mb' }));
+
+// The report API for the dashboard of the operator. Before tenantAuth, because
+// it has no workspace: the router itself takes only the bearer REPORT_TOKEN.
+app.use('/api/report/v1', apiLimiter, costMiddleware, reportRouter);
 
 // Cost telemetry: establish a per-request cost context (wall + DB time/queries)
 // for every /api request and record a sample on finish. This is the DATA the
