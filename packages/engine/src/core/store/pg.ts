@@ -2611,7 +2611,8 @@ export class PgStore implements StorageDriver {
       ? `(SELECT ctid AS place FROM memory_chunks WHERE ${where}${since} ORDER BY mtime DESC, chunk_id LIMIT ${FTS_RANK_CAP}) newest
                      JOIN memory_chunks r ON r.ctid = newest.place`
       : `memory_chunks r WHERE ${where}`;
-    // `seen` is the number of the matches that the rank took.
+    // `seen` is the number of the matches that the rank took. OFFSET 0 ranks each list before the count, because the
+    // count keeps its input: 3,000 lists passed work_mem and wrote 1,593 blocks to the disk.
     const sql = (since: string) => `SELECT c.chunk_id, c.item_id, c.source_type, c.title, c.text, c.chunk_type, c.project_path, c.file_path, c.mtime, s.rank, s.seen
                  FROM (
                    SELECT place, rank, mtime, seen,
@@ -2622,9 +2623,10 @@ export class PgStore implements StorageDriver {
                           + 0.15 * exp(-LEAST(GREATEST($${nowParam}::double precision - COALESCE(mtime, 0), 0) / (14.0 * 86400000), 60))
                           + 0.10 * (COALESCE(NULLIF(substring(chunk_type from 'imp([0-9])'), '')::int, 1) / 5.0) AS score
                    FROM (
-                     SELECT r.ctid AS place, r.chunk_type, r.mtime, ts_rank(r.tsv, to_tsquery('english',$3), 1) AS rank,
-                            count(*) OVER () AS seen
-                     FROM ${ranked(since)}
+                     SELECT *, count(*) OVER () AS seen FROM (
+                       SELECT r.ctid AS place, r.chunk_type, r.mtime, ts_rank(r.tsv, to_tsquery('english',$3), 1) AS rank
+                       FROM ${ranked(since)} OFFSET 0
+                     ) scored
                      ORDER BY rank DESC
                      LIMIT $${capParam}
                    ) cand

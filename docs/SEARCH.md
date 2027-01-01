@@ -46,9 +46,10 @@ The word frequencies and the start time come from a sample of the chunks that yo
 server process reads the sample once an hour. When no more than 3,000 chunks
 match, every match is ranked.
 
-The word list of a chunk is in its row, and a long text is out of line, so the
-rank reads no other block for a match. A server that stored its chunks before
-this layout moves the lists in the background, 1,000 chunks a minute.
+The word list, the ids and the other short columns of a chunk are in its row,
+and only a long text is out of line. So the match, the sort and the rank read
+no other block for a chunk. A server that stored its chunks before this layout
+moves the columns in the background, 1,000 chunks a minute.
 
 On a server with row security, Postgres uses the search index only after a
 superuser runs `packages/server/cloud/migrations/operator/leakproof-search-operators.sql`

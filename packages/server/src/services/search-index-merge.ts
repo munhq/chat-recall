@@ -1,8 +1,8 @@
 /**
  * The worker job that merges the new entries of the search indexes (issue #62), so a sync does not. Before it merges, it
- * moves the word lists of one page of older chunks into their rows (issue #95), until each workspace is done.
+ * moves the columns of one page of older chunks into their rows (issue #95), until each workspace is done.
  */
-import { mergePendingSearchEntries, moveWordLists, type PendingMerge } from '@chat-recall/engine/core/store/pg-pool.js';
+import { mergePendingSearchEntries, moveChunkRows, type PendingMerge } from '@chat-recall/engine/core/store/pg-pool.js';
 import type { Leases } from '../data/shared-counters.js';
 import { holdPass } from './sweep-lease.js';
 import { createLogger } from '@chat-recall/engine/core/logger.js';
@@ -15,7 +15,7 @@ export async function mergeSearchIndexes(leases?: Leases): Promise<PendingMerge[
   if (!url) return [];
   return await holdPass('search-index-merge', async () => {
     // A fault of the move must not stop the merge, which each sync needs.
-    await moveWordLists(url).catch((err: unknown) => log.error({ err }, 'the move of the word lists failed'));
+    await moveChunkRows(url).catch((err: unknown) => log.error({ err }, 'the move of the chunk rows failed'));
     return mergePendingSearchEntries(url);
   }, leases) ?? [];
 }

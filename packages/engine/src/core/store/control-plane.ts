@@ -1405,7 +1405,7 @@ class PgControlPlane implements ControlPlane {
         'live_sessions', 'session_messages', 'device_state', 'token_usage', 'token_usage_sessions',
         'toolkit_presence',
         // The delete of the chunks writes these, so they come last.
-        'item_chunks', 'chunk_totals', 'chunk_totals_filled', 'word_list_moves',
+        'item_chunks', 'chunk_totals', 'chunk_totals_filled', 'chunk_row_moves',
       ];
       // `memory_vectors` exists only with pgvector.
       const vectors = (await client.query(`SELECT to_regclass('memory_vectors') IS NOT NULL AS there`)).rows[0]?.there;

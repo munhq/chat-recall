@@ -646,34 +646,38 @@ export async function mergePendingSearchEntries(poolUrl: string): Promise<Pendin
       ORDER BY n.pos`, [names])).rows);
 }
 
-/** The chunks that one pass of moveWordLists looks at. */
+/** The chunks that one pass of moveChunkRows looks at. */
 const MOVE_PAGE = 1000;
+/** The columns of a chunk that stay in its row. The word list does too, and the database makes it. */
+const IN_ROW = ['tenant', 'chunk_id', 'item_id', 'source_type', 'title', 'chunk_type', 'project_path', 'project_id', 'file_path', 'author_sub', 'author_device'];
 
 /**
- * Put the word lists of the next chunks into their rows (munhq/chat-recall#95). A change of the storage of a column
- * applies to the rows that a statement writes after it, so this writes each older row with an out-of-line list again.
- * A pass takes one page of one workspace, and word_list_moves holds the place. It gives null when no workspace is left.
+ * Put the columns of the next chunks into their rows, all but the text (munhq/chat-recall#95). A change of the storage
+ * of a column applies to the rows that a statement writes after it, so this writes each older row with a value out of
+ * line again. A pass takes one page of one workspace, and chunk_row_moves holds the place. It gives null when no
+ * workspace is left.
  */
-export async function moveWordLists(poolUrl: string, page = MOVE_PAGE): Promise<{ looked: number; moved: number } | null> {
+export async function moveChunkRows(poolUrl: string, page = MOVE_PAGE): Promise<{ looked: number; moved: number } | null> {
   return withDdlConnection(poolUrl, async (client) => {
     const next = (await client.query(
       `SELECT t.tenant, coalesce(m.after_chunk, '') AS after_chunk
-         FROM (SELECT tenant FROM tenants UNION SELECT 'default') t LEFT JOIN word_list_moves m USING (tenant)
+         FROM (SELECT tenant FROM tenants UNION SELECT 'default') t LEFT JOIN chunk_row_moves m USING (tenant)
         WHERE m.done IS NOT TRUE ORDER BY m.tenant IS NULL, t.tenant LIMIT 1`)).rows[0];
     if (!next) return null;
     await client.query('BEGIN');
     try {
       await client.query(`SELECT set_config('app.tenant', $1, true), set_config('app.viewer', '*', true)`, [next.tenant]);
-      // A write of `text` makes the word list of the row again. The text and the list keep their values.
+      // A joined empty string makes a new value, which goes into the row. The value that the row points to stays out of
+      // line when it does not change. A write of `title` makes the word list again. Each value stays the same.
       const { rows: [pass] } = await client.query(
         `WITH page AS MATERIALIZED (
-           SELECT chunk_id, pg_column_toast_chunk_id(tsv) IS NOT NULL AS outside
+           SELECT chunk_id, num_nonnulls(${IN_ROW.map((column) => `pg_column_toast_chunk_id(${column})`).join(', ')}, pg_column_toast_chunk_id(tsv)) > 0 AS outside
              FROM memory_chunks WHERE tenant = $1 AND chunk_id > $2 ORDER BY chunk_id LIMIT $3
          ), moved AS (
-           UPDATE memory_chunks c SET text = c.text FROM page p
+           UPDATE memory_chunks c SET ${IN_ROW.map((column) => `${column} = c.${column} || ''`).join(', ')} FROM page p
             WHERE p.outside AND c.tenant = $1 AND c.chunk_id = p.chunk_id RETURNING 1
          ), place AS (
-           INSERT INTO word_list_moves (tenant, after_chunk, done)
+           INSERT INTO chunk_row_moves (tenant, after_chunk, done)
            SELECT $1, coalesce(max(chunk_id), $2), count(*) < $3 FROM page
            ON CONFLICT (tenant) DO UPDATE SET after_chunk = excluded.after_chunk, done = excluded.done
          )

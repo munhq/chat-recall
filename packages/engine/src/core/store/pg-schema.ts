@@ -204,13 +204,10 @@ ALTER TABLE memory_chunks ADD COLUMN IF NOT EXISTS has_vector BOOLEAN NOT NULL D
 ALTER TABLE memory_chunks ADD COLUMN IF NOT EXISTS trivial BOOLEAN NOT NULL DEFAULT false;
 -- The word list of a chunk stays in the row (MAIN), and a long text goes out of line in its place. ts_rank reads the list
 -- of each match: on 2027-01-01 the lists were out of line, and 3,219 searches of production read 5.9 million blocks of
--- them from the disk. The worker moves the lists of the older rows (moveWordLists).
-DO $$ BEGIN
-  IF (SELECT attstorage FROM pg_attribute WHERE attrelid = 'memory_chunks'::regclass AND attname = 'tsv') <> 'm' THEN
-    ALTER TABLE memory_chunks ALTER COLUMN tsv SET STORAGE MAIN;
-  END IF;
-END $$;
-CREATE TABLE IF NOT EXISTS word_list_moves (
+-- them from the disk. The short columns stay in the row too: see "A row over 2 kB" below. The worker writes the older rows
+-- again (moveChunkRows), and chunk_row_moves holds its place.
+DROP TABLE IF EXISTS word_list_moves;
+CREATE TABLE IF NOT EXISTS chunk_row_moves (
   tenant      TEXT PRIMARY KEY,
   after_chunk TEXT NOT NULL,
   done        BOOLEAN NOT NULL
@@ -919,6 +916,25 @@ CREATE INDEX IF NOT EXISTS idx_chunks_tenant_author ON memory_chunks(tenant, aut
 -- The team-activity rollup groups sessions by (author, project); a partial
 -- index on sessions keeps it off a full-tenant scan.
 CREATE INDEX IF NOT EXISTS idx_mm_activity ON memory_metadata(tenant, author_sub, project_id) WHERE source_type = 'session';
+
+-- A row over 2 kB sends its columns out of line, the largest first, until it is under 2 kB. A column with the storage
+-- MAIN goes last. With the word list as the only MAIN column, each other value over 24 bytes went out of line:
+-- chunk_id and item_id of 98% of the rows in a copy of 60,000 chunks. The sort of a search compares chunk_id and the row
+-- policy reads item_id, so a search of production read 35,000 blocks for a sort of 4,637 rows (#95). Each column of
+-- these two tables is MAIN, and the text of a chunk is the only one that goes out of line.
+DO $$ DECLARE
+  kept RECORD;
+BEGIN
+  FOR kept IN
+    SELECT attrelid::regclass AS tab, string_agg(format('ALTER COLUMN %I SET STORAGE MAIN', attname), ', ' ORDER BY attnum) AS steps
+      FROM pg_attribute
+     WHERE attrelid IN ('memory_chunks'::regclass, 'token_usage'::regclass) AND attnum > 0 AND NOT attisdropped
+       AND attstorage = 'x' AND NOT (attrelid = 'memory_chunks'::regclass AND attname = 'text')
+     GROUP BY attrelid
+  LOOP
+    EXECUTE format('ALTER TABLE %s %s', kept.tab, kept.steps);
+  END LOOP;
+END $$;
 
 -- Which device has each toolkit item (skill, mcp, command, agent, plugin). A
 -- device's sync sends its full inventory, which replaces that device's rows
