@@ -698,6 +698,22 @@ const LIVE_SESSIONS = { sessions: [
   live(LIVE_IDS[2], 'search-pages', 'working', 'Adds pagination to GET /search', { project: 'example/example-app', parentSession: LIVE_IDS[0], processKind: null }),
   live('5b0e1c52-0000-4000-8000-000000000004', 'release-notes', 'ended', 'Wrote the notes of version 1.8', { project: 'example/example-app', lastSeen: ms(1, 2) }),
 ] };
+const history = (sessionId, toolTitle, remaining, done, outcome) => ({
+  sessionId, projectPath: '/home/user/code/example-app', projectId: 'git:github.com/example/example-app', created: at(0), modified: at(0), filePath: '', firstPrompt: toolTitle, toolTitle,
+  summary: `**Request:**\n- ${toolTitle}\n\n**What was done:**\n${done.map((l) => `- ${l}`).join('\n')}\n\n**Remaining/Not done:**\n${remaining.map((l) => `- ${l}`).join('\n')}`,
+  outcome: { status: 'shipped', files: 0, linesAdded: 0, linesRemoved: 0, commits: 0, ...outcome },
+});
+const endedSession = (n, title, h, remaining, done, outcome, prefix = '') => {
+  const id = `${prefix}5b0e1c52-0000-4000-8000-0000000000${n}`;
+  return live(id, `example-app-${n}`, 'ended', null, { project: 'example/example-app', startedAt: ms(0, h + 2), updatedAt: ms(0, h), lastSeen: ms(0, h), history: history(id, title, remaining, done, outcome) });
+};
+const ENDED_SESSIONS = { hasMore: true, sessions: [
+  endedSession(21, 'Retry failed imports with a growing wait', 3, ['The test of the third retry fails on CI with a timeout of 5 seconds', 'The README does not name the new setting'], ['Added the retries to src/import/worker.ts', 'Added 6 tests'], { status: 'interrupted', files: 4, linesAdded: 212, linesRemoved: 38 }),
+  endedSession(22, 'Write the release notes of version 1.8', 26, ['None'], ['Wrote docs/releases/1.8.md', 'Linked it from the changelog'], { files: 2, linesAdded: 96, linesRemoved: 4, commits: 2 }),
+  endedSession(23, 'Find out why the search page is slow on Monday mornings', 30, ['Add an index on orders.created_at, then measure again'], ['The query reads 1.2 million rows', 'The slow requests start at 08:00 with the weekly report'], { status: 'discussion' }, 'codex_'),
+  endedSession(24, 'Check the nightly backup', 72, [], ['The backup ran at 02:00'], { files: 1, linesAdded: 1 }, 'opencode_'),
+  endedSession(25, 'Check the nightly backup', 72.1, [], ['The backup ran at 01:00'], { files: 1, linesAdded: 1 }, 'opencode_'),
+] };
 const STOPPED_SESSIONS = { sessions: [
   live('5b0e1c52-0000-4000-8000-000000000005', 'import-worker', 'ended', 'Adds retries to the import worker', { project: 'example/example-app', pane: 'zellij work', stoppedAt: ms(0, 3) }),
 ] };
@@ -707,7 +723,7 @@ const LIVE_MESSAGES = [
   mail('m2', LIVE_IDS[2], LIVE_IDS[0], 'report', 'GET /search takes a cursor now. 14 tests pass.', 1.2),
   mail('m1', LIVE_IDS[0], LIVE_IDS[2], 'handoff', 'Take the search pagination. The route is in src/routes/search.ts.', 2.5),
 ];
-const liveDetail = (id) => ({ session: LIVE_SESSIONS.sessions.find((s) => s.sessionId === id) ?? LIVE_SESSIONS.sessions[0], messages: LIVE_MESSAGES.filter((m) => m.fromSession === id || m.toSession === id) });
+const liveDetail = (id) => ({ session: [...LIVE_SESSIONS.sessions, ...ENDED_SESSIONS.sessions].find((s) => s.sessionId === id) ?? LIVE_SESSIONS.sessions[0], messages: LIVE_MESSAGES.filter((m) => m.fromSession === id || m.toSession === id) });
 
 const TOOLS = ['claude', 'opencode', 'codex', 'agy', 'cursor', 'hermes', 'pi'];
 const cells = (rows) => Object.fromEntries(rows.map(([name, on, second = '']) => [name, Object.fromEntries([
@@ -900,6 +916,10 @@ const EXACT = {
 export function bodyFor(pathname, query = new URLSearchParams()) {
   const p = pathname.replace(/^\/api/, '').replace(/\/+$/, '') || '/';
   if (p === '/live-sessions' && query.get('stopped')) return STOPPED_SESSIONS;
+  if (p === '/live-sessions/ended') {
+    const shows = (row) => (!query.get('project') || query.get('project').endsWith(`/${row.project}`)) && (!query.get('tool') || (/^(codex|opencode)_/.exec(row.sessionId)?.[1] ?? 'claude') === query.get('tool'));
+    return { ...ENDED_SESSIONS, sessions: query.get('offset') ? [] : ENDED_SESSIONS.sessions.filter(shows), hasMore: !query.get('offset') && !query.get('tool') };
+  }
   if (p in EXACT) return EXACT[p];
   const taskId = /^\/tasks\/(t_\w+)$/.exec(p)?.[1];
   if (taskId) return { task: TASKS.tasks.find((t) => t.id === taskId) ?? null, comments: TASK_COMMENTS[taskId] ?? [] };

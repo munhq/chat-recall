@@ -15,6 +15,7 @@
  *   POST /api/live-sessions/stopped   {sessionIds}                    → {stopped}  (the watch daemon reports them after a reboot)
  *   GET  /api/live-sessions?parent=&includeEnded=&limit=              → {sessions}
  *   GET  /api/live-sessions?stopped=true                              → {sessions}  (a reboot stopped them, and nobody opened them again)
+ *   GET  /api/live-sessions/ended?project=&tool=&quiet=&limit=&offset= → {sessions, hasMore}  (each with `history`: title, summary, outcome)
  *   GET  /api/live-sessions/:address?messages=                        → {session, messages}
  *   POST /api/live-sessions/messages  {from?, to, body, replyTo?, kind?, topic?} → {messages}
  *   GET  /api/live-sessions/asks                                      → {asks}  (open ask and blocked messages)
@@ -47,6 +48,8 @@
 import express from 'express';
 import { createStore } from '../imports.js';
 import { actor } from '../util/actor.js';
+import { searchWindow, windowMeta } from '../util/billing.js';
+import { hydrateSessions, indexEntryOf, type SessionInfo } from '../services/sessions.js';
 import {
   SessionOwnedElsewhereError, isFolderAddress, normalizeFolder,
   type LiveSession, type LiveSessionKind, type LiveSessionState, type LiveSessionUpdate, type SessionMessage, type StorageDriver,
@@ -263,6 +266,19 @@ async function withCards(store: StorageDriver, sessions: LiveSession[]): Promise
   const cards = await cardsBySession(store, sessions);
   return sessions.map((s) => ({ ...s, cards: cards.get(s.sessionId) ?? [] }));
 }
+
+/** Each session with its stored conversation: the title, the summary and the outcome. A free plan reads its window only. */
+async function withHistory<T extends LiveSession>(
+  store: StorageDriver, sessions: readonly T[], floorMs = 0,
+): Promise<Array<T & { history: SessionInfo | null }>> {
+  const rows = [...(await store.getItems(sessions.map((s) => s.sessionId), 'session')).values()].filter((r) => r.mtime >= floorMs);
+  const history = new Map((await hydrateSessions(rows.map(indexEntryOf))).map((h) => [h.sessionId, h]));
+  return sessions.map((s) => ({ ...s, history: history.get(s.sessionId) ?? null }));
+}
+
+const wordOf = (v: unknown): string | undefined => (typeof v === 'string' && v ? v : undefined);
+const countOf = (v: unknown, fallback: number, min: number, max: number): number =>
+  Math.max(min, Math.min(max, parseInt(String(v), 10) || fallback));
 
 /** Run a handler with a store, and turn an HttpError into its response. */
 function handle(fn: (req: express.Request, res: express.Response, store: StorageDriver) => Promise<void>) {
@@ -574,12 +590,26 @@ router.get('/thread/:threadId', handle(async (req, res, store) => {
 }));
 
 // Registered last: `/:address` would otherwise also match the fixed paths.
+router.get('/ended', handle(async (req, res, store) => {
+  const owner = actor(req);
+  const win = await searchWindow(req.tenant || 'default');
+  const { sessions, hasMore } = await store.listEndedSessions(owner, {
+    project: wordOf(req.query.project), tool: wordOf(req.query.tool), sinceMs: win.floorMs, quiet: req.query.quiet === 'true',
+    limit: countOf(req.query.limit, 50, 1, 100), offset: countOf(req.query.offset, 0, 0, 100_000),
+  });
+  const rows = await withHistory(store, await withAsks(store, owner, await withCards(store, sessions)), win.floorMs);
+  res.json({ sessions: rows, hasMore, ...windowMeta(win) });
+}));
+
 router.get('/:address', handle(async (req, res, store) => {
   const owner = actor(req);
   const session = await resolveOne(store, owner, String(req.params.address));
   const n = req.query.messages ? parseInt(String(req.query.messages), 10) : 20;
   const messages = await store.listSessionMessages(owner, session.sessionId, Number.isFinite(n) ? n : 20);
-  res.json({ session: (await withAsks(store, owner, await withCards(store, [session])))[0], messages });
+  const [full] = await withAsks(store, owner, await withCards(store, [session]));
+  if (session.state !== 'ended') { res.json({ session: full, messages }); return; }
+  const win = await searchWindow(req.tenant || 'default');
+  res.json({ session: (await withHistory(store, [full], win.floorMs))[0], messages });
 }));
 
 export default router;

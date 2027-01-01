@@ -3,10 +3,13 @@
 All notable changes are tracked here, newest first. Versioning follows [SemVer](https://semver.org).
 
 ## [Unreleased]
+
+## [0.7.100] — 2027-01-01
 ### Added
 - **CLI: `init` shows your own history before the sign-in** (munhq/chat-recall#126). It lists the sessions that Claude Code can delete in the next 7 days, and asks for one search in the history on the machine. Secrets are removed from each line, and nothing is sent. The search does not show with `--yes`, outside a terminal, or on a machine that is signed in.
 
 ### Changed
+- **App: the ended sessions say what they did and how to continue them** (munhq/chat-recall#127). The list showed a name and "No description yet". Each row now has the title of the conversation, the work that it left open, and the files, lines and commits. Sessions that stopped in the middle come first, then the days. An open session gives the command that continues it in its folder. Both lists follow the project and the tool of the address, such as `?view=sessions&state=ended&project=…&tool=claude`. Sessions with one prompt and no changed file are hidden until you ask for them.
 - **MCP: the instructions tell a tool to search past work before a task** (munhq/chat-recall#125). Claude Code searched in 0 of 10 fresh sessions with the earlier text, and in 10 of 10 with the new one.
 
 ### Fixed

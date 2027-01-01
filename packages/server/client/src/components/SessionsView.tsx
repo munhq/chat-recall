@@ -3,11 +3,12 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { getLiveSession, getLiveSessions, getStoppedSessions, sendLiveMessage, type LiveSession, type SessionMessage } from '../services/api';
 import { useUrlState } from '../services/url-state';
-import { toolFromSessionId } from '../services/tools';
+import { TOOLS, toolFromSessionId } from '../services/tools';
 import { shortProject } from '../utils/code-words';
 import { placesOf } from '../utils/decision-words';
-import { KIND_WORD, STATE_WORD, nameOf, oldestFirst, openLine, openQuestions, orderLive, projectIdOf, toolOfLive, type OpenQuestion } from '../utils/live-words';
+import { KIND_WORD, STATE_WORD, endedAt, endingOf, inProject, nameOf, oldestFirst, openLine, openQuestions, orderLive, projectIdOf, projectLabel, toolOfLive, type OpenQuestion } from '../utils/live-words';
 import { Button, Chip, Icon, Note, Page, Plate, SegmentedControl, ToolBadge } from './primitives';
+import { EndedSessions, Result } from './EndedSessions';
 import { CopyPrompt, plural, since } from './WorkParts';
 import { pollWhileVisible } from '../utils/poll';
 
@@ -18,6 +19,11 @@ const EXAMPLE = 'List my other live sessions. Ask the one that works on the API 
 
 interface PageProps {
   tree: Parameters<typeof placesOf>[0];
+  /** The project and the tool of the address, which the other pages share. Empty shows all. */
+  project: string;
+  tool: string;
+  onProject: (id: string) => void;
+  onTool: (id: string) => void;
   onOpenSession: (id: string) => void;
   onOpenProject: (id: string) => void;
   onOpenTask: (id: string) => void;
@@ -26,62 +32,73 @@ interface PageProps {
 
 const failure = (e: unknown, words: string) => (e instanceof Error && e.message ? e.message : words);
 
-export function SessionsView({ tree, onOpenSession, onOpenProject, onOpenTask, onConnect }: PageProps) {
+export function SessionsView({ tree, project, tool, onProject, onTool, onOpenSession, onOpenProject, onOpenTask, onConnect }: PageProps) {
   const [sessions, setSessions] = useState<LiveSession[] | null>(null);
   const [stopped, setStopped] = useState<LiveSession[]>([]);
   const [error, setError] = useState('');
   const [show, setShow] = useUrlState('state', 'running', { valid: (v) => v === 'ended', clearOnUnmount: true });
-  const [project, setProject] = useUrlState('in', '', { clearOnUnmount: true });
+  const [quiet, setQuiet] = useUrlState('quiet', '', { valid: (v) => v === '1', clearOnUnmount: true });
   const [openId, setOpenId] = useUrlState('live', '', { push: true, clearOnUnmount: true });
   const ended = show === 'ended';
 
   const load = useCallback(async () => {
     try {
-      const [all, lost] = await Promise.all([getLiveSessions({ includeEnded: ended, limit: 200 }), getStoppedSessions()]);
+      const [all, lost] = await Promise.all([getLiveSessions({ limit: 200 }), getStoppedSessions()]);
       setStopped(lost);
-      setSessions(all.filter((s) => (s.state === 'ended') === ended));
+      setSessions(all);
       setError('');
     } catch (e) {
       setError(failure(e, 'The live sessions did not load.'));
     }
-  }, [ended]);
+  }, []);
   useEffect(() => {
+    if (ended) return;
     setSessions(null);
     void load();
     return pollWhileVisible(load, POLL_MS);
-  }, [load]);
+  }, [load, ended]);
 
-  const projects = useMemo(() => [...new Set((sessions ?? []).map((s) => s.project).filter((p): p is string => !!p))].sort(), [sessions]);
-  const shown = useMemo(() => orderLive((sessions ?? []).filter((s) => !project || s.project === project)), [sessions, project]);
+  const shows = useCallback((s: LiveSession) => inProject(s.project, project) && (!tool || toolOfLive(s) === tool), [project, tool]);
+  const shown = useMemo(() => orderLive((sessions ?? []).filter(shows)), [sessions, shows]);
   const questions = useMemo(() => openQuestions(shown.map((r) => r.session)), [shown]);
   const projectIds = useMemo(() => placesOf(tree).filter((p) => p.kind === 'project').map((p) => p.id), [tree]);
+  const projects = useMemo(() => {
+    const ids = new Set(projectIds.filter((id) => id.startsWith('git:')));
+    for (const s of sessions ?? []) if (s.project) ids.add(projectIdOf(s.project, projectIds) ?? s.project);
+    if (project) ids.add(project);
+    return [...ids].map((id) => ({ id, label: projectLabel(id) })).sort((a, b) => a.label.localeCompare(b.label));
+  }, [sessions, projectIds, project]);
+  const clearFilters = () => { onProject(''); onTool(''); };
   const names = useMemo(() => new Map((sessions ?? []).map((s) => [s.sessionId, nameOf(s)])), [sessions]);
 
   return (
     <Page
       title="Live sessions"
-      lead="What your AI sessions do now, and the messages between them."
+      lead={ended ? 'What each session did, what it left open, and the command that continues it.' : 'What your AI sessions do now, and the messages between them.'}
       data-testid="sessions-view"
       tools={<SegmentedControl label="Which sessions" options={SHOWS} value={show} onChange={(v) => { setOpenId(''); setShow(v); }} />}
     >
-      {(projects.length > 1 || project) && (
-        <div className="cr-find-filters">
-          <select className="cr-select" aria-label="Project" value={project} onChange={(e) => setProject(e.target.value)}>
-            <option value="">All projects</option>
-            {[...new Set([...projects, ...(project ? [project] : [])])].map((p) => <option key={p} value={p}>{p}</option>)}
-          </select>
-        </div>
-      )}
-      <div className="cr-cols cr-live" data-open={openId ? '' : undefined}>
+      <div className="cr-live-filters">
+        <select className="cr-select" aria-label="Project" value={project} onChange={(e) => onProject(e.target.value)}>
+          <option value="">All projects</option>
+          {projects.map((p) => <option key={p.id} value={p.id}>{p.label}</option>)}
+        </select>
+        <select className="cr-select" aria-label="Tool" value={tool} onChange={(e) => onTool(e.target.value)}>
+          <option value="">All tools</option>
+          {TOOLS.map((t) => <option key={t.id} value={t.id}>{t.label}</option>)}
+        </select>
+      </div>
+      <div className="cr-cols cr-live" data-open={openId ? '' : undefined} data-wide={ended && !openId ? '' : undefined}>
         <div>
-          {!ended && <Stopped rows={stopped.filter((s) => !project || s.project === project)} />}
-          <Plate className="cr-figure-sessions" data-testid="sessions-plate" title={sessions ? plural(shown.length, ended ? 'ended session' : 'running session') : 'Sessions'}>
+          {ended && <EndedSessions project={project} tool={tool} quiet={quiet === '1'} openId={openId} onQuiet={(on) => setQuiet(on ? '1' : '')} onSelect={setOpenId} onClearFilters={clearFilters} />}
+          {!ended && <Stopped rows={stopped.filter(shows)} />}
+          {!ended && <Plate className="cr-figure-sessions" data-testid="sessions-plate" title={sessions ? plural(shown.length, 'running session') : 'Sessions'}>
             {error && <p role="alert" className="cr-work-error">{error} <button type="button" className="cr-link" onClick={() => void load()}>Try again</button></p>}
             {!sessions && !error && <p role="status" className="cr-cv-quiet">Loading…</p>}
             {sessions && shown.length === 0 && (
               <div className="cr-live-none" data-testid="sessions-empty">
-                <p className="cr-cv-quiet">{project ? 'No session of this project is here.' : ended ? 'No session has ended yet.' : 'Nothing runs now. Start Claude Code, Codex or another AI tool on a connected computer. Its session shows here after your first prompt.'}</p>
-                {!ended && !project && <Button onClick={onConnect}>Connect a computer</Button>}
+                <p className="cr-cv-quiet">{project || tool ? 'No running session matches this project and tool.' : 'Nothing runs now. Start Claude Code, Codex or another AI tool on a connected computer. Its session shows here after your first prompt.'}</p>
+                {project || tool ? <Button onClick={clearFilters}>Show all projects and tools</Button> : <Button onClick={onConnect}>Connect a computer</Button>}
               </div>
             )}
             <ul className="cr-rows">
@@ -91,14 +108,14 @@ export function SessionsView({ tree, onOpenSession, onOpenProject, onOpenTask, o
                 </li>
               ))}
             </ul>
-          </Plate>
+          </Plate>}
         </div>
-        <div>
+        {(openId || !ended) && <div>
           {openId
             ? <Detail key={openId} id={openId} listed={sessions?.find((s) => s.sessionId === openId)} names={names} projectIds={projectIds}
                 onClose={() => setOpenId('')} onSelect={setOpenId} onOpenSession={onOpenSession} onOpenProject={onOpenProject} onOpenTask={onOpenTask} />
-            : !ended && <Questions rows={questions} onSelect={setOpenId} />}
-        </div>
+            : <Questions rows={questions} onSelect={setOpenId} />}
+        </div>}
       </div>
     </Page>
   );
@@ -211,26 +228,35 @@ function Detail({ id, listed, names, projectIds, onClose, onSelect, onOpenSessio
   // `from` is empty for a message that no session sent: a person wrote it.
   const nameFor = (sid: string | null) => (!sid ? 'You' : sid === id && s ? nameOf(s) : names.get(sid) ?? nameOf({ label: null, sessionId: sid }));
   const projectId = projectIdOf(s?.project ?? null, projectIds);
+  const ending = s?.state === 'ended' ? endingOf(s) : null;
+  const resume = ending && s ? openLine(s) : null;
 
   return (
     <>
-      <Plate title={s ? nameOf(s) : 'Session'} tools={<button type="button" className="cr-link" onClick={onClose}>Close</button>} data-testid="live-session-detail">
+      <Plate title={ending?.title ?? (s ? nameOf(s) : 'Session')} tools={<button type="button" className="cr-link" onClick={onClose}>Close</button>} data-testid="live-session-detail">
         {s && (
           <>
-            {s.doing && <p className="cr-live-now">{s.doing}</p>}
+            <div className="cr-live-go">
+              {resume && <CopyPrompt text={resume} title={resume} label="Copy command to continue" />}
+              <Button onClick={() => onOpenSession(id)}>Read the conversation</Button>
+            </div>
+            {ending
+              ? <><Points title="Left open" lines={ending.left} /><Points title="What it did" lines={ending.done} /></>
+              : s.doing && <p className="cr-live-now">{s.doing}</p>}
             <dl className="cr-live-about">
-              <dt>State</dt><dd>{STATE_WORD[s.state].label}, seen {since(s.lastSeen ?? s.updatedAt)}</dd>
+              {ending
+                ? <><dt>Ended</dt><dd>{since(endedAt(s))}{ending.reason && `. ${ending.reason}.`}</dd><dt>Result</dt><dd className="cr-live-result"><Result ending={ending} /></dd></>
+                : <><dt>State</dt><dd>{STATE_WORD[s.state].label}, seen {since(s.lastSeen ?? s.updatedAt)}</dd></>}
               {s.project && <><dt>Project</dt><dd>{projectId ? <button type="button" className="cr-link" onClick={() => onOpenProject(projectId)}>{s.project}</button> : s.project}</dd></>}
               {s.cwd && <><dt>Folder</dt><dd><code>{s.cwd}</code></dd></>}
               {s.parentSession && <><dt>Started by</dt><dd><button type="button" className="cr-link" onClick={() => onSelect(s.parentSession!)}>{nameFor(s.parentSession)}</button></dd></>}
               {cards.length > 0 && <><dt>{cards.length === 1 ? 'Task' : 'Tasks'}</dt><dd>{cards.map((c) => <button key={c.id} type="button" className="cr-link" onClick={() => onOpenTask(c.id)}>{c.title}</button>)}</dd></>}
               <dt>Started</dt><dd>{since(s.startedAt)}</dd>
             </dl>
-            <Button onClick={() => onOpenSession(id)}>Read the conversation</Button>
           </>
         )}
       </Plate>
-      <Plate className="cr-figure-messages" data-testid="messages-plate" title="Messages">
+      {(!ending || error || !!messages?.length) && <Plate className="cr-figure-messages" data-testid="messages-plate" title="Messages">
         {error && <p role="alert" className="cr-work-error">{error} <button type="button" className="cr-link" onClick={() => void load()}>Try again</button></p>}
         {!messages && !error && <p role="status" className="cr-cv-quiet">Loading…</p>}
         {messages?.length === 0 && <p className="cr-cv-quiet" data-testid="sessions-empty">This session has no messages yet.</p>}
@@ -255,9 +281,14 @@ function Detail({ id, listed, names, projectIds, onClose, onSelect, onOpenSessio
         )}
         {messages?.length === MESSAGE_LIMIT && <p className="cr-dec-note">These are the latest {MESSAGE_LIMIT} messages.</p>}
         {s && s.state !== 'ended' && <Write to={id} name={nameOf(s)} onSent={load} />}
-      </Plate>
+      </Plate>}
     </>
   );
+}
+
+function Points({ title, lines }: { title: string; lines: string[] }) {
+  if (lines.length === 0) return null;
+  return <div className="cr-live-points"><h3>{title}</h3><ul>{lines.map((l) => <li key={l}>{l}</li>)}</ul></div>;
 }
 
 function Write({ to, name, onSent }: { to: string; name: string; onSent: () => Promise<void> }) {

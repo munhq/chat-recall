@@ -24,7 +24,7 @@ import type {
 } from '../../types/memory.js';
 import type {
   StorageDriver, RawSessionArchive, TopicSessions, TeamTask, TeamTaskComment, TeamTaskCount, CreateTeamTaskInput, UpdateTeamTaskPatch,
-  LiveSession, LiveSessionUpdate, SessionMessage, SendSessionMessagesInput,
+  EndedSessionsQuery, LiveSession, LiveSessionUpdate, SessionMessage, SendSessionMessagesInput,
   CodeProjectSignals, ToolkitItemRow,
 } from './driver.js';
 import { EXPORT_PART_ROWS, type ExportPage, ITEM_ROW_BYTES, SessionOwnedElsewhereError, isFolderAddress, normalizeFolder, LIVE_SESSION_STALE_MS } from './driver.js';
@@ -899,6 +899,29 @@ export class PgStore implements StorageDriver {
       `SELECT ${PgStore.LIVE_SESSION_COLUMNS} FROM live_sessions s
         WHERE ${where.join(' AND ')} ORDER BY s.updated_at DESC LIMIT $${params.length}`, params);
     return rows.map((r) => this.rowToLiveSession(r));
+  }
+
+  async listEndedSessions(ownerSub: string, opts: EndedSessionsQuery): Promise<{ sessions: LiveSession[]; hasMore: boolean }> {
+    const params: unknown[] = [this.t, ownerSub];
+    const where = ['s.tenant=$1', 's.owner_sub=$2', `s.state='ended'`];
+    if (opts.sinceMs) { params.push(opts.sinceMs); where.push(`s.updated_at >= $${params.length}`); }
+    if (opts.project) {
+      // A hook reports `owner/repo`; the id of the same project is `git:host/owner/repo`.
+      params.push(opts.project);
+      const p = `$${params.length}::text`;
+      where.push(`(s.project = ${p} OR right(${p}, length(s.project) + 1) IN ('/' || s.project, ':' || s.project))`);
+    }
+    if (opts.tool === 'claude') where.push(`COALESCE(m.extra_json::jsonb->>'tool', 'claude') = 'claude'`);
+    else if (opts.tool) { params.push(opts.tool); where.push(`m.extra_json::jsonb->>'tool' = $${params.length}`); }
+    if (!opts.quiet) where.push(`(m.extra_json::jsonb->>'oneShot' IS DISTINCT FROM 'true' OR COALESCE(o.file_count, 0) > 0)`);
+    params.push(opts.limit + 1, opts.offset);
+    const rows = await this.q(
+      `SELECT ${PgStore.LIVE_SESSION_COLUMNS} FROM live_sessions s
+         JOIN memory_metadata m ON m.tenant = s.tenant AND m.id = s.session_id AND m.source_type = 'session'
+         LEFT JOIN session_outcome_cache o ON o.tenant = s.tenant AND o.session_id = s.session_id
+        WHERE ${where.join(' AND ')}
+        ORDER BY s.updated_at DESC, s.session_id LIMIT $${params.length - 1} OFFSET $${params.length}`, params);
+    return { sessions: rows.slice(0, opts.limit).map((r) => this.rowToLiveSession(r)), hasMore: rows.length > opts.limit };
   }
 
   async resolveLiveSessions(ownerSub: string, address: string): Promise<LiveSession[]> {

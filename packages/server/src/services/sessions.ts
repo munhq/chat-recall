@@ -423,6 +423,24 @@ export async function getSessionIndex(): Promise<SessionIndexEntry[]> {
   return out;
 }
 
+/** The entry of one stored session row. */
+export function indexEntryOf(r: MemoryMetadataRow): SessionIndexEntry {
+  let extra: Record<string, unknown> = {};
+  try { extra = r.extra_json ? JSON.parse(r.extra_json) : {}; } catch { /* a row without readable extras keeps its defaults */ }
+  return {
+    sessionId: r.id,
+    projectPath: r.project_path || '',
+    // The logical id in clear text, such as `git:github.com/me/repo`. The UI groups and
+    // displays by it: project_path can be a privacy hash on the hosted service.
+    projectId: r.project_id || '',
+    mtime: r.mtime || 0,
+    tool: (extra.tool as SessionIndexEntry['tool']) || 'claude',
+    filePath: r.file_path || undefined,
+    preIndexedFirstPrompt: r.content_preview || undefined,
+    oneShot: extra.oneShot === true || undefined,
+  };
+}
+
 /**
  * Hydrate a slice of the session index — only the requested rows get
  * firstPrompt + summary lookups. This is what makes pagination cheap:

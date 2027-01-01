@@ -156,6 +156,8 @@ export interface LiveSession {
   /** When a reboot or a crash stopped it; null while it runs and when the user ended it. */
   stoppedAt: number | null;
 }
+/** The part of the ended sessions that a page asks for. */
+export interface EndedSessionsQuery { project?: string; tool?: string; sinceMs?: number; quiet?: boolean; limit: number; offset: number }
 /** A write named a session id that another user's session already holds. */
 export class SessionOwnedElsewhereError extends Error {
   constructor(readonly sessionId: string) { super(`session ${sessionId} belongs to another user`); }
@@ -370,6 +372,12 @@ export interface StorageDriver {
    * after that time and that did not start again.
    */
   listLiveSessions(ownerSub: string, opts?: { parentSession?: string; includeEnded?: boolean; stoppedSince?: number; limit?: number }): Promise<LiveSession[]>;
+  /**
+   * The ended sessions that have a stored conversation, newest first. `project` is
+   * the repository name or the project id of the sessions. Without `quiet`, a
+   * session with one prompt and no changed file is left out: most are automated runs.
+   */
+  listEndedSessions(ownerSub: string, opts: EndedSessionsQuery): Promise<{ sessions: LiveSession[]; hasMore: boolean }>;
   /** The sessions an address names: an exact session id, else every non-ended session with that label. */
   resolveLiveSessions(ownerSub: string, address: string): Promise<LiveSession[]>;
   /** The id of a running session, other than `exceptSession`, that has this label. */

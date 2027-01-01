@@ -1220,6 +1220,8 @@ function AppInner() {
           {view === 'decisions' && <Decisions tree={projectTree} onOpenSession={handleMemorySessionClick} />}
           {view === 'sessions' && (
             <SessionsView
+              project={projectFilter ?? ''} tool={toolFilter === 'all' ? '' : toolFilter}
+              onProject={(id) => setProjectFilter(id || null)} onTool={(id) => setToolFilter(id || 'all')}
               tree={projectTree} onOpenSession={handleMemorySessionClick} onOpenTask={openTask} onConnect={() => setView('connect')}
               onOpenProject={(pid) => { setProjectFilter(pid); setToolFilter('all'); setView('projects'); }}
             />

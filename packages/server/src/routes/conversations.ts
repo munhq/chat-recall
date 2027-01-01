@@ -3,7 +3,7 @@
  */
 
 import express from 'express';
-import { getRecentSessions, getSessionPath, getSessionPaths, getRelatedItems, getSessionMetadata, getSessionIndex, hydrateSessions } from '../services/sessions.js';
+import { getRecentSessions, getSessionPath, getSessionPaths, getRelatedItems, getSessionMetadata, getSessionIndex, hydrateSessions, indexEntryOf } from '../services/sessions.js';
 import { isPersonMessage } from '@chat-recall/engine/core/claude-prompt-origin.js';
 import type { SessionIndexEntry } from '../services/sessions.js';
 import { getConversation, getOpenCodeConversation, getOpenCodeSubagents, getCodexConversation, getCodexSubagents, getSubagents } from '../services/parser.js';
@@ -330,24 +330,7 @@ router.get('/recent', async (req, res) => {
       }
 
       totalAfterFilter = total;
-      pageEntries = rows.map(r => {
-        let extra: Record<string, unknown> = {};
-        try { extra = r.extra_json ? JSON.parse(r.extra_json) : {}; } catch {}
-        const tool = (extra.tool as SessionIndexEntry['tool']) || 'claude';
-        return {
-          sessionId: r.id,
-          projectPath: r.project_path || '',
-          // Logical project id (cleartext, e.g. `git:github.com/me/repo`). The
-          // UI groups/displays by this — project_path may be a privacy hash on
-          // the SaaS, which would otherwise show users meaningless hashes.
-          projectId: r.project_id || '',
-          mtime: r.mtime || 0,
-          tool,
-          filePath: r.file_path || undefined,
-          preIndexedFirstPrompt: r.content_preview || undefined,
-          oneShot: extra.oneShot === true || undefined,
-        };
-      });
+      pageEntries = rows.map(indexEntryOf);
     } finally {
       await store.close();
     }

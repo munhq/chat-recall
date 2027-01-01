@@ -33,7 +33,7 @@ const OTHER_USER_SESSION = '22222222-0000-4000-8000-000000000001';
   const bob = as('bob');
 
   async function clean(): Promise<void> {
-    for (const t of ['session_messages', 'live_sessions', 'team_task_comments', 'team_tasks']) {
+    for (const t of ['session_messages', 'live_sessions', 'team_task_comments', 'team_tasks', 'session_outcome_cache', 'memory_metadata']) {
       await admin.query(`DELETE FROM ${t} WHERE tenant = $1`, [TENANT]);
     }
   }
@@ -647,5 +647,40 @@ const OTHER_USER_SESSION = '22222222-0000-4000-8000-000000000001';
     expect((await alice.post('/api/live-sessions/event', { sessionId: 'has space', event: 'Stop' })).status).toBe(400);
     expect((await alice.post('/api/live-sessions/register', { sessionId: PARENT, label: 'no spaces' })).status).toBe(400);
     expect((await alice.post('/api/live-sessions/messages', { to: 'children', body: 'x' })).status).toBe(400);
+  });
+
+  test('the ended list holds the conversations, and leaves out quiet runs and other people', async () => {
+    const id = (n: number) => `33333333-0000-4000-8000-00000000000${n}`;
+    const end = async (who: typeof alice, sessionId: string, project: string) => {
+      await who.post('/api/live-sessions/event', { sessionId, event: 'SessionStart', project, cwd: '/home/user/code/app' });
+      await who.post('/api/live-sessions/event', { sessionId, event: 'SessionEnd' });
+      await new Promise((done) => setTimeout(done, 3)); // each end has its own millisecond
+    };
+    const store = (sessionId: string, sub: string, extra: object, files: number) => Promise.all([
+      admin.query(
+        `INSERT INTO memory_metadata (tenant, id, source_type, title, project_id, project_path, content_preview, mtime, indexed_at, author_sub, extra_json)
+         VALUES ($1,$2,'session','t','git:example.com/acme/app','/home/user/code/app','Add retries',$3,1,$4,$5)`, [TENANT, sessionId, Date.now(), sub, JSON.stringify(extra)]),
+      admin.query(
+        `INSERT INTO session_outcome_cache (tenant, session_id, tool, status, reason, file_mtime, file_size, file_count, lines_added, classified_at)
+         VALUES ($1,$2,'claude','shipped','',1,1,$3,$3,1)`, [TENANT, sessionId, files]),
+    ]);
+    await end(alice, id(1), 'acme/app'); await store(id(1), 'alice', { tool: 'claude' }, 3);
+    await end(alice, id(2), 'acme/app'); await store(id(2), 'alice', { tool: 'claude', oneShot: true }, 0);
+    await end(alice, id(3), 'acme/app'); await store(id(3), 'alice', { tool: 'pi', oneShot: true }, 2);
+    await end(alice, id(4), 'acme/other'); await store(id(4), 'alice', {}, 1);
+    await end(alice, id(5), 'acme/app'); // no conversation synced
+    await end(bob, id(6), 'acme/app'); await store(id(6), 'bob', {}, 1);
+    const list = async (q = '') => (await alice.get(`/api/live-sessions/ended${q}`)).body;
+    const ids = async (q = '') => (await list(q)).sessions.map((x: { sessionId: string }) => x.sessionId);
+
+    expect(await ids()).toEqual([id(4), id(3), id(1)]);
+    expect(await ids('?project=git:example.com/acme/app')).toEqual([id(3), id(1)]);
+    expect(await ids('?project=acme/app&tool=claude')).toEqual([id(1)]);
+    expect(await ids('?project=acme/app&quiet=true')).toEqual([id(3), id(2), id(1)]);
+    expect(await list('?limit=1')).toMatchObject({ hasMore: true, sessions: [{ sessionId: id(4) }] });
+    expect(await ids('?limit=1&offset=2')).toEqual([id(1)]);
+    const [first] = (await list('?project=acme/app&tool=claude')).sessions;
+    expect(first.history).toMatchObject({ firstPrompt: 'Add retries', outcome: { files: 3, linesAdded: 3 } });
+    expect((await alice.get(`/api/live-sessions/${id(1)}`)).body.session.history.outcome.files).toBe(3);
   });
 });

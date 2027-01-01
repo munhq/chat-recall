@@ -2243,6 +2243,8 @@ export interface LiveSession {
   owes?: LiveAsk[];
   /** The board tasks in progress that name this session. */
   cards?: Array<{ id: string; title: string; status: string }>;
+  /** The stored conversation of an ended session. Null when the plan does not reach it or it did not sync. */
+  history?: SessionInfo | null;
 }
 
 /** One message in a session thread. The server returns both directions of the
@@ -2276,6 +2278,16 @@ export async function getLiveSessions(opts: { includeEnded?: boolean; limit?: nu
   if (!res.ok) await throwForResponse(res, 'Could not load the live sessions');
   const body = await res.json();
   return Array.isArray(body.sessions) ? body.sessions : [];
+}
+
+export interface EndedSessionsPage { sessions: LiveSession[]; hasMore: boolean; windowDays: number | null }
+
+/** The ended sessions with their conversation, newest first. */
+export async function getEndedSessions(opts: { project?: string; tool?: string; quiet?: boolean; offset?: number }): Promise<EndedSessionsPage> {
+  const res = await fetchWithTimeout(`${API_BASE}/live-sessions/ended${qs({ project: opts.project, tool: opts.tool, quiet: opts.quiet ? 'true' : undefined, offset: opts.offset || undefined })}`);
+  if (!res.ok) await throwForResponse(res, 'Could not load the ended sessions');
+  const body = await res.json();
+  return { sessions: body.sessions ?? [], hasMore: body.hasMore === true, windowDays: typeof body.window_days === 'number' ? body.window_days : null };
 }
 
 /** The sessions that a reboot or a crash stopped and nobody opened again. */

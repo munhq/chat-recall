@@ -1,7 +1,11 @@
 // The words and the order of the Live sessions page.
 import { resumeCommandFor } from '@chat-recall/engine/core/resume-command.js';
+import { bulletLines, splitSummary } from '@chat-recall/engine/mcp/resume-digest.js';
 import type { LiveAsk, LiveSession, SessionMessage } from '../services/api';
 import { TOOL_IDS, stripToolPrefix, toolFromSessionId, type ToolId } from '../services/tools';
+import { summaryTitle } from './clean';
+
+const plural = (n: number, one: string): string => `${n.toLocaleString()} ${n === 1 ? one : `${one}s`}`;
 
 export const STATE_WORD = {
   working: { label: 'Working', kind: 'ok' },
@@ -80,3 +84,66 @@ export function projectIdOf(project: string | null, ids: string[]): string | nul
 
 /** The server sends the newest first; people read a thread from its start. */
 export const oldestFirst = (messages: SessionMessage[]): SessionMessage[] => [...messages].reverse();
+
+/** True when a session is of the project of the filter: the same name, or an id that ends with the name. */
+export const inProject = (project: string | null, filter: string): boolean =>
+  !filter || (!!project && (project === filter || filter.endsWith(`/${project}`) || filter.endsWith(`:${project}`)));
+
+/** `git:github.com/acme/app` as `acme/app`; a folder keeps its path. */
+export const projectLabel = (id: string): string => id.replace(/^git:[^/]+\//, '').replace(/^(path|ws):/, '');
+
+export const endedAt = (s: LiveSession): number => s.stoppedAt ?? s.updatedAt;
+
+export interface Ending { title: string; left: string[]; done: string[]; reason: string | null; files: number; added: number; removed: number; commits: number; result: string | null }
+
+const NOTHING = /^(none|nothing|n\/a|no (remaining|open|outstanding|further|next)|not applicable)\b/i;
+
+/** What an ended session was for, what it did, and what it left open. */
+export function endingOf(s: LiveSession): Ending {
+  const h = s.history;
+  const parts = splitSummary(h?.summary ?? '');
+  const o = h?.outcome;
+  const task = s.cards?.[0]?.title;
+  const title = h?.userTitle || h?.toolTitle || summaryTitle(h?.summary, 140) || h?.firstPrompt || task || s.doing || nameOf(s);
+  return {
+    title: title.replace(/\s+/g, ' ').trim().slice(0, 140),
+    left: bulletLines(parts.remaining, 6, 260).filter((l) => !NOTHING.test(l)),
+    done: bulletLines(parts.done, 6, 260),
+    reason: s.stoppedAt ? 'Stopped by a reboot' : o?.status === 'interrupted' ? 'You stopped it'
+      : s.owes?.length ? 'Owes an answer' : s.cards?.length ? 'Task still open' : null,
+    files: o?.files ?? 0, added: o?.linesAdded ?? 0, removed: o?.linesRemoved ?? 0, commits: o?.commits ?? 0,
+    result: o?.commits ? plural(o.commits, 'commit') : o?.files ? 'No commit found' : null,
+  };
+}
+
+export interface EndedRow { session: LiveSession; ending: Ending; runs: number }
+export interface EndedGroup { label: string; rows: EndedRow[] }
+
+const DAY = 86_400_000;
+const PICK_UP_DAYS = 7;
+
+function dayLabel(at: number, now: number): string {
+  const start = (ms: number) => new Date(ms).setHours(0, 0, 0, 0);
+  const days = Math.round((start(now) - start(at)) / DAY);
+  if (days <= 0) return 'Today';
+  if (days === 1) return 'Yesterday';
+  return new Date(at).toLocaleDateString(undefined, days < 7 ? { weekday: 'long' } : { day: 'numeric', month: 'long', year: days > 300 ? 'numeric' : undefined });
+}
+
+/** The sessions that stopped in the middle first, then the rest by day. Equal titles of a project on one day are one row. */
+export function groupEnded(sessions: LiveSession[], now = Date.now()): EndedGroup[] {
+  const groups = new Map<string, EndedRow[]>([['Stopped in the middle', []]]);
+  const same = new Map<string, EndedRow>();
+  for (const session of [...sessions].sort((a, b) => endedAt(b) - endedAt(a))) {
+    const ending = endingOf(session);
+    const at = endedAt(session);
+    const label = ending.reason && now - at < PICK_UP_DAYS * DAY ? 'Stopped in the middle' : dayLabel(at, now);
+    const key = `${label}\n${session.project}\n${ending.title}`;
+    const first = same.get(key);
+    if (first) { first.runs += 1; continue; }
+    const row = { session, ending, runs: 1 };
+    same.set(key, row);
+    groups.set(label, [...(groups.get(label) ?? []), row]);
+  }
+  return [...groups].filter(([, rows]) => rows.length > 0).map(([label, rows]) => ({ label, rows }));
+}
