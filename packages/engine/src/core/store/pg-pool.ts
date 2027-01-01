@@ -500,6 +500,17 @@ export const CONCURRENT_INDEXES: ReadonlyArray<{ name: string; create: string; d
     create: 'CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_kgt_import_c ON kg_triples (tenant, subject COLLATE "C", predicate COLLATE "C", object COLLATE "C")',
     drops: ['idx_kgt_import_key'],
   },
+  {
+    // The important chunks of one project, for the wake-up of a session; see topImportantChunks in
+    // pg.ts. The included columns are those that the row policies and the filters read, so the
+    // search stays in the index and only the chunks of the answer are read from the table.
+    name: 'idx_chunks_important_project',
+    create: `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_chunks_important_project ON memory_chunks
+      (tenant, project_path, (COALESCE(NULLIF(substring(chunk_type FROM 'imp([0-9])'), '')::int, 0)) DESC, mtime DESC)
+      INCLUDE (source_type, chunk_id, item_id, author_sub, chunk_type)
+      WHERE COALESCE(NULLIF(substring(chunk_type FROM 'imp([0-9])'), '')::int, 0) >= 4`,
+    drops: [],
+  },
 ];
 
 /**

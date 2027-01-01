@@ -2788,22 +2788,40 @@ export class PgStore implements StorageDriver {
   }
 
   async topImportantChunks(opts: Args<'topImportantChunks'>[0] = {}): Promise<MemorySearchResult[]> {
-    const { limit = 10, minImportance = 4, projectIdFilter } = opts;
+    const { limit = 10, minImportance = 4, projectIdFilter, sourceTypes } = opts;
     // Select by the classifier's tag, not by keyword. `imp` is parsed out of
     // chunk_type ('…:decision:imp5') and used both to filter (>= minImportance)
     // and to order — so wake-up returns the genuinely highest-importance
     // memories, newest-first, regardless of what words they contain.
-    const { sourceTypes } = opts;
-    const params: unknown[] = [this.t, minImportance];
-    let where = `tenant=$1 AND COALESCE(NULLIF(substring(chunk_type from 'imp([0-9])'), '')::int, 0) >= $2`;
-    if (sourceTypes && sourceTypes.length > 0) { params.push(sourceTypes); where += ` AND source_type = ANY($${params.length})`; }
-    if (projectIdFilter) { params.push(`%${PgStore.likeLiteral(projectIdFilter)}%`); where += ` AND project_path ILIKE $${params.length}`; }
-    params.push(limit);
-    const sql = `SELECT chunk_id, item_id, source_type, title, text, chunk_type, project_path, file_path, mtime,
-                        COALESCE(NULLIF(substring(chunk_type from 'imp([0-9])'), '')::int, 0) AS imp
-                 FROM memory_chunks WHERE ${where}
-                 ORDER BY imp DESC, mtime DESC
-                 LIMIT $${params.length}`;
+    const importance = `COALESCE(NULLIF(substring(c.chunk_type from 'imp([0-9])'), '')::int, 0)`;
+    const params: unknown[] = [this.t, limit];
+    // The level is a literal: the planner takes the partial index
+    // idx_chunks_important_project only for a level that it can compare with 4.
+    const important = `c.tenant=$1 AND ${importance} >= ${Math.trunc(Number(minImportance)) || 0}`;
+    let ofSource = '';
+    if (sourceTypes && sourceTypes.length > 0) { params.push(sourceTypes); ofSource = ` AND c.source_type = ANY($${params.length})`; }
+    const newest = 'ORDER BY imp DESC, mtime DESC LIMIT $2';
+    const columns = `c.chunk_id, c.item_id, c.source_type, c.title, c.text, c.chunk_type, c.project_path, c.file_path, c.mtime, ${importance} AS imp`;
+    let sql = `SELECT ${columns} FROM memory_chunks c WHERE ${important}${ofSource} ${newest}`;
+    if (projectIdFilter) {
+      params.push(`%${PgStore.likeLiteral(projectIdFilter)}%`);
+      // The paths come one by one from the index, then the newest chunks of each path that
+      // matches. A filter on the rows read every chunk of the account: 3.1 s in the median (#95).
+      const nextPath = (after: string) =>
+        `SELECT c.project_path FROM memory_chunks c WHERE ${important}${after} ORDER BY c.project_path LIMIT 1`;
+      sql = `WITH RECURSIVE paths(path) AS (
+               (${nextPath('')})
+               UNION ALL
+               SELECT (${nextPath(' AND c.project_path > paths.path')}) FROM paths WHERE paths.path IS NOT NULL
+             )
+             SELECT ${columns}
+               FROM (SELECT found.* FROM paths CROSS JOIN LATERAL (
+                       SELECT c.chunk_id, ${importance} AS imp, c.mtime FROM memory_chunks c
+                        WHERE ${important} AND c.project_path = paths.path${ofSource} ${newest}) found
+                      WHERE paths.path ILIKE $${params.length} ${newest}) best
+               JOIN memory_chunks c ON c.tenant=$1 AND c.chunk_id=best.chunk_id
+              ORDER BY best.imp DESC, best.mtime DESC`;
+    }
     let rows: any[];
     try { rows = await this.qr(sql, params); }
     catch (e) { const { createLogger } = await import('../logger.js'); createLogger('pg').warn({ err: e }, 'topImportantChunks failed'); return []; }
