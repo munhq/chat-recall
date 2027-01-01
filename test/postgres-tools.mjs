@@ -18,10 +18,10 @@ const run = promisify(execFile);
 const MANIFESTS = fileURLToPath(new URL('./request-budget/tools/', import.meta.url));
 const FILES = ['package.json', 'package-lock.json'];
 
-/** A build for PostgreSQL 17, the version of the npm package. */
+/** A build for PostgreSQL 18, the version of the npm package. */
 const PGVECTOR = {
-  url: 'https://conda.anaconda.org/conda-forge/linux-64/pgvector-0.8.1-h64af21c_0.conda',
-  sha256: 'da420325f0f5b13cc20f33156dfc932a5c9fbbe326990f1721f9ff6566554aa6',
+  url: 'https://conda.anaconda.org/conda-forge/linux-64/pgvector-0.8.6-h1b92c21_0.conda',
+  sha256: 'c822d543da828d00f48fd67973a8661edcc67342ea7bda8aa51d7d05ee6f4395',
 };
 
 /** The key of the result: this script and the manifests. */
