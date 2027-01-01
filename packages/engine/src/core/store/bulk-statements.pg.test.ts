@@ -144,16 +144,22 @@ const opts = { backend: 'postgres', databaseUrl: PG_URL, tenant: T } as never;
     });
 
     test('ends a page at the limit of bytes and tells whether rows follow', async () => {
-      const first = await store.itemPage('plan', 0, 1);
-      expect(first.rows.map((r) => r.mtime)).toEqual([N]);
+      const lines = (parts: string[]) => parts.join('').split('\n').filter(Boolean).map((line) => JSON.parse(line));
+      const first = await store.exportPage('plan', null, 0, 1);
+      expect(lines(first.parts).map((r) => r.mtime)).toEqual([N]);
       expect(first.more).toBe(true);
       const seen: number[] = [];
       for (let more = true; more;) {
-        const page = await store.itemPage('plan', seen.length, 100_000);
-        seen.push(...page.rows.map((r) => r.mtime));
+        const page = await store.exportPage('plan', null, seen.length, 100_000);
+        seen.push(...lines(page.parts).map((r) => r.mtime));
         more = page.more;
       }
       expect(seen).toEqual(Array.from({ length: N }, (_, i) => N - i));
+      // Each line holds the columns and the values of `listItems`, in the same order.
+      const whole = await store.exportPage('plan', null, 0, 100_000_000);
+      expect(whole).toMatchObject({ written: N, rows: N, more: false });
+      const text = (await store.listItems('plan', N)).map((r) => JSON.stringify(r) + '\n').join('');
+      expect(whole.parts.join('')).toBe(text);
     });
   });
 

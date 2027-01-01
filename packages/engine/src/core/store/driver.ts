@@ -261,14 +261,19 @@ export interface CodeProjectSignals extends RecommendationEvidence {
   sessionIds: string[];
 }
 
-/** The bytes that `itemPage` counts for the short columns of a row. */
+/** One page of an export. */
+export interface ExportPage { parts: string[]; written: number; rows: number; more: boolean }
+/** The rows in one part of an export page. */
+export const EXPORT_PART_ROWS = 1000;
+
+/** The bytes that `exportPage` counts for the short columns of a row. */
 export const ITEM_ROW_BYTES = 400;
-/** The bytes of a row, as `itemPage` counts them. */
+/** The bytes of a row, as `exportPage` counts them. */
 export const itemBytes = (row: MemoryMetadataRow): number =>
   ITEM_ROW_BYTES + Buffer.byteLength(row.extra_json) + Buffer.byteLength(row.content_preview);
 
 /** A toolkit item with the short fields of its `extra_json`. */
-export type ItemHeadRow = Pick<MemoryMetadataRow, 'id' | 'title' | 'project_path' | 'extra_json'>;
+export type ItemHeadRow = Pick<MemoryMetadataRow, 'id' | 'source_type' | 'title' | 'project_path' | 'extra_json'>;
 
 export interface StorageDriver {
   // ── metadata / items ──
@@ -282,15 +287,17 @@ export interface StorageDriver {
   needsUpdate: AsyncMethod<MemoryStore['needsUpdate']>;
   listItems: AsyncMethod<MemoryStore['listItems']>;
   /**
-   * The rows of `listItems` from `offset`, up to about `maxBytes` of text and at
-   * least one row. `more` tells whether rows follow.
+   * The rows of `listItems` from `offset` as JSON, one row on each line, up to about
+   * `maxBytes` of text and at least one row. `parts` holds the lines of the project
+   * (null: of all projects), `written` counts them, and `rows` counts the rows read.
+   * `more` tells whether rows follow.
    */
-  itemPage(sourceType: SourceType, offset: number, maxBytes: number): Promise<{ rows: MemoryMetadataRow[]; more: boolean }>;
+  exportPage(sourceType: SourceType, projectId: string | null, offset: number, maxBytes: number): Promise<ExportPage>;
   /**
-   * The newest items of a toolkit type, in the order of `listItems`. Their `extra_json` holds
+   * The newest items of these toolkit types in one read, the newest first. Their `extra_json` holds
    * the name, the tool, the device and the flags of the item. It can hold more fields.
    */
-  listItemHeads(sourceType: SourceType, limit: number): Promise<ItemHeadRow[]>;
+  listItemHeads(sourceTypes: readonly SourceType[], limit: number): Promise<ItemHeadRow[]>;
   listItemsByProject: AsyncMethod<MemoryStore['listItemsByProject']>;
   listItemsByProjectId: AsyncMethod<MemoryStore['listItemsByProjectId']>;
   listAllProjectIdPaths: AsyncMethod<MemoryStore['listAllProjectIdPaths']>;

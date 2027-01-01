@@ -47,16 +47,21 @@ export class SqliteStore implements StorageDriver {
   }
   async needsUpdate(...a: Args<'needsUpdate'>) { return this.inner.needsUpdate(...a); }
   async listItems(...a: Args<'listItems'>) { return this.inner.listItems(...a); }
-  async listItemHeads(sourceType: SourceType, limit: number) {
-    return this.inner.listItems(sourceType, limit)
-      .map(({ id, title, project_path, extra_json }) => ({ id, title, project_path, extra_json }));
+  async listItemHeads(sourceTypes: readonly SourceType[], limit: number) {
+    return sourceTypes.flatMap((type) => this.inner.listItems(type, limit))
+      .sort((a, b) => b.mtime - a.mtime).slice(0, limit)
+      .map(({ id, source_type, title, project_path, extra_json }) => ({ id, source_type, title, project_path, extra_json }));
   }
-  async itemPage(sourceType: SourceType, offset: number, maxBytes: number) {
+  async exportPage(sourceType: SourceType, projectId: string | null, offset: number, maxBytes: number) {
     const found = this.inner.listItems(sourceType, 1_001, offset);
     let bytes = 0;
     const end = found.slice(0, 1_000).findIndex((row) => (bytes += itemBytes(row)) >= maxBytes);
     const rows = found.slice(0, end < 0 ? 1_000 : end + 1);
-    return { rows, more: rows.length < found.length };
+    const wanted = rows.filter((row) => projectId === null || row.project_id === projectId);
+    return {
+      parts: wanted.length > 0 ? [wanted.map((row) => JSON.stringify(row) + '\n').join('')] : [],
+      written: wanted.length, rows: rows.length, more: rows.length < found.length,
+    };
   }
   async listItemsByProject(...a: Args<'listItemsByProject'>) { return this.inner.listItemsByProject(...a); }
   async listItemsByProjectId(...a: Args<'listItemsByProjectId'>) { return this.inner.listItemsByProjectId(...a); }

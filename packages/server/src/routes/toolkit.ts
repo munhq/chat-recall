@@ -48,15 +48,15 @@ router.get('/status', async (_req, res) => {
   const store = await createStore();
   try {
     const out: Record<string, Record<string, number>> = {};
-    for (const t of VALID_TOOLKIT_TYPES) {
-      out[t] = Object.fromEntries(TARGET_TOOLS.map((tool) => [tool, 0]));
-      // The tool of the newest 5,000 items. Their texts stay in the database.
-      const items = await listItemHeadsPaged(store, storeTypeFor(t), { cap: 5000, context: 'toolkit-status' });
-      for (const it of items) {
-        let tool = 'claude';
-        try { tool = JSON.parse(it.extra_json || '{}').tool || 'claude'; } catch {}
-        if (tool in out[t]) out[t][tool]++;
-      }
+    const typeOf = new Map(VALID_TOOLKIT_TYPES.map((t) => [storeTypeFor(t) as string, t]));
+    for (const t of VALID_TOOLKIT_TYPES) out[t] = Object.fromEntries(TARGET_TOOLS.map((tool) => [tool, 0]));
+    // The tool of the newest 35,000 items, in one read. Their texts stay in the database.
+    const items = await listItemHeadsPaged(store, VALID_TOOLKIT_TYPES.map(storeTypeFor), { cap: 35_000, context: 'toolkit-status' });
+    for (const it of items) {
+      const counts = out[typeOf.get(it.source_type)!];
+      let tool = 'claude';
+      try { tool = JSON.parse(it.extra_json || '{}').tool || 'claude'; } catch {}
+      if (tool in counts) counts[tool]++;
     }
     res.json({ counts: out });
   } catch (error) {
@@ -240,6 +240,11 @@ router.get('/matrix', async (_req, res) => {
       // ignore control plane errors
     }
 
+    // One read gives the items of the four types. A read for each type sent its own transaction.
+    const headTypes = types.filter((t) => t !== 'instructions').map(storeTypeFor);
+    const heads = await listItemHeadsPaged(store, headTypes, { cap: 80_000, context: 'toolkit-matrix' });
+    const headsOf = new Map<string, typeof heads>(headTypes.map((type) => [type, []]));
+    for (const row of heads) headsOf.get(row.source_type)?.push(row);
     for (const type of types) {
       // For instructions, the cross-device matrix tracks user-global files
       // (project_id = '' — ~/.claude/CLAUDE.md, ~/.gemini/GEMINI.md, ~/.codex/AGENTS.md, ...),
@@ -247,7 +252,7 @@ router.get('/matrix', async (_req, res) => {
       // hits idx_mm_project_overview directly and keeps the matrix query bounded.
       const rows = type === 'instructions'
         ? await store.listItemsByProjectId('claude_md', '', 500)
-        : await listItemHeadsPaged(store, storeTypeFor(type), { cap: 20_000, context: 'toolkit-matrix' });
+        : headsOf.get(storeTypeFor(type)) ?? [];
       for (const row of rows) {
         let extra: any = {};
         try { extra = JSON.parse(row.extra_json || '{}'); } catch { /* skip */ }

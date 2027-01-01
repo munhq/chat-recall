@@ -190,18 +190,21 @@ function behaviorSuite(label: string, setup: () => Promise<Harness>) {
       expect(await store.kvGet('scope', 'k')).toBeNull();
     });
 
-    test('itemPage gives the rows of listItems in pages', async () => {
+    test('exportPage gives the rows of listItems in pages', async () => {
       for (let i = 1; i <= 5; i++) await store.setItem({ ...item(`page-${i}`), mtime: i });
       const all = await store.listItems('plan', 100);
       const seen: typeof all = [];
       for (let more = true; more;) {
-        const page = await store.itemPage('plan', seen.length, 1_000);
-        expect(page.rows.length).toBeGreaterThan(0);
-        expect(page.rows.length).toBeLessThan(5);
-        seen.push(...page.rows);
+        const page = await store.exportPage('plan', null, seen.length, 1_000);
+        expect(page.rows).toBeGreaterThan(0);
+        expect(page.rows).toBeLessThan(5);
+        expect(page.written).toBe(page.rows);
+        seen.push(...page.parts.join('').trimEnd().split('\n').map((line) => JSON.parse(line)));
         more = page.more;
       }
       expect(seen.map((r) => r.id)).toEqual(all.map((r) => r.id));
+      // A project with no row gives no line, and the rows that it read still count for the next offset.
+      expect(await store.exportPage('plan', 'git:example.com/acme/none', 0, 1_000_000)).toEqual({ parts: [], written: 0, rows: 5, more: false });
     });
 
     test('listItems / getStats / clear / delete / updateProjectPath / querySessionIndex', async () => {

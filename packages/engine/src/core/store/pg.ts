@@ -27,7 +27,7 @@ import type {
   LiveSession, LiveSessionUpdate, SessionMessage, SendSessionMessagesInput,
   CodeProjectSignals, ItemHeadRow,
 } from './driver.js';
-import { ITEM_ROW_BYTES, itemBytes, SessionOwnedElsewhereError, isFolderAddress, normalizeFolder, LIVE_SESSION_STALE_MS } from './driver.js';
+import { EXPORT_PART_ROWS, type ExportPage, ITEM_ROW_BYTES, SessionOwnedElsewhereError, isFolderAddress, normalizeFolder, LIVE_SESSION_STALE_MS } from './driver.js';
 import { findingsEvidence, hotspotsEvidence, storedEvidence, type StoredEvidence } from '../code/recommendations.js';
 import type { CodeMap } from '../../types/code-intel.js';
 import { isPresenceSession, isMessageKind, DEFAULT_MESSAGE_KIND } from '../session-messages.js';
@@ -103,7 +103,7 @@ const ITEM_COLUMNS: WideColumns = {
   id: 'text', source_type: 'text', title: 'text', project_path: 'text', project_id: 'text',
   content_preview: 'text', file_path: 'text', mtime: 'number', indexed_at: 'number', extra_json: 'text',
 };
-const ITEM_HEAD_COLUMNS: WideColumns = { id: 'text', title: 'text', project_path: 'text', extra_json: 'text' };
+const ITEM_HEAD_COLUMNS: WideColumns = { id: 'text', source_type: 'text', title: 'text', project_path: 'text', extra_json: 'text' };
 /** The columns that `rowToTeamTask` reads. */
 const TASK_COLUMNS: WideColumns = {
   id: 'text', project_id: 'text', title: 'text', description: 'text', status: 'text', assignee_sub: 'text',
@@ -503,23 +503,34 @@ export class PgStore implements StorageDriver {
     return read(`SELECT ${PgStore.COLS} FROM memory_metadata WHERE tenant=$1 AND source_type=$2 ORDER BY mtime DESC LIMIT $3 OFFSET $4`, [this.t, sourceType, limit, offset]);
   }
 
-  async listItemHeads(sourceType: SourceType, limit: number): Promise<ItemHeadRow[]> {
+  async listItemHeads(sourceTypes: readonly SourceType[], limit: number): Promise<ItemHeadRow[]> {
     return this.qrWide(
-      `SELECT id, title, project_path, CASE WHEN extra_head_at = indexed_at THEN extra_head ELSE extra_json END AS extra_json
-         FROM memory_metadata WHERE tenant=$1 AND source_type=$2 ORDER BY mtime DESC LIMIT $3`,
-      [this.t, sourceType, limit], ITEM_HEAD_COLUMNS) as Promise<ItemHeadRow[]>;
+      `SELECT id, source_type, title, project_path, CASE WHEN extra_head_at = indexed_at THEN extra_head ELSE extra_json END AS extra_json
+         FROM memory_metadata WHERE tenant=$1 AND source_type = ANY($2) ORDER BY mtime DESC LIMIT $3`,
+      [this.t, [...sourceTypes], limit], ITEM_HEAD_COLUMNS) as Promise<ItemHeadRow[]>;
   }
 
-  async itemPage(sourceType: SourceType, offset: number, maxBytes: number): Promise<{ rows: MemoryMetadataRow[]; more: boolean }> {
+  async exportPage(sourceType: SourceType, projectId: string | null, offset: number, maxBytes: number): Promise<ExportPage> {
+    // PostgreSQL writes the JSON of each row, so the server passes the text on and parses no row.
     // `upto` is the text up to and with a row, so a page always holds its first row.
-    const rows: MemoryMetadataRow[] = await this.qrWide(
-      `SELECT ${PgStore.COLS}
-         FROM (SELECT i.*, sum(bytes) OVER (ROWS UNBOUNDED PRECEDING) AS upto
+    const parts: Array<{ text: string | null; written: number; rows: number; bytes: number }> = await this.qr(
+      `SELECT string_agg(row_to_json((SELECT r FROM (SELECT ${PgStore.COLS}) r))::text || E'\\n', '' ORDER BY place)
+                FILTER (WHERE $5::text IS NULL OR project_id = $5::text) AS text,
+              count(*) FILTER (WHERE $5::text IS NULL OR project_id = $5::text)::int AS written,
+              count(*)::int AS rows, sum(bytes)::float8 AS bytes
+         FROM (SELECT i.*, sum(bytes) OVER (ROWS UNBOUNDED PRECEDING) AS upto, row_number() OVER (ROWS UNBOUNDED PRECEDING) - 1 AS place
                  FROM (SELECT ${PgStore.COLS}, ${ITEM_ROW_BYTES} + octet_length(extra_json) + octet_length(content_preview) AS bytes
                          FROM memory_metadata WHERE tenant=$1 AND source_type=$2 ORDER BY mtime DESC OFFSET $3) i) sized
-        WHERE upto - bytes < $4`, [this.t, sourceType, offset, maxBytes], ITEM_COLUMNS);
-    // The read ended at the limit, or at the last row.
-    return { rows, more: rows.reduce((bytes, row) => bytes + itemBytes(row), 0) >= maxBytes };
+        WHERE upto - bytes < $4 GROUP BY place / ${EXPORT_PART_ROWS} ORDER BY place / ${EXPORT_PART_ROWS}`,
+      [this.t, sourceType, offset, maxBytes, projectId]);
+    const total = (key: 'written' | 'rows' | 'bytes') => parts.reduce((sum, part) => sum + Number(part[key]), 0);
+    return {
+      parts: parts.flatMap((part) => (part.text ? [part.text] : [])),
+      written: total('written'),
+      rows: total('rows'),
+      // The read ended at the limit, or at the last row.
+      more: total('bytes') >= maxBytes,
+    };
   }
 
   async listItemsByProject(sourceType: SourceType, projectPath: string, limit = 10): Promise<MemoryMetadataRow[]> {
@@ -3232,10 +3243,12 @@ export class PgStore implements StorageDriver {
     }
     return 'stored';
   }
-  /** Every read skips such a row, so the session keeps all that it had. The write has no viewer, as in storeRaw. */
+  /**
+   * Every read skips such a row, so the session keeps all that it had. The row is visible through its session, so the
+   * caller writes the session first. One statement: a change of the viewer adds two (issue #123).
+   */
   async dropEmptyArchiveRows(sessionIds: string[]): Promise<void> {
-    await runUnrestricted(() => this.q(
-      `DELETE FROM raw_sessions WHERE tenant=$1 AND session_id = ANY($2) AND NOT ${HAS_ARCHIVE}`, [this.t, sessionIds]));
+    await this.q(`DELETE FROM raw_sessions WHERE tenant=$1 AND session_id = ANY($2) AND NOT ${HAS_ARCHIVE}`, [this.t, sessionIds]);
   }
   /** A repaired copy over the row it was read from; see memory-store.ts. */
   async replaceRawSession(sessionId: string, read: { size: number; mtime: number }, gz: Buffer, uncompressedSize: number): Promise<boolean> {

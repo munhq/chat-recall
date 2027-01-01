@@ -1158,7 +1158,6 @@ router.post('/', async (req, res) => {
           const withoutArchive = conversations
             .filter((c) => c.session_id && !c.append && !c.raw_key && !c.raw_b64 && !deadSet.has(c.session_id) && !priorArchive.has(c.session_id))
             .map((c) => c.session_id);
-          if (withoutArchive.length > 0) await store.dropEmptyArchiveRows?.(withoutArchive);
           ingestStage('after loop', agent.tenant);
 
           // Non-session source items (plan/task/claude_md/skill/…): metadata
@@ -1361,6 +1360,8 @@ router.post('/', async (req, res) => {
             links: linkBatch,
             ...sideBatch,
           }, metaCache, { outcomes: () => createOutcomeCache(), knowledgeGraph: () => createKnowledgeGraph() });
+          // The session rows are written, so the viewer of this request sees the archive rows of its sessions.
+          if (withoutArchive.length > 0) await store.dropEmptyArchiveRows?.(withoutArchive);
           ingestStage('after write', agent.tenant);
           chunks += written.chunks;
           find += written.findings;

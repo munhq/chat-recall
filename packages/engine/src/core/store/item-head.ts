@@ -32,10 +32,16 @@ export function itemHead(sourceType: string, extra: Record<string, unknown> | nu
 /** The items that one transaction of `fillItemHeads` reads. Their texts are in memory together. */
 const FILL_ROWS = 50;
 
+/**
+ * A shorter text is in the row itself, so a read of it costs no more than a read of the head.
+ * The fill leaves such a row, which saves one update for each of them.
+ */
+const HEAD_MIN_BYTES = 1000;
+
 interface FillPlace { source_type: string; id: string }
 
 /**
- * Write the head of each toolkit item that has no valid one, and return how many it wrote.
+ * Write the head of each toolkit item with a long text that has no valid one, and return how many it wrote.
  * The rows of an earlier version have none, and a sync leaves an unchanged row as it is.
  */
 export async function fillItemHeads(pool: any, signal?: AbortSignal): Promise<number> {
@@ -65,7 +71,7 @@ async function fillRows(client: any, tenant: string, after: FillPlace): Promise<
   const { rows } = await client.query(
     `SELECT id, source_type, extra_json FROM memory_metadata
       WHERE tenant=$1 AND source_type = ANY($2) AND extra_head_at IS DISTINCT FROM indexed_at
-        AND (source_type, id) > ($3, $4)
+        AND (source_type, id) > ($3, $4) AND octet_length(extra_json) >= ${HEAD_MIN_BYTES}
       ORDER BY source_type, id LIMIT $5 FOR UPDATE SKIP LOCKED`,
     [tenant, HEAD_SOURCE_TYPES, after.source_type, after.id, FILL_ROWS]);
   if (rows.length === 0) return [];

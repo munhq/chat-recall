@@ -25,13 +25,13 @@
  */
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
-import { createGzip } from 'node:zlib';
 import express from 'express';
 import {
   getRetentionDays, setRetentionDays, parseRetentionDays, countOlderThan,
   MIN_RETENTION_DAYS, MAX_RETENTION_DAYS, RETENTION_WARNING,
 } from '../services/retention.js';
 import { createStore } from '../imports.js';
+import { gzipParts } from '../util/gzip-parts.js';
 import { noteStorageWiped } from '../util/billing.js';
 import { createLogger } from '@chat-recall/engine/core/logger.js';
 
@@ -47,15 +47,6 @@ const DELETE_ALL_PHRASE = 'delete everything';
  * 10,000 sessions in pages of 200 took 215 statements and 807 ms.
  */
 const EXPORT_PAGE_BYTES = 8 * 1024 * 1024;
-
-/**
- * The size of one step of the export: the rows of one write, and the bytes of one
- * compressed piece. Each step waits for one turn of the event loop, so a busy
- * server adds time for each step. 10,000 sessions in 149 pieces took 258 ms on a
- * busy event loop, and 124 ms in 17 pieces.
- */
-const EXPORT_PART_ROWS = 1000;
-const EXPORT_GZIP_CHUNK_BYTES = 256 * 1024;
 
 /**
  * Stream the caller's sessions as NDJSON — one JSON object per line.
@@ -74,13 +65,10 @@ router.get('/export', async (req, res) => {
   async function* lines(): AsyncGenerator<string> {
     try {
       for (let offset = 0, more = true; more;) {
-        const page = await store.itemPage('session', offset, EXPORT_PAGE_BYTES);
-        for (let i = 0; i < page.rows.length; i += EXPORT_PART_ROWS) {
-          const part = page.rows.slice(i, i + EXPORT_PART_ROWS).filter((row) => !project || row.project_id === project);
-          written += part.length;
-          if (part.length) yield part.map((row) => JSON.stringify(row) + '\n').join('');
-        }
-        offset += page.rows.length;
+        const page = await store.exportPage('session', project, offset, EXPORT_PAGE_BYTES);
+        yield* page.parts;
+        written += page.written;
+        offset += page.rows;
         more = page.more;
       }
       log.info({ written, project }, 'data export');
@@ -93,14 +81,11 @@ router.get('/export', async (req, res) => {
     }
   }
   try {
-    // The next part waits until the client took the parts before it.
-    const source = Readable.from(lines(), { highWaterMark: 1 });
     res.vary('accept-encoding');
-    if (req.acceptsEncodings('gzip')) {
-      res.setHeader('content-encoding', 'gzip');
-      // Level 1: the text of 10,000 sessions is about 5 MB, and the answer has to be fast.
-      await pipeline(source, createGzip({ level: 1, chunkSize: EXPORT_GZIP_CHUNK_BYTES }), res);
-    } else await pipeline(source, res);
+    const zip = Boolean(req.acceptsEncodings('gzip'));
+    if (zip) res.setHeader('content-encoding', 'gzip');
+    // The next part waits until the client took the parts before it.
+    await pipeline(Readable.from(zip ? gzipParts(lines()) : lines(), { highWaterMark: 1 }), res);
   } catch (e) {
     log.info({ err: (e as Error).message, written }, 'the client closed the export');
   } finally {

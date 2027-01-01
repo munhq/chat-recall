@@ -50,16 +50,16 @@ export async function listItemsPaged(
   return atCap(await store.listItems(type, cap + 1, 0, sinceMs), type, cap, context);
 }
 
-/** `listItemsPaged` for a caller that needs the name, the tool and the device of each toolkit item. */
+/** `listItemsPaged` for a caller that needs the name, the tool and the device of each item of some toolkit types. */
 export async function listItemHeadsPaged(
   store: Pick<StorageDriver, 'listItemHeads'>,
-  type: SourceType,
+  types: readonly SourceType[],
   { cap, context }: Omit<ListItemsPagedOpts, 'sinceMs'>,
 ): Promise<ItemHeadRow[]> {
-  return atCap(await store.listItemHeads(type, cap + 1), type, cap, context);
+  return atCap(await store.listItemHeads(types, cap + 1), types.join(','), cap, context);
 }
 
-function atCap<T>(rows: T[], type: SourceType, cap: number, context?: string): T[] {
+function atCap<T>(rows: T[], type: string, cap: number, context?: string): T[] {
   if (rows.length <= cap) return rows;
   log.warn(
     { type, cap, context: context ?? null },

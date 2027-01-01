@@ -116,7 +116,7 @@ interface Sent { sql: string; params: unknown[] }
   });
 
   test('a row of an earlier version is read from its text, and the fill writes its head', async () => {
-    const extra = JSON.stringify({ tool: 'codex', skillName: 's2', syncedDeviceId: 'dev-3', body: 'text' });
+    const extra = JSON.stringify({ tool: 'codex', skillName: 's2', syncedDeviceId: 'dev-3', body: 'text'.repeat(500) });
     await sql(`UPDATE memory_metadata SET extra_json=$2, indexed_at=indexed_at+1 WHERE tenant=$1 AND id='claude_skill_s2'`, [extra]);
     await sql(`UPDATE memory_metadata SET extra_head=NULL, extra_head_at=NULL WHERE tenant=$1 AND id='claude_skill_s3'`);
     const before = (await get('/api/toolkit/matrix')).body.skill;
@@ -132,6 +132,13 @@ interface Sent { sql: string; params: unknown[] }
     ]);
     expect((await get('/api/toolkit/matrix')).body.skill).toEqual(before);
     expect(await job('item-heads', () => fillToolkitHeads())).toBe(0);
+  });
+
+  test('the fill leaves a row with a short text, and the matrix reads that text', async () => {
+    const extra = JSON.stringify({ tool: 'codex', skillName: 's4', syncedDeviceId: 'dev-4' });
+    await sql(`UPDATE memory_metadata SET extra_json=$2, extra_head=NULL, extra_head_at=NULL WHERE tenant=$1 AND id='claude_skill_s4'`, [extra]);
+    expect(await job('item-heads', () => fillToolkitHeads())).toBe(0);
+    expect((await get('/api/toolkit/matrix')).body.skill.s4).toEqual({ 'dev-4:codex': 'claude_skill_s4' });
   });
 
   test('a head holds the name field of each type of the matrix', () => {

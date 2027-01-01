@@ -27,7 +27,11 @@ vi.mock('../imports.js', () => ({
       return state.rows.slice(offset, offset + limit);
     },
     // Two rows in a page, so an export of three rows reads a second page.
-    itemPage: async (_type: string, offset: number) => ({ rows: state.rows.slice(offset, offset + 2), more: state.rows.length > offset + 2 }),
+    exportPage: async (_type: string, projectId: string | null, offset: number) => {
+      const rows = state.rows.slice(offset, offset + 2);
+      const wanted = rows.filter((r) => projectId === null || r.project_id === projectId);
+      return { parts: wanted.map((r) => JSON.stringify(r) + '\n'), written: wanted.length, rows: rows.length, more: state.rows.length > offset + 2 };
+    },
     purgeSession: async (id: string) => {
       state.purged.push(id);
       state.rows = state.rows.filter((r) => r.id !== id);
