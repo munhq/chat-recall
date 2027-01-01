@@ -4,7 +4,9 @@
  *
  * The accounts and the messages come from Postgres. The events of the collectors come from ClickHouse. Its table
  * `events` holds the events of other writers too, so each query keeps the ids that begin with `client_events-`. The
- * time of an event is the property `ts`; `event_time` only limits the months that ClickHouse reads.
+ * time of an event is `event_time`, which `storedTime` makes from its property `ts`. A query finds its rows with the
+ * columns of the sorting key, and it reads the JSON of these rows only: on 2027-01-01 the JSON of 90 days took more
+ * than the 10 s of a query.
  */
 import { openPgPoolRo } from '@chat-recall/engine/core/store/pg-pool.js';
 import type { ReportAnswers } from '@munhq/product-kit/report';
@@ -13,25 +15,30 @@ import { clickhouseRows, eventStore, EVENT_ID_PREFIX, MAX_TS } from './client-ev
 const MESSAGE_CHARS = 500;
 /** The newest events of each workspace and kind that an answer holds. A heartbeat arrives every few minutes. */
 export const EVENTS_PER_KIND = 200;
+/** The newest events of each workspace and kind that name the last tool and the last operating system. */
+const CLIENT_EVENTS = 20;
 /** The window when the caller gives no `since`. */
 const DEFAULT_WINDOW_MS = 2 * 86_400_000;
 
 const OURS = `startsWith(event_id, '${EVENT_ID_PREFIX}')`;
-const TS = `JSONExtractInt(properties, 'ts')`;
+const AT = 'toUnixTimestamp64Milli(toDateTime64(event_time, 3))';
+const KEY = 'name, event_time, event_id';
 const text = (name: string): string => `JSONExtractString(properties, '${name}')`;
-const SINCE = `${OURS} AND event_time >= fromUnixTimestamp64Milli({since:Int64}) AND ${TS} >= {since:Int64}`;
+const SINCE = `${OURS} AND event_time >= fromUnixTimestamp64Milli({since:Int64})`;
 
 const iso = (ms: unknown): string => new Date(Number(ms)).toISOString();
 const isoOrNull = (ms: unknown): string | null => (ms === null || ms === undefined ? null : iso(ms));
 const orNull = (value: unknown): string | null => (value === null || value === undefined || value === '' ? null : String(value));
 const sinceOf = (since: Date | null): number => since?.getTime() ?? Date.now() - DEFAULT_WINDOW_MS;
 
-/** The last tool and the last operating system of each workspace. */
+/** The last tool and the last operating system of each workspace, from its newest events of each kind. */
 async function lastClients(): Promise<Map<string, { tool: string; os: string }>> {
   if (!eventStore()) return new Map();
   const rows = await clickhouseRows(`
     SELECT user_id AS account, argMaxIf(tool, at, tool <> '') AS lastTool, argMaxIf(os, at, os <> '') AS lastOs
-      FROM (SELECT user_id, ${TS} AS at, ${text('tool')} AS tool, ${text('os')} AS os FROM events WHERE ${OURS})
+      FROM (SELECT user_id, ${AT} AS at, ${text('tool')} AS tool, ${text('os')} AS os FROM events
+             WHERE (${KEY}) IN (
+               SELECT ${KEY} FROM events WHERE ${OURS} ORDER BY event_time DESC LIMIT ${CLIENT_EVENTS} BY user_id, name))
      GROUP BY account`);
   return new Map(rows.map((r) => [String(r.account), { tool: String(r.lastTool), os: String(r.lastOs) }]));
 }
@@ -96,16 +103,19 @@ function eventCursor(after: string): [at: number, id: string] {
 const events: NonNullable<ReportAnswers['events']> = async ({ after, limit, since }) => {
   const [at, id] = eventCursor(after);
   const rows = await clickhouseRows(`
-    SELECT * FROM (
-      SELECT substring(event_id, ${EVENT_ID_PREFIX.length + 1}) AS id, user_id AS account, ${TS} AS at, name AS kind,
-             ${text('tool')} AS tool, ${text('cli_version')} AS version, ${text('os')} AS os,
-             substringUTF8(${text('message')}, 1, ${MESSAGE_CHARS}) AS message
-        FROM events WHERE ${SINCE}
-       ORDER BY at DESC, id DESC
-       LIMIT ${EVENTS_PER_KIND} BY account, kind)
-     WHERE (at, id) < ({at:Int64}, {id:String})
-     ORDER BY at DESC, id DESC
-     LIMIT {limit:UInt32}`, { since: sinceOf(since), at, id, limit: limit + 1 });
+    SELECT substring(event_id, ${EVENT_ID_PREFIX.length + 1}) AS id, user_id AS account, ${AT} AS at, name AS kind,
+           ${text('tool')} AS tool, ${text('cli_version')} AS version, ${text('os')} AS os,
+           substringUTF8(${text('message')}, 1, ${MESSAGE_CHARS}) AS message
+      FROM events
+     WHERE ${SINCE} AND (${KEY}) IN (
+       SELECT ${KEY} FROM (
+         SELECT ${KEY}, user_id FROM events WHERE ${SINCE}
+          ORDER BY event_time DESC, event_id DESC
+          LIMIT ${EVENTS_PER_KIND} BY user_id, name)
+        WHERE (${AT}, substring(event_id, ${EVENT_ID_PREFIX.length + 1})) < ({at:Int64}, {id:String})
+        ORDER BY event_time DESC, event_id DESC
+        LIMIT {limit:UInt32})
+     ORDER BY at DESC, id DESC`, { since: sinceOf(since), at, id, limit: limit + 1 });
   const page = rows.slice(0, limit);
   const last = page.at(-1);
   return {
@@ -121,7 +131,7 @@ const events: NonNullable<ReportAnswers['events']> = async ({ after, limit, sinc
 const eventTotals: NonNullable<ReportAnswers['event-totals']> = async ({ after, limit, since }) => {
   const [, day = '', kind = ''] = /^(\d{4}-\d{2}-\d{2}):(.{1,200})$/.exec(after) ?? [];
   const rows = await clickhouseRows(`
-    SELECT toString(toDate(fromUnixTimestamp64Milli(${TS}, 'UTC'))) AS day, toString(name) AS kind, count() AS n
+    SELECT toString(toDate(event_time, 'UTC')) AS day, toString(name) AS kind, count() AS n
       FROM events WHERE ${SINCE}
      GROUP BY day, kind
     HAVING (day, kind) > ({day:String}, {kind:String})
