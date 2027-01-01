@@ -282,7 +282,17 @@ export interface GenerateMissingOptions {
   signal?: AbortSignal;
   /** The leases of the replicas. Default: Redis, or locks of Postgres when there is no Redis. */
   leases?: Leases;
+  /** The pause between two repairs of the 'too_short' marks of a tenant. Default: REPAIR_EVERY_MS. */
+  repairEveryMs?: number;
 }
+
+/**
+ * The pause between two repairs of the 'too_short' marks of a tenant, in each worker.
+ * The repair reads the metadata of every session with that mark. In each sweep, on 2027-01-01,
+ * it made the claim take 50 ms and run 1,200 times an hour. A new process repairs in its first sweep.
+ */
+export const REPAIR_EVERY_MS = 10 * 60 * 1000;
+const repairedAt = new Map<string, number>();
 
 /**
  * Generate summaries for indexed sessions that don't have one yet.
@@ -445,6 +455,14 @@ export async function generateMissingSummaries(
   // The sessions that another replica holds, found in this sweep. The next claim
   // leaves them out, so it reads the sessions behind them.
   const elsewhere = new Set<string>();
+  const repair = now - (repairedAt.get(tenant) ?? 0) >= (opts.repairEveryMs ?? REPAIR_EVERY_MS);
+  // Without the repair, the claim reads only idx_session_metadata_pending.
+  const claimable = repair
+    ? `(sm.summary = ''
+                OR (sm.summary_source = 'too_short'
+                    AND (COALESCE(NULLIF(mm.extra_json::jsonb ->> 'messageCount', '')::int, 999) > $7
+                      OR COALESCE(NULLIF(mm.extra_json::jsonb ->> 'outputTokens', '')::bigint, 0) >= $8)))`
+    : `sm.summary = ''`;
   while (totalSeen < TICK_CAP && !budgetExhausted && !stopped && !opts.signal?.aborted) {
     // (1) CLAIM (short tx) — resolve trivial inline, lease the real ones.
     let claim: { real: string[]; seen: number };
@@ -465,7 +483,7 @@ export async function generateMissingSummaries(
         // stamped 'too_short' that no longer satisfy the trivial rule (e.g. the
         // rule gained the output-tokens dimension, or metadata was re-synced
         // with real counts). (b) makes misclassifications self-heal on the next
-        // sweep — no one-off backfill scripts, ever.
+        // repair (REPAIR_EVERY_MS) — no one-off backfill scripts, ever.
         const rows: any[] = (await client.query(
           `SELECT sm.session_id,
                   COALESCE(NULLIF(mm.extra_json::jsonb ->> 'messageCount', '')::int, 999) AS msg_count,
@@ -475,10 +493,7 @@ export async function generateMissingSummaries(
                ON mm.tenant = sm.tenant AND mm.id = sm.session_id
                   AND mm.source_type = 'session' AND mm.extra_json LIKE '{%'
             WHERE sm.tenant = $1
-              AND (sm.summary = ''
-                OR (sm.summary_source = 'too_short'
-                    AND (COALESCE(NULLIF(mm.extra_json::jsonb ->> 'messageCount', '')::int, 999) > $7
-                      OR COALESCE(NULLIF(mm.extra_json::jsonb ->> 'outputTokens', '')::bigint, 0) >= $8)))
+              AND ${claimable}
               AND sm.session_id <> ALL($5::text[])
               AND NOT EXISTS (
                 SELECT 1 FROM summary_errors e
@@ -488,7 +503,7 @@ export async function generateMissingSummaries(
             ORDER BY sm.mtime DESC
             LIMIT $2
             FOR UPDATE OF sm SKIP LOCKED`,
-          [tenant, CLAIM_BATCH, MAX_SUMMARY_ATTEMPTS, retryFloor, [...held, ...elsewhere], backoffFloor, SHORT_TURN_MAX, TRIVIAL_MAX_OUT])).rows;
+          [tenant, CLAIM_BATCH, MAX_SUMMARY_ATTEMPTS, retryFloor, [...held, ...elsewhere], backoffFloor, ...(repair ? [SHORT_TURN_MAX, TRIVIAL_MAX_OUT] : [])])).rows;
         if (rows.length === 0) return { real: [] as string[], seen: 0 };
 
         let budget = maxReal - realGenerated;
@@ -536,6 +551,7 @@ export async function generateMissingSummaries(
       throw err;
     }
 
+    if (repair) repairedAt.set(tenant, now);
     totalSeen += claim.seen;
     if (claim.seen === 0) break;            // queue drained for this replica
     if (claim.real.length === 0) continue;  // batch was all trivial / over-budget

@@ -108,10 +108,25 @@ const FIRST_PROMPT = 'I dont fully understand - so what is sound?';
     // summary already written, source 'too_short', but 29k output tokens.
     await seed(id, { msgs: 2, outTokens: 29462, summary: FIRST_PROMPT, summarySource: 'too_short' });
 
-    const r = await generateMissingSummaries({ tenant, summarize: async () => 'LLM SUMMARY' });
+    const r = await generateMissingSummaries({ tenant, repairEveryMs: 0, summarize: async () => 'LLM SUMMARY' });
 
     expect(r.generated).toBeGreaterThanOrEqual(1);
     expect((await summaryRow(id)).summary).toBe('LLM SUMMARY');
+  }));
+
+  test("the 'too_short' marks are read again only after the pause, and a new session does not wait for it", () => job('test', async () => {
+    const { generateMissingSummaries } = await import('./summary-worker.js');
+    const summarize = async () => 'LLM SUMMARY';
+    await generateMissingSummaries({ tenant, repairEveryMs: 0, summarize });
+    await seed('pause-wrong-mark', { msgs: 2, outTokens: 29462, summary: FIRST_PROMPT, summarySource: 'too_short' });
+    await seed('pause-new', { msgs: 20, outTokens: 9000 });
+
+    await generateMissingSummaries({ tenant, summarize });
+    expect((await summaryRow('pause-new')).summary).toBe('LLM SUMMARY');
+    expect((await summaryRow('pause-wrong-mark')).summary).toBe(FIRST_PROMPT);
+
+    await generateMissingSummaries({ tenant, repairEveryMs: 0, summarize });
+    expect((await summaryRow('pause-wrong-mark')).summary).toBe('LLM SUMMARY');
   }));
 
   test("genuinely trivial 'too_short' rows are NOT re-claimed (no churn)", () => job('test', async () => {
@@ -120,7 +135,7 @@ const FIRST_PROMPT = 'I dont fully understand - so what is sound?';
     await seed(id, { msgs: 1, outTokens: 50, summary: FIRST_PROMPT, summarySource: 'too_short' });
 
     let llmCalls = 0;
-    await generateMissingSummaries({ tenant, summarize: async () => { llmCalls++; return 'LLM SUMMARY'; } });
+    await generateMissingSummaries({ tenant, repairEveryMs: 0, summarize: async () => { llmCalls++; return 'LLM SUMMARY'; } });
 
     expect(llmCalls).toBe(0);
     expect((await summaryRow(id)).summary).toBe(FIRST_PROMPT);

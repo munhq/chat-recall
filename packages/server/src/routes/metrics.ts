@@ -279,6 +279,22 @@ export function pendingVectorCap(raw: string | undefined = process.env.PENDING_V
   return Math.max(100, Number(raw) || DEFAULT_PENDING_VECTORS_CAP);
 }
 
+/**
+ * The sessions of a tenant with no summary, and those with more turns than `$2`.
+ * `summary = ''` is the predicate of idx_session_metadata_pending, so the read has the size of the backlog.
+ */
+export const PENDING_SUMMARIES_SQL = `
+  SELECT
+    (SELECT count(*) FROM session_metadata
+       WHERE tenant = $1 AND summary = '') AS pending_summaries,
+    (SELECT count(*) FROM session_metadata sm
+       WHERE sm.tenant = $1 AND sm.summary = ''
+         AND EXISTS (SELECT 1 FROM memory_metadata m
+                      WHERE m.tenant = sm.tenant AND m.id = sm.session_id AND m.source_type = 'session'
+                        AND m.extra_json LIKE '{%'
+                        AND COALESCE(NULLIF(m.extra_json::jsonb ->> 'messageCount', '')::int, 999) > $2)
+    ) AS pending_real_summaries`;
+
 async function collectBacklog(pool: any, slugs: string[]) {
   const minTurns = Math.max(0, Number(process.env.SUMMARY_MIN_TURNS) || 4);
   const policy = embedPolicy();
@@ -295,18 +311,7 @@ async function collectBacklog(pool: any, slugs: string[]) {
       SELECT LEAST(COALESCE(SUM(${policy.includeAll ? 'pending_all' : 'pending'}), 0), $2) AS pending_vectors
         FROM chunk_totals WHERE tenant = $1
       `, [t, cap], { lockTimeoutMs: METRICS_LOCK_TIMEOUT_MS })).rows[0];
-      s = (await tenantQuery(pool, t, `
-      SELECT
-        (SELECT count(*) FROM session_metadata
-           WHERE tenant = $1 AND (summary IS NULL OR length(summary) = 0)) AS pending_summaries,
-        (SELECT count(*) FROM session_metadata sm
-           WHERE sm.tenant = $1 AND (sm.summary IS NULL OR length(sm.summary) = 0)
-             AND EXISTS (SELECT 1 FROM memory_metadata m
-                          WHERE m.tenant = sm.tenant AND m.id = sm.session_id AND m.source_type = 'session'
-                            AND m.extra_json LIKE '{%'
-                            AND COALESCE(NULLIF(m.extra_json::jsonb ->> 'messageCount', '')::int, 999) > $2)
-        ) AS pending_real_summaries
-      `, [t, minTurns], { lockTimeoutMs: METRICS_LOCK_TIMEOUT_MS })).rows[0];
+      s = (await tenantQuery(pool, t, PENDING_SUMMARIES_SQL, [t, minTurns], { lockTimeoutMs: METRICS_LOCK_TIMEOUT_MS })).rows[0];
     } catch (e) {
       // Same rule as collectCapacity: skip the tenant, keep the scrape. The
       // backlog feeds KEDA, and a slightly low number scales correctly while a
