@@ -404,13 +404,20 @@ function releaseWaiter(sessionId: string): void {
 /** Tools whose plugin runs the waiter and starts a turn with what it prints. */
 const PLUGIN_WAITERS: ReadonlySet<HookTool> = new Set(['opencode', 'pi']);
 
+/**
+ * A Claude Code run that no person can wake: `claude -p` and the Agent SDK name themselves `sdk-…` in
+ * CLAUDE_CODE_ENTRYPOINT, and CI and a desk runner set their own variable. The waiter ends at once there. Such a run
+ * waits for its SessionStart hooks before the first request, so a waiter held `claude -p` for 95 s with no answer, and
+ * an agent run held its desk runner until the hook timeout of 24 h (munhq/desk#314, run 54308).
+ */
+function isHeadlessClaude(env: NodeJS.ProcessEnv = process.env): boolean {
+  return Boolean(env.CI || env.DESK_ACTION_TMP || env.CLAUDE_CODE_ENTRYPOINT?.startsWith('sdk-'));
+}
+
 async function wait(payload: HookPayload, target: Target, tool: HookTool = 'claude', supervised = false): Promise<number> {
   const sessionId = sessionIdOf(payload);
   if (!sessionId) { debug('waiter: no session id'); return supervised ? 77 : 0; }
   if (typeof payload.agent_id === 'string' && payload.agent_id) { debug('waiter: not inside a subagent'); return supervised ? 77 : 0; }
-  // A run of CI or of a desk runner has no person who wakes it, and an asyncRewake waiter keeps `claude -p` alive after
-  // its answer: an agent run held its desk runner until the hook timeout of 24 h (munhq/desk#314, run 54308).
-  if (tool === 'claude' && (process.env.CI || process.env.DESK_ACTION_TMP)) { debug('waiter: a headless run'); return supervised ? 77 : 0; }
   // A session whose channel is delivering has no need of this process, and two
   // consumers of the same lease would each deliver: the loser is spared only
   // while the winner's lease holds. The marker is fresh only while the channel
@@ -610,6 +617,11 @@ function argValue(name: string): string | undefined {
 }
 async function main(): Promise<number> {
   if (process.env.CHAT_RECALL_MESSAGE_HOOK === '0') return 0;
+  if (process.argv.includes('--wait') && (argValue('--tool') ?? 'claude') === 'claude' && isHeadlessClaude()) {
+    await readStdin();
+    debug('waiter: a headless run');
+    return process.argv.includes('--supervised') ? 77 : 0;
+  }
   // A login that the kit keeps in sealkeep is readable only in a process that `sealkeep run` starts; the hook says nothing if it fails.
   await adoptSealkeepSecrets({ say: (l) => debug(l) });
   const toolArg = argValue('--tool') ?? 'claude';
@@ -650,6 +662,11 @@ async function main(): Promise<number> {
   }
   await turn(payload, target, toolArg, pane);
   return 0;
+}
+
+// A fault outside the promise of main ends the hook with 0 too: a SessionStart hook with another code stops the session.
+for (const fault of ['uncaughtException', 'unhandledRejection'] as const) {
+  process.on(fault, (e: unknown) => { debug(e instanceof Error ? e.message : String(e)); process.exit(0); });
 }
 
 main().then(

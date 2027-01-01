@@ -76,7 +76,7 @@ in the same files stay.
 
 | Variable | Effect |
 |---|---|
-| `CHAT_RECALL_MESSAGE_HOOK=0` | Turns the message hook off |
+| `CHAT_RECALL_MESSAGE_HOOK=0` | Turns the message hook off: no message arrives in the session, and no process waits for one. A headless run (`claude -p`, the Agent SDK, CI) never waits, so it does not need this |
 | `CHAT_RECALL_MESSAGE_HOOK_DEBUG=1` | Writes the reason for each silent exit of the message hook to stderr |
 | `CHAT_RECALL_CHANNEL=1` | Delivers messages through Claude Code's channel, as if the session had passed the flag; `0` never does |
 | `CHAT_RECALL_GUARD=0` | Turns the decision guard off |

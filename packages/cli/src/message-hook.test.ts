@@ -63,6 +63,8 @@ function runHook(
         // The tests run on a desk runner, which sets both: the waiter then ends at once.
         CI: '',
         DESK_ACTION_TMP: '',
+        // So does `claude -p`, and an agent can run these tests from one.
+        CLAUDE_CODE_ENTRYPOINT: 'cli',
         // The agent that runs the tests is above this process, and its pane is no part of them.
         CHAT_RECALL_PANES: '0',
         ...extraEnv,
@@ -129,6 +131,26 @@ describe.skipIf(!existsSync(HOOK))('message hook, the waiter', () => {
     const r = await runHook(['--wait'], { session_id: SID, hook_event_name: 'Stop' });
     expect(r.code).toBe(0);
     expect(calls).toHaveLength(0);
+  }, 20_000);
+
+  test('in claude -p and in the Agent SDK the waiter exits 0 at once and sends no request', async () => {
+    handler = () => ({ status: 200, json: { ended: false, messages: [message] } });
+    for (const entrypoint of ['sdk-cli', 'sdk-ts', 'sdk-py']) {
+      const r = await runHook(['--wait'], { session_id: SID, hook_event_name: 'SessionStart' }, { CLAUDE_CODE_ENTRYPOINT: entrypoint });
+      expect(r.code, entrypoint).toBe(0);
+      expect(r.stderr).toBe('');
+      expect(r.ms).toBeLessThan(5_000);
+    }
+    expect(calls).toHaveLength(0);
+  }, 20_000);
+
+  test('a fault of the wait exits 0 with nothing on stderr', async () => {
+    handler = () => ({ status: 200, json: { ended: false, messages: [message] } });
+    // The state folder is a file, so the waiter cannot claim its slot.
+    writeFileSync(join(root, 'data', 'hook-state'), '');
+    const r = await runHook(['--wait'], { session_id: SID, hook_event_name: 'SessionStart' });
+    expect(r.code).toBe(0);
+    expect(r.ms).toBeLessThan(5_000);
   }, 20_000);
 
   test('in a run of CI or of a desk runner the waiter exits 0 at once, so claude -p ends after its answer', async () => {
