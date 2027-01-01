@@ -18,7 +18,7 @@
     "@chat-recall/engine": "*",
     "@lancedb/lancedb": "^0.13.0",
     "@modelcontextprotocol/sdk": "^1.32.2",
-    "@munhq/auth": "^0.5.5",
+    "@munhq/auth": "^0.5.2",
     "@munhq/data-kit": "^0.21.2",
     "@munhq/mailkit": "^0.3.0",
     "@munhq/mcp-kit": "^0.26.0",
