@@ -58,6 +58,7 @@ export function classifyDevice(
   };
 
   const warnings: string[] = [];
+  const notes: string[] = [];
   const count = (n: number, one: string) => `${n} ${one}${n === 1 ? '' : 's'}`;
   if (folders.pending > 0) {
     const n = mine.filter((s) => s.decision === 'pending').reduce((sum, s) => sum + (s.sessions || 0), 0);
@@ -117,13 +118,31 @@ export function classifyDevice(
       warnings.push(`could not sync: ${others.map(([cls, n]) => `${failureWords(cls)}, ${count(n, 'time')}`).join('; ')}`);
     }
     if (telemetry.oversizedSessions > 0) {
-      warnings.push(
+      notes.push(
         `${count(telemetry.oversizedSessions, 'conversation')} too large to keep the original file `
         + `(largest ${telemetry.oversizedWorstMb} MB). You can still search ${telemetry.oversizedSessions === 1 ? 'it' : 'them'}`,
       );
     }
-    if (telemetry.autoUpdateProblems > 0) {
-      warnings.push(`could not update itself ${count(telemetry.autoUpdateProblems, 'time')}. Run "chat-recall update" on it`);
+    if (telemetry.solvedFailures) {
+      const { count: n, lastAt } = telemetry.solvedFailures;
+      notes.push(`${count(n, 'sync problem')} in the last 7 days, the last one ${ago(now - lastAt)}. The sync works again`);
+    }
+    // A computer that runs a newer version than the one that failed has updated since.
+    const current = d.cliVersion && offeredCli && compareCliVersions(d.cliVersion, offeredCli) >= 0;
+    const isSolved = (f: UpdateFailures) => current || (d.cliVersion != null && compareCliVersions(f.version, d.cliVersion) < 0);
+    const open = telemetry.updateFailures.filter((f) => !isSolved(f));
+    const solved = telemetry.updateFailures.filter(isSolved);
+    const total = (list: UpdateFailures[]) => list.reduce((sum, f) => sum + f.count, 0);
+    if (open.length > 0) {
+      const { lastMessage } = open.reduce((a, b) => (b.lastAt > a.lastAt ? b : a));
+      warnings.push(
+        `could not update itself ${count(total(open), 'time')}. Run "chat-recall update" on it`
+        + (lastMessage ? `. The last error: ${lastMessage.trim().replace(/\.$/, '')}` : ''),
+      );
+    }
+    if (solved.length > 0) {
+      const lastAt = Math.max(...solved.map((f) => f.lastAt));
+      notes.push(`${count(total(solved), 'failed update')} in the last 7 days, the last one ${ago(now - lastAt)}. It has updated since`);
     }
   }
   // A server with no event store has no counts. The last failure of the device
@@ -147,6 +166,7 @@ export function classifyDevice(
     sessions: activity?.sessions ?? 0,
     folders,
     warnings,
+    notes,
     ...(telemetry ? { telemetry } : {}),
   };
 }
@@ -191,7 +211,7 @@ const RECENT_SCANS = 12;
 
 const EMPTY_TELEMETRY: DeviceTelemetry = {
   breakerTrips: 0, failuresByClass: {}, worstFailureStreak: 0, breakerTripsAllLocal: false,
-  autoUpdateProblems: 0, oversizedSessions: 0, oversizedWorstMb: 0, rssPeakMb: null, lastScanMs: null, recentScanMs: [],
+  solvedFailures: null, updateFailures: [], oversizedSessions: 0, oversizedWorstMb: 0, rssPeakMb: null, lastScanMs: null, recentScanMs: [],
 };
 
 /** The measurement `name` of an event in ClickHouse, as a whole number. */
@@ -200,6 +220,19 @@ const DEVICE = `JSONExtractString(properties, 'device_id')`;
 // A device can send a report late, so `ts` decides. `event_time` is never before it, and the table is ordered by it.
 const IN_WINDOW = `user_id = {tenant:String} AND event_time >= fromUnixTimestamp64Milli({since:Int64})
          AND JSONExtractInt(properties, 'ts') >= {since:Int64}`;
+
+const TS = `JSONExtractInt(properties, 'ts')`;
+/**
+ * The time of the last sync of each device that reached every target. It ends the
+ * failures before it. A walk that reached one target and lost another ends none.
+ */
+const LAST_GOOD_SYNC = `
+      SELECT ${DEVICE} AS device, max(${TS}) AS good_at
+        FROM events
+       WHERE ${IN_WINDOW} AND device <> '' AND name = 'sync_walk'
+         AND JSONHas(properties, 'data', 'failedTargets')
+         AND ${measured('failedTargets')} = 0 AND ${measured('skippedTargets')} = 0
+       GROUP BY device`;
 
 /**
  * Per-device collector telemetry, counted in ClickHouse (data/client-events.ts).
@@ -214,14 +247,9 @@ export async function collectorTelemetryByDevice(tenant: string): Promise<Map<st
   const params = { tenant, since: Date.now() - TELEMETRY_WINDOW_MS };
   // Failure classes are a second grouping (by device AND class): the set of
   // classes grows, and a new class needs no change here.
-  const [rows, byClass] = await Promise.all([
+  const [rows, byClass, updates] = await Promise.all([
     clickhouseRows(`
       SELECT ${DEVICE} AS device,
-             countIf(name = 'breaker_trip') AS breaker_trips,
-             -- The collector reports local:1 for a private/LAN target. The count of
-             -- the other trips lets the warning say "a server on your own network".
-             countIf(name = 'breaker_trip' AND ${measured('local')} <> 1) AS breaker_trips_remote,
-             countIf(name IN ('auto_update_failed', 'auto_update_skipped')) AS auto_update_problems,
              -- DISTINCT SESSIONS. The report repeats on every walk while a transcript
              -- stays oversized, and a count of the events showed one 117MB session as
              -- 38 of them. dedupeKey is a non-reversible per-session mark. A collector
@@ -242,28 +270,44 @@ export async function collectorTelemetryByDevice(tenant: string): Promise<Map<st
        WHERE ${IN_WINDOW} AND device <> ''
        GROUP BY device`, params),
     clickhouseRows(`
-      SELECT ${DEVICE} AS device,
-             if(JSONExtractString(properties, 'data', 'errorClass') = '', 'other',
-                JSONExtractString(properties, 'data', 'errorClass')) AS error_class,
-             count() AS n,
+      SELECT f.device AS device, f.error_class AS error_class,
+             countIf(f.at > g.good_at) AS open,
+             countIf(f.at <= g.good_at) AS solved,
+             maxIf(f.at, f.at <= g.good_at) AS solved_at,
+             countIf(f.name = 'breaker_trip' AND f.at > g.good_at) AS trips,
+             -- The collector reports local:1 for a private/LAN target. The count of
+             -- the other trips lets the warning say "a server on your own network".
+             countIf(f.name = 'breaker_trip' AND f.at > g.good_at AND f.local <> 1) AS trips_remote,
              -- The streak is where the severity lives: 828 trips against one target
              -- with a run of 109 consecutive failures is ONE box that is off.
-             max(${measured('failures')}) AS streak
+             maxIf(f.failures, f.at > g.good_at) AS streak
+        FROM (
+          SELECT ${DEVICE} AS device, name, ${TS} AS at,
+                 if(JSONExtractString(properties, 'data', 'errorClass') = '', 'other',
+                    JSONExtractString(properties, 'data', 'errorClass')) AS error_class,
+                 ${measured('local')} AS local, ${measured('failures')} AS failures
+            FROM events
+           WHERE ${IN_WINDOW} AND device <> ''
+             AND name IN ('target_failure', 'breaker_trip', 'sync_error', 'auth_error')
+        ) AS f
+        -- A device with no good sync gets good_at 0, so each of its failures is open.
+        LEFT JOIN (${LAST_GOOD_SYNC}) AS g ON f.device = g.device
+       GROUP BY f.device, f.error_class`, params),
+    clickhouseRows(`
+      SELECT ${DEVICE} AS device, JSONExtractString(properties, 'cli_version') AS version,
+             count() AS n, max(${TS}) AS last_at,
+             argMax(JSONExtractString(properties, 'message'), ${TS}) AS last_message
         FROM events
-       WHERE ${IN_WINDOW} AND device <> ''
-         AND name IN ('target_failure', 'breaker_trip', 'sync_error', 'auth_error')
-       GROUP BY device, error_class`, params),
+       WHERE ${IN_WINDOW} AND device <> '' AND name IN ('auto_update_failed', 'auto_update_skipped')
+       GROUP BY device, version`, params),
   ]);
 
   for (const r of rows) {
-    const trips = Number(r.breaker_trips);
     const recentScanMs = (r.recent_scan_ms as unknown[]).map(Number);
     out.set(String(r.device), {
       ...EMPTY_TELEMETRY,
-      breakerTrips: trips,
       failuresByClass: {},
-      breakerTripsAllLocal: trips > 0 && Number(r.breaker_trips_remote) === 0,
-      autoUpdateProblems: Number(r.auto_update_problems),
+      updateFailures: [],
       oversizedSessions: Number(r.oversized),
       oversizedWorstMb: Number(r.oversized_worst_mb),
       rssPeakMb: Number(r.rss_reports) ? Number(r.rss_peak_mb) : null,
@@ -271,12 +315,31 @@ export async function collectorTelemetryByDevice(tenant: string): Promise<Map<st
       recentScanMs,
     });
   }
-  for (const r of byClass) {
-    const id = String(r.device);
-    const entry = out.get(id) ?? { ...EMPTY_TELEMETRY, failuresByClass: {} };
-    entry.failuresByClass[String(r.error_class)] = Number(r.n);
-    entry.worstFailureStreak = Math.max(entry.worstFailureStreak, Number(r.streak));
+  const entryOf = (device: unknown): DeviceTelemetry => {
+    const id = String(device);
+    const entry = out.get(id) ?? { ...EMPTY_TELEMETRY, failuresByClass: {}, updateFailures: [] };
     out.set(id, entry);
+    return entry;
+  };
+  const remoteTrips = new Map<DeviceTelemetry, number>();
+  for (const r of byClass) {
+    const entry = entryOf(r.device);
+    if (Number(r.open) > 0) entry.failuresByClass[String(r.error_class)] = Number(r.open);
+    entry.worstFailureStreak = Math.max(entry.worstFailureStreak, Number(r.streak));
+    entry.breakerTrips += Number(r.trips);
+    remoteTrips.set(entry, (remoteTrips.get(entry) ?? 0) + Number(r.trips_remote));
+    if (Number(r.solved) > 0) {
+      entry.solvedFailures = {
+        count: (entry.solvedFailures?.count ?? 0) + Number(r.solved),
+        lastAt: Math.max(entry.solvedFailures?.lastAt ?? 0, Number(r.solved_at)),
+      };
+    }
+  }
+  for (const [entry, remote] of remoteTrips) entry.breakerTripsAllLocal = entry.breakerTrips > 0 && remote === 0;
+  for (const r of updates) {
+    entryOf(r.device).updateFailures.push({
+      version: String(r.version), count: Number(r.n), lastAt: Number(r.last_at), lastMessage: String(r.last_message),
+    });
   }
   return out;
 }
@@ -358,18 +421,18 @@ interface ReportedSource {
  */
 export interface DeviceTelemetry {
   /**
-   * Breaker INCIDENTS in the window — a target going from working to given up
+   * Breaker INCIDENTS since the last good sync — a target going from working to given up
    * on. Not attempts: the collector re-opens a tripped breaker on every walk, so
    * counting those measured how long a box stayed off, not how often anything
    * broke. See BreakerVerdict.tripped in the collector.
    */
   breakerTrips: number;
-  /** Individual target failures, by class (rate_limited, dns, timeout, …). */
+  /** Target failures since the last good sync, by class (rate_limited, dns, timeout, …). */
   failuresByClass: Record<string, number>;
-  /** Longest run of consecutive failures the device reported for one target. */
+  /** Longest run of consecutive failures for one target since the last good sync. */
   worstFailureStreak: number;
   /**
-   * True when every breaker trip in the window was against a private/LAN address.
+   * True when every counted breaker trip was against a private/LAN address.
    *
    * The difference between "your laptop cannot reach the hosted service" and
    * "the box in your study is switched off", which a count alone cannot express.
@@ -380,8 +443,10 @@ export interface DeviceTelemetry {
    * took the useful half of the sentence with it.
    */
   breakerTripsAllLocal: boolean;
-  /** Times the collector's self-update failed or was refused in the window. */
-  autoUpdateProblems: number;
+  /** The failures of the window that a later good sync ended. */
+  solvedFailures: { count: number; lastAt: number } | null;
+  /** Self-updates that failed or were refused in the window, for each version that tried. */
+  updateFailures: UpdateFailures[];
   /** DISTINCT sessions skipped from the raw archive for exceeding the ceiling. */
   oversizedSessions: number;
   /** Largest such session, in MB — how far past the ceiling this device goes. */
@@ -401,6 +466,9 @@ export interface DeviceTelemetry {
   recentScanMs: number[];
 }
 
+/** The failed self-updates of one installed version. */
+export interface UpdateFailures { version: string; count: number; lastAt: number; lastMessage: string }
+
 export interface DeviceHealth {
   deviceId: string;
   os: string | null;
@@ -412,6 +480,8 @@ export interface DeviceHealth {
   folders: { syncing: number; pending: number; declined: number };
   /** Plain-language problems, most important first. Empty means healthy. */
   warnings: string[];
+  /** Facts that need no action: solved problems and conversations over the size limit. */
+  notes: string[];
   /** Present only when the device reported telemetry (paid plan + consent). */
   telemetry?: DeviceTelemetry;
 }

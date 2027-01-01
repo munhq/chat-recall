@@ -34,6 +34,13 @@ const HOUR = 3_600_000;
     [T, now - 2 * HOUR - 6, 'oversized_session', 'codex', 'laptop', { mb: 90 }],
     ...Array.from({ length: 20 }, (_, i) =>
       [T, now - 3 * HOUR - i * 1000, 'sync_walk', '', 'laptop', { scanMs: 100 + i, rssPeakMb: 200 + i }] as [string, number, string, string, string, Record<string, unknown>]),
+    // A good sync ends the failures before it. A sync that lost a target ends none.
+    [T, now - 5 * HOUR, 'target_failure', '', 'tablet', { failures: 2, errorClass: 'timeout' }],
+    [T, now - 5 * HOUR + 1, 'breaker_trip', '', 'tablet', { failures: 3, errorClass: 'dns' }],
+    [T, now - 4 * HOUR, 'sync_walk', '', 'tablet', { scanMs: 100, failedTargets: 0, skippedTargets: 0 }],
+    [T, now - 3 * HOUR, 'target_failure', '', 'tablet', { failures: 1, errorClass: 'dns' }],
+    [T, now - 2 * HOUR - 7, 'sync_walk', '', 'tablet', { scanMs: 110, failedTargets: 1, skippedTargets: 0 }],
+    [T, now - 2 * HOUR - 8, 'auto_update_failed', '', 'tablet', {}],
     // Out of the window of the page, in another month.
     [T, now - 40 * 24 * HOUR, 'breaker_trip', '', 'laptop', { errorClass: 'dns' }],
     // The workspace of this row was deleted, so `tenants` does not name it.
@@ -88,28 +95,33 @@ const HOUR = 3_600_000;
   test('a later pass sends only the rows that ClickHouse does not have', async () => {
     await fetch(CH_URL!, { method: 'POST', body: `DELETE FROM events WHERE name = 'sync_walk'` });
     expect(await copyClientEvents({ now: now + 10 * 60_000 })).toEqual({ state: 'waiting' });
-    expect(await copyClientEvents({ now: now + 2 * HOUR })).toMatchObject({ state: 'equal', copied: 20 });
+    expect(await copyClientEvents({ now: now + 2 * HOUR })).toMatchObject({ state: 'equal', copied: 22 });
   });
 
   test('the device page has the numbers of the rows', async () => {
     const byDevice = await collectorTelemetryByDevice(T);
     expect(byDevice.get('laptop')).toEqual({
       breakerTrips: 1, breakerTripsAllLocal: true, failuresByClass: { dns: 2 }, worstFailureStreak: 9,
-      autoUpdateProblems: 0, oversizedSessions: 2, oversizedWorstMb: 117, rssPeakMb: 219, lastScanMs: 100,
+      solvedFailures: null, updateFailures: [], oversizedSessions: 2, oversizedWorstMb: 117, rssPeakMb: 219, lastScanMs: 100,
       recentScanMs: [111, 110, 109, 108, 107, 106, 105, 104, 103, 102, 101, 100],
     });
     expect(byDevice.get('desktop')).toMatchObject({
       breakerTrips: 1, breakerTripsAllLocal: false, failuresByClass: { other: 1 }, rssPeakMb: null, lastScanMs: null,
     });
-    // percentile_disc of 100..119 gives 109 and 118.
+    expect(byDevice.get('tablet')).toMatchObject({
+      breakerTrips: 0, failuresByClass: { dns: 1 }, worstFailureStreak: 1,
+      solvedFailures: { count: 2, lastAt: now - 5 * HOUR + 1 },
+      updateFailures: [{ version: '1.2.3', count: 1, lastAt: now - 2 * HOUR - 8, lastMessage: 'a "quoted" line\n' }],
+    });
+    // percentile_disc of 100, 100, 101..109, 110, 110, 111..119 gives 109 and 118.
     expect(await fleetTelemetrySummary(T)).toEqual({
-      walks: 20, scanMsP50: 109, scanMsP95: 118, rssPeakMbMax: 219, versions: [{ version: '1.2.3', devices: 2 }],
+      walks: 22, scanMsP50: 109, scanMsP95: 118, rssPeakMbMax: 219, versions: [{ version: '1.2.3', devices: 3 }],
     });
     expect((await collectorTelemetryByDevice('another')).size).toBe(0);
   });
 
   test('the metrics, the list and the state of the devices read the new stores', async () => {
-    expect(await failureCounts(now - 24 * HOUR)).toEqual({ breaker_trip: 2, target_failure: 1, oversized_session: 3 });
+    expect(await failureCounts(now - 24 * HOUR)).toEqual({ auto_update_failed: 1, breaker_trip: 3, target_failure: 3, oversized_session: 3 });
     const pool = await openPgPool();
     const [newest] = await recentEvents(pool, T, 1, null);
     expect(newest).toEqual({
@@ -171,8 +183,8 @@ const HOUR = 3_600_000;
 
   test('a delete takes the events of one workspace only', async () => {
     const pool = await openPgPool();
-    expect(await deleteEvents(pool, T, 'sync_walk')).toBe(20);
-    expect(await deleteEvents(pool, T)).toBe(rows.length - 21);
+    expect(await deleteEvents(pool, T, 'sync_walk')).toBe(22);
+    expect(await deleteEvents(pool, T)).toBe(rows.length - 23);
     expect(Number((await clickhouseRows('SELECT count() AS n FROM events'))[0].n)).toBe(1);
   });
 

@@ -900,7 +900,6 @@ export interface FleetDeviceTelemetry {
   failuresByClass: Record<string, number>;
   worstFailureStreak?: number;
   breakerTripsAllLocal?: boolean;
-  autoUpdateProblems?: number;
   oversizedSessions: number;
   oversizedWorstMb: number;
   rssPeakMb: number | null;
@@ -918,6 +917,8 @@ export interface FleetDeviceHealth {
   sessions: number;
   folders: { syncing: number; pending: number; declined: number };
   warnings: string[];
+  /** Facts that need no action, such as a problem that is solved. */
+  notes?: string[];
   telemetry?: FleetDeviceTelemetry;
 }
 

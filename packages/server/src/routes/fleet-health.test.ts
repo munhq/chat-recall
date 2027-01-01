@@ -123,7 +123,7 @@ describe('warnings are scoped to the right device', () => {
  */
 const tel = (o: Partial<NonNullable<Parameters<typeof classifyDevice>[4]>> = {}) => ({
   breakerTrips: 0, failuresByClass: {}, worstFailureStreak: 0, breakerTripsAllLocal: false,
-  autoUpdateProblems: 0, oversizedSessions: 0,
+  solvedFailures: null, updateFailures: [], oversizedSessions: 0,
   oversizedWorstMb: 0, rssPeakMb: null, lastScanMs: null, recentScanMs: [], ...o,
 });
 
@@ -179,16 +179,17 @@ describe('telemetry adds warnings the server cannot see on its own', () => {
   test('oversized sessions name the cost and the size', () => {
     const h = classifyDevice(dev(), act(), [src({ decision: 'primary' })], NOW,
       tel({ oversizedSessions: 2, oversizedWorstMb: 117 }));
-    expect(h.warnings[0]).toContain('2 conversations too large');
-    expect(h.warnings[0]).toContain('117 MB');
-    expect(h.warnings[0]).toContain('still search them');
+    expect(h.warnings).toEqual([]);
+    expect(h.notes[0]).toContain('2 conversations too large');
+    expect(h.notes[0]).toContain('117 MB');
+    expect(h.notes[0]).toContain('still search them');
   });
 
   test('singular and plural both read correctly', () => {
     const one = classifyDevice(dev(), act(), [src({ decision: 'primary' })], NOW,
       tel({ breakerTrips: 1, oversizedSessions: 1, oversizedWorstMb: 70 }));
     expect(one.warnings.join(' ')).toContain('1 time after');
-    expect(one.warnings.join(' ')).toContain('1 conversation too large');
+    expect(one.notes.join(' ')).toContain('1 conversation too large');
   });
 
   // Server-visible and device-visible problems must coexist, ordered with the
@@ -251,11 +252,34 @@ describe('telemetry adds warnings the server cannot see on its own', () => {
     expect(wan.warnings[0]).not.toContain('your own network');
   });
 
-  test('a device that cannot update itself says so', () => {
+  const updates = (version: string, count: number, lastMessage = '') => ({ version, count, lastAt: NOW - 3 * DAY, lastMessage });
+  const updateCase = (cliVersion: string, updateFailures: ReturnType<typeof updates>[]) =>
+    classifyDevice(dev({ cliVersion }), act(), [src({ decision: 'primary' })], NOW, tel({ updateFailures }), '0.7.99');
+
+  test('a device that cannot update itself says so, with the last error', () => {
+    const h = updateCase('0.7.92', [updates('0.7.92', 8, '0.7.92 → 0.7.99: npm exited 243')]);
+    expect(h.warnings[0]).toBe(
+      'could not update itself 8 times. Run "chat-recall update" on it. The last error: 0.7.92 → 0.7.99: npm exited 243');
+    expect(h.notes).toEqual([]);
+  });
+
+  test('failed updates of an older version are history after an update', () => {
+    const h = updateCase('0.7.99', [updates('0.5.32', 1326)]);
+    expect(h.warnings).toEqual([]);
+    expect(h.notes).toEqual(['1326 failed updates in the last 7 days, the last one 3 days ago. It has updated since']);
+  });
+
+  test('only the failures of the version that runs now are counted as a problem', () => {
+    const h = updateCase('0.7.92', [updates('0.5.32', 1326), updates('0.7.92', 2)]);
+    expect(h.warnings[0]).toBe('could not update itself 2 times. Run "chat-recall update" on it');
+    expect(h.notes[0]).toContain('1326 failed updates');
+  });
+
+  test('sync problems before a good sync are history', () => {
     const h = classifyDevice(dev(), act(), [src({ decision: 'primary' })], NOW,
-      tel({ autoUpdateProblems: 7 }));
-    expect(h.warnings[0]).toContain('could not update itself 7 times');
-    expect(h.warnings[0]).toContain('chat-recall update');
+      tel({ solvedFailures: { count: 10, lastAt: NOW - 2 * DAY } }));
+    expect(h.warnings).toEqual([]);
+    expect(h.notes).toEqual(['10 sync problems in the last 7 days, the last one 2 days ago. The sync works again']);
   });
 });
 

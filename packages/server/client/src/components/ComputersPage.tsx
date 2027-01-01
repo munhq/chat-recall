@@ -11,6 +11,7 @@ import { Button, Chip, Page, Plate, Tabs } from './primitives';
 import { plural, since } from './WorkParts';
 
 const VIEWS = [{ value: 'computers', label: 'Computers' }, { value: 'log', label: 'Reports' }];
+const sentence = (s: string) => `${s.replace(/^./, (c) => c.toUpperCase())}.`;
 const ago = (at: number | null | undefined) => (at ? since(at) : 'Never');
 
 export default function ComputersPage({ onOpenSettings }: { onOpenSettings: () => void }) {
@@ -74,12 +75,14 @@ function ComputerCard({ computer: d, team, onGone, onOpenSettings }: { computer:
     ['Version', d.cliVersion ?? 'Not reported'],
     ['System', d.os ?? 'Not reported'],
   ];
-  if (d.telemetry?.lastScanMs != null) facts.push(['Time to look for new files', duration(d.telemetry.lastScanMs)]);
+  // A sync with nothing new to check reports 0.
+  if (d.telemetry?.lastScanMs) facts.push(['Time to check for secrets', duration(d.telemetry.lastScanMs)]);
   if (d.telemetry?.rssPeakMb != null) facts.push(['Most memory used', `${d.telemetry.rssPeakMb} MB`]);
   return (
     <Plate title={d.deviceId} tools={<Chip size="sm" kind={d.warnings.length ? 'warn' : 'ok'}>{d.warnings.length ? 'Problem' : 'Working'}</Chip>} data-testid="computer">
-      {d.warnings.length > 0 && <ul className="cr-comp-bad">{d.warnings.map((w) => <li key={w}>{w.replace(/^./, (c) => c.toUpperCase())}.</li>)}</ul>}
+      {d.warnings.length > 0 && <ul className="cr-comp-bad">{d.warnings.map((w) => <li key={w}>{sentence(w)}</li>)}</ul>}
       <dl className="cr-comp-facts">{facts.map(([k, v]) => <div key={k}><dt>{k}</dt><dd>{v}</dd></div>)}</dl>
+      {!!d.notes?.length && <ul className="cr-comp-notes" aria-label="Good to know">{d.notes.map((n) => <li key={n}>{sentence(n)}</li>)}</ul>}
       <div className="cr-cv-actions">
         {d.folders.pending > 0 && <Button size="sm" variant="primary" onClick={onOpenSettings}>Choose the folders</Button>}
         {team && !ask && <Button size="sm" onClick={() => setAsk(true)}>Disconnect</Button>}

@@ -1192,6 +1192,8 @@ button.cr-kit-cell:hover > span { background: var(--cr-brand-500); color: var(--
 .cr-plan-seats input { width: 52px; height: 44px; border: 1px solid var(--cr-line-3, var(--cr-fg-3)); border-radius: var(--cr-radius-sm); background: var(--cr-ink-1); color: var(--cr-fg-1); font: inherit; font-weight: 600; text-align: center; }
 .cr-comp-bad { margin: 0 0 14px; padding: 12px 14px 12px 32px; border-radius: var(--cr-radius-md); background: var(--cr-warn-surf); }
 .cr-comp-bad li + li { margin-top: 6px; }
+.cr-comp-notes { margin: 0 0 16px; padding: 0; list-style: none; color: var(--cr-fg-2); font-size: 13.5px; }
+.cr-comp-notes li + li { margin-top: 4px; }
 .cr-comp-facts { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 14px 24px; margin: 0 0 16px; }
 .cr-comp-facts dt { color: var(--cr-fg-3); font-size: 13px; }
 .cr-comp-facts dd { margin: 2px 0 0; font-weight: 600; overflow-wrap: anywhere; }
