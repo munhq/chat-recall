@@ -308,7 +308,7 @@ action(
     deps = {"prod": ":prod_modules"},
     out = "image-deps",
     directory = True,
-    cmd = "O=`realpath -m $OUT` && P=`realpath $DEP_prod` && mkdir -p $O/app/packages/server && cp -R $P/node_modules $O/app/node_modules && cp -R $P/packages/server/node_modules $O/app/packages/server/node_modules",
+    cmd = "O=`realpath -m $OUT` && P=`realpath $DEP_prod` && mkdir -p $O/app/packages/server && cp -R $P/node_modules $O/app/node_modules && if [ -d $P/packages/server/node_modules ]; then cp -R $P/packages/server/node_modules $O/app/packages/server/node_modules; fi",
 )
 
 # The root of the image layer over chat-recall-deps. The sources are links into the project tree, so the folder of the
