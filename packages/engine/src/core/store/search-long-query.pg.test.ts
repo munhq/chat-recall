@@ -81,8 +81,8 @@ const DAY = 24 * 60 * 60 * 1000;
     const qr = store.qr.bind(store);
     store.qr = async (sql: string, params: unknown[]) => {
       if (sql.includes('ts_rank(')) {
-        const inner = sql.slice(sql.indexOf('FROM (\n                       SELECT') + 6, sql.indexOf(') newest'));
-        ranked.push((await qr(`SELECT count(*)::int AS n FROM (${inner}) x WHERE $3::text IS NOT NULL AND $4::int > 0 AND $5::int > 0 AND $6::bigint > 0`, params))[0].n);
+        const inner = sql.slice(sql.indexOf('(SELECT ctid AS place'), sql.indexOf(') newest') + 1);
+        ranked.push((await qr(`SELECT count(*)::int AS n FROM ${inner} x WHERE $3::text IS NOT NULL AND $4::int > 0 AND $5::int > 0 AND $6::bigint > 0`, params))[0].n);
       }
       return qr(sql, params);
     };

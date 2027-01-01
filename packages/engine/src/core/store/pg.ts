@@ -2586,7 +2586,9 @@ export class PgStore implements StorageDriver {
     // in for those rows only, so a search detoasts at most ~100 excerpts
     // instead of every candidate, and the sort never touches the toasted
     // column. `c` is the same table and the same tenant, so RLS and the
-    // visible-set semantics are unchanged.
+    // visible-set semantics are unchanged. The join takes the place of the row
+    // (ctid), which is one block for each row: the key index took three or more.
+    // All parts of one statement see the same rows, so a place names one row.
     //
     // The innermost query bounds the rows that `ts_rank` reads (#60): it keeps
     // the newest FTS_RANK_CAP matches. The bound needs the word sample of
@@ -2596,10 +2598,15 @@ export class PgStore implements StorageDriver {
     // ':imp4'/':imp5' in chunk_type) is a small bounded boost above
     // equal-keyword chatter (imp5 → +0.10, untagged → +0.02).
     const sample = await this.wordSample();
-    const newest = sample ? `ORDER BY mtime DESC, chunk_id LIMIT ${FTS_RANK_CAP}` : '';
+    // The cut sorts the places of the rows, and then reads the word list of each row that stays. With the lists in the
+    // sort, 3,000 of them passed work_mem, and the sort went to the disk.
+    const ranked = sample
+      ? `(SELECT ctid AS place FROM memory_chunks WHERE ${where} ORDER BY mtime DESC, chunk_id LIMIT ${FTS_RANK_CAP}) newest
+                     JOIN memory_chunks r ON r.ctid = newest.place`
+      : `memory_chunks r WHERE ${where}`;
     const sql = `SELECT c.chunk_id, c.item_id, c.source_type, c.title, c.text, c.chunk_type, c.project_path, c.file_path, c.mtime, s.rank
                  FROM (
-                   SELECT chunk_id, rank, mtime,
+                   SELECT place, rank, mtime,
                           (rank / NULLIF(max(rank) OVER (), 0))
                           * (CASE WHEN chunk_type LIKE 'subagent%' THEN 0.4
                                   WHEN chunk_type LIKE 'tool_result%' OR chunk_type = 'harness' THEN 0.5
@@ -2607,17 +2614,13 @@ export class PgStore implements StorageDriver {
                           + 0.15 * exp(-LEAST(GREATEST($${nowParam}::double precision - COALESCE(mtime, 0), 0) / (14.0 * 86400000), 60))
                           + 0.10 * (COALESCE(NULLIF(substring(chunk_type from 'imp([0-9])'), '')::int, 1) / 5.0) AS score
                    FROM (
-                     SELECT chunk_id, chunk_type, mtime, ts_rank(tsv, to_tsquery('english',$3), 1) AS rank
-                     FROM (
-                       SELECT chunk_id, chunk_type, mtime, tsv
-                       FROM memory_chunks WHERE ${where}
-                       ${newest}
-                     ) newest
+                     SELECT r.ctid AS place, r.chunk_type, r.mtime, ts_rank(r.tsv, to_tsquery('english',$3), 1) AS rank
+                     FROM ${ranked}
                      ORDER BY rank DESC
                      LIMIT $${capParam}
                    ) cand
                  ) s
-                 JOIN memory_chunks c ON c.tenant = $1 AND c.chunk_id = s.chunk_id
+                 JOIN memory_chunks c ON c.ctid = s.place AND c.tenant = $1
                  ORDER BY s.score DESC, s.mtime DESC NULLS LAST
                  LIMIT $${limitParam}`;
     let rows: any[];
@@ -2716,7 +2719,7 @@ export class PgStore implements StorageDriver {
       const np: unknown[] = [this.t, `%${PgStore.likeLiteral(q)}%`];
       // Match a user-assigned name OR the tool's native title (Claude ai-title,
       // OpenCode session.title). The display title prefers the user name.
-      let nwhere = `sm.tenant=$1 AND (sm.user_title ILIKE $2 OR sm.tool_title ILIKE $2)`;
+      let nwhere = `mm.source_type='session'`;
       if (projectIdFilter) { np.push(`%${PgStore.likeLiteral(projectIdFilter)}%`); nwhere += ` AND mm.project_path ILIKE $${np.length}`; }
       if (windowFloor !== undefined) { np.push(windowFloor); nwhere += ` AND mm.mtime >= $${np.length}`; }
       np.push(topK);
@@ -2727,8 +2730,14 @@ export class PgStore implements StorageDriver {
                   COALESCE(NULLIF(sm.user_title,''), sm.tool_title) AS text,
                   CASE WHEN sm.user_title ILIKE $2 THEN 'user:title' ELSE 'tool:title' END AS chunk_type,
                   mm.project_path, mm.file_path, mm.mtime, 1.0 AS rank
-           FROM session_metadata sm
-           JOIN memory_metadata mm ON mm.tenant=sm.tenant AND mm.id=sm.session_id AND mm.source_type='session'
+           FROM (
+             -- idx_session_titles holds these columns. Its condition and its order are here, because Postgres
+             -- gives the row policy most of the cost of each plan, and then sees no difference between the two.
+             SELECT session_id, user_title, tool_title FROM session_metadata
+              WHERE tenant=$1 AND (user_title ILIKE $2 OR tool_title ILIKE $2) AND (user_title <> '' OR tool_title <> '')
+              ORDER BY tenant, session_id
+           ) sm
+           JOIN memory_metadata mm ON mm.tenant=$1 AND mm.id=sm.session_id
            WHERE ${nwhere}
            ORDER BY mm.mtime DESC NULLS LAST
            LIMIT $${np.length}`, np);

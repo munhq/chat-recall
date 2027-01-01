@@ -202,6 +202,19 @@ ALTER TABLE memory_chunks ADD COLUMN IF NOT EXISTS has_vector BOOLEAN NOT NULL D
 -- idx_chunks_pending_vector_v2 predicate, so trivial chunks stay out of the
 -- pending scan entirely. Constant default ⇒ metadata-only ADD COLUMN.
 ALTER TABLE memory_chunks ADD COLUMN IF NOT EXISTS trivial BOOLEAN NOT NULL DEFAULT false;
+-- The word list of a chunk stays in the row (MAIN), and a long text goes out of line in its place. ts_rank reads the list
+-- of each match: on 2027-01-01 the lists were out of line, and 3,219 searches of production read 5.9 million blocks of
+-- them from the disk. The worker moves the lists of the older rows (moveWordLists).
+DO $$ BEGIN
+  IF (SELECT attstorage FROM pg_attribute WHERE attrelid = 'memory_chunks'::regclass AND attname = 'tsv') <> 'm' THEN
+    ALTER TABLE memory_chunks ALTER COLUMN tsv SET STORAGE MAIN;
+  END IF;
+END $$;
+CREATE TABLE IF NOT EXISTS word_list_moves (
+  tenant      TEXT PRIMARY KEY,
+  after_chunk TEXT NOT NULL,
+  done        BOOLEAN NOT NULL
+);
 -- btree_gin lets the tenant column join the tsvector in one GIN index, which
 -- puts it in the index condition. The index is built by buildConcurrentIndexes
 -- in pg-pool.ts, because CREATE INDEX CONCURRENTLY cannot run inside the

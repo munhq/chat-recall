@@ -229,6 +229,14 @@ export const CONCURRENT_INDEXES: ReadonlyArray<{ name: string; create: string; d
     drops: [],
   },
   {
+    // The titles of the sessions, for the search by name (searchFTS). The table has 1,716 wide
+    // blocks for 16,317 titles, and the search read all of them: 43 to 410 ms on 2027-01-01.
+    // author_sub is here because the row policy reads it.
+    name: 'idx_session_titles',
+    create: `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_session_titles ON session_metadata (tenant, session_id) INCLUDE (user_title, tool_title, author_sub) WHERE user_title <> '' OR tool_title <> ''`,
+    drops: [],
+  },
+  {
     // #10: the pending-vectors count and the embed worker claim both filter on
     // `has_vector = false`. This index holds only the embeddable chunks still
     // waiting for a vector, so the count is an index-only scan over a small
@@ -290,6 +298,15 @@ export const CONCURRENT_INDEXES: ReadonlyArray<{ name: string; create: string; d
     // block for each session before: 81 to 415 ms in the slow requests of 2026-12-31 (issue #118).
     name: 'idx_mm_session_feed',
     create: `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_mm_session_feed ON memory_metadata (tenant, mtime DESC) INCLUDE (id, author_sub, project_id, project_path) WHERE source_type = 'session'`,
+    drops: [],
+  },
+  {
+    // The count of the sessions of each project (sessionProjectCounts) for GET /api/status. The rows of one project
+    // are together in this index, so the count needs no sort and no hash. The row policy reads the author and the
+    // project, and they are keys, so equal entries share their space. For 10,000 sessions the count reads 12 blocks,
+    // and it read 349 before. It took 78 to 1,573 ms on 2027-01-01 (issue #79).
+    name: 'idx_mm_session_paths',
+    create: `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_mm_session_paths ON memory_metadata (tenant, project_path, author_sub, project_id) WHERE source_type = 'session'`,
     drops: [],
   },
   {
@@ -578,6 +595,47 @@ export async function mergePendingSearchEntries(poolUrl: string): Promise<Pendin
        FROM unnest($1::text[]) WITH ORDINALITY AS n(name, pos)
        JOIN pg_index i ON i.indexrelid = to_regclass(n.name) AND i.indisvalid
       ORDER BY n.pos`, [names])).rows);
+}
+
+/** The chunks that one pass of moveWordLists looks at. */
+const MOVE_PAGE = 1000;
+
+/**
+ * Put the word lists of the next chunks into their rows (munhq/chat-recall#95). A change of the storage of a column
+ * applies to the rows that a statement writes after it, so this writes each older row with an out-of-line list again.
+ * A pass takes one page of one workspace, and word_list_moves holds the place. It gives null when no workspace is left.
+ */
+export async function moveWordLists(poolUrl: string, page = MOVE_PAGE): Promise<{ looked: number; moved: number } | null> {
+  return withDdlConnection(poolUrl, async (client) => {
+    const next = (await client.query(
+      `SELECT t.tenant, coalesce(m.after_chunk, '') AS after_chunk
+         FROM (SELECT tenant FROM tenants UNION SELECT 'default') t LEFT JOIN word_list_moves m USING (tenant)
+        WHERE m.done IS NOT TRUE ORDER BY m.tenant IS NULL, t.tenant LIMIT 1`)).rows[0];
+    if (!next) return null;
+    await client.query('BEGIN');
+    try {
+      await client.query(`SELECT set_config('app.tenant', $1, true), set_config('app.viewer', '*', true)`, [next.tenant]);
+      // A write of `text` makes the word list of the row again. The text and the list keep their values.
+      const { rows: [pass] } = await client.query(
+        `WITH page AS MATERIALIZED (
+           SELECT chunk_id, pg_column_toast_chunk_id(tsv) IS NOT NULL AS outside
+             FROM memory_chunks WHERE tenant = $1 AND chunk_id > $2 ORDER BY chunk_id LIMIT $3
+         ), moved AS (
+           UPDATE memory_chunks c SET text = c.text FROM page p
+            WHERE p.outside AND c.tenant = $1 AND c.chunk_id = p.chunk_id RETURNING 1
+         ), place AS (
+           INSERT INTO word_list_moves (tenant, after_chunk, done)
+           SELECT $1, coalesce(max(chunk_id), $2), count(*) < $3 FROM page
+           ON CONFLICT (tenant) DO UPDATE SET after_chunk = excluded.after_chunk, done = excluded.done
+         )
+         SELECT (SELECT count(*) FROM page)::int AS looked, (SELECT count(*) FROM moved)::int AS moved`, [next.tenant, next.after_chunk, page]);
+      await client.query('COMMIT');
+      return pass;
+    } catch (err) {
+      await client.query('ROLLBACK');
+      throw err;
+    }
+  });
 }
 
 /**

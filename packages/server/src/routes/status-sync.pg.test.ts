@@ -17,6 +17,7 @@ import { buildConcurrentIndexes, closePgPools, ensurePgSchema, openPgPool, tenan
 import { runUnrestricted, runWithAuthor, runWithTenant } from '@chat-recall/engine/core/store/tenant-context.js';
 import { pgTestUrl } from '@chat-recall/engine/test-support/pg-urls.js';
 import { vacuumUntilVisible } from '@chat-recall/engine/test-support/visible-pages.js';
+import { createStore } from '../imports.js';
 import router from './status.js';
 
 const PG_URL = pgTestUrl();
@@ -64,12 +65,12 @@ interface Sent { sql: string; params: unknown[]; viewer: string }
     await runUnrestricted(() => tenantTx(pool, TENANT, async (c: any) => {
       await c.query('SET LOCAL synchronous_commit = on');
       await c.query(
-        `INSERT INTO memory_metadata (tenant, id, source_type, title, content_preview, project_id, mtime, indexed_at, author_sub)
+        `INSERT INTO memory_metadata (tenant, id, source_type, title, content_preview, project_id, project_path, mtime, indexed_at, author_sub)
          SELECT $1, md5(n::text)::uuid::text, CASE WHEN n <= $2::int THEN 'session' ELSE 'plan' END, 'Item ' || n,
-                repeat('text ', 100), 'git:example.com/acme/app-' || n % 50, n, n, $4
+                repeat('text ', 100), 'git:example.com/acme/app-' || n % 50, '/Users/alice/code/app-' || n % 50, n, n, $4
            FROM generate_series(1, $2::int + $3::int) n
-         UNION ALL SELECT $1, 'bob-private', 'session', 'Private', '', 'git:example.com/acme/private', 20001, 1, 'bob'
-         UNION ALL SELECT $1, 'bob-shared', 'session', 'Shared', '', 'git:example.com/acme/shared', 20000, 1, 'bob'`,
+         UNION ALL SELECT $1, 'bob-private', 'session', 'Private', '', 'git:example.com/acme/private', '/Users/bob/code/private', 20001, 1, 'bob'
+         UNION ALL SELECT $1, 'bob-shared', 'session', 'Shared', '', 'git:example.com/acme/shared', '/Users/bob/code/shared', 20000, 1, 'bob'`,
         [TENANT, SESSIONS, PLANS, ALICE.sub]);
       await c.query(
         `INSERT INTO raw_sessions (tenant, session_id, tool, mtime, size, gz, object_key, captured_at, project_id, project_path, scan_mark)
@@ -89,8 +90,8 @@ interface Sent { sql: string; params: unknown[]; viewer: string }
     process.env.CHAT_RECALL_STORAGE = saved;
   });
 
-  /** What the route answers, and the statements on the two tables that it sends. */
-  async function status(): Promise<{ body: any; sent: Sent[] }> {
+  /** What the call gives, and the statements on the two tables that it sends. */
+  async function sentBy<T>(call: () => Promise<T>): Promise<{ result: T; sent: Sent[] }> {
     const sent: Sent[] = [];
     const query = pg.Client.prototype.query;
     pg.Client.prototype.query = function (this: pg.Client, ...args: any[]) {
@@ -100,15 +101,26 @@ interface Sent { sql: string; params: unknown[]; viewer: string }
       return (query as any).apply(this, args);
     } as typeof query;
     try {
-      const res = await request(app).get('/api/status/sync');
-      expect(res.status).toBe(200);
-      return { body: res.body, sent };
+      return { result: await call(), sent };
     } finally { pg.Client.prototype.query = query; }
   }
 
+  /** What the route answers, and its statements. */
+  async function status(): Promise<{ body: any; sent: Sent[] }> {
+    const { result, sent } = await sentBy(() => request(app).get('/api/status/sync'));
+    expect(result.status).toBe(200);
+    return { body: result.body, sent };
+  }
+
+  /** The sessions of each project, as GET /api/status reads them, and the statements. */
+  const projects = () => sentBy(() => runWithTenant(TENANT, () => runWithAuthor(ALICE, async () => {
+    const store = await createStore();
+    try { return await store.sessionProjectCounts(); } finally { await store.close(); }
+  })));
+
   /** The blocks that the statements with this text read. */
-  async function blocks(text: string): Promise<number> {
-    const sent = (await status()).sent.filter(({ sql }) => sql.includes(text));
+  async function blocks(text: string, from: () => Promise<{ sent: Sent[] }> = status): Promise<number> {
+    const sent = (await from()).sent.filter(({ sql }) => sql.includes(text));
     expect(sent.length).toBeGreaterThan(0);
     let total = 0;
     for (const { sql, params, viewer } of sent) {
@@ -133,6 +145,16 @@ interface Sent { sql: string; params: unknown[]; viewer: string }
   // The table gave 1,241 blocks, and idx_mm_source_items gives 267.
   test('the count by source type reads an index', async () => {
     expect(await blocks('GROUP BY source_type')).toBeLessThan(300);
+  });
+
+  // The count read 349 blocks before, and idx_mm_session_paths gives 12.
+  test('the count of the sessions of each project reads an index', async () => {
+    const { result } = await projects();
+    expect(result.total).toBe(SESSIONS + 1);
+    expect(Object.keys(result.projects)).toHaveLength(51);
+    expect(result.projects['/Users/alice/code/app-7']).toBe(SESSIONS / 50);
+    expect(result.projects['/Users/bob/code/shared']).toBe(1);
+    expect(await blocks('GROUP BY project_path', projects)).toBeLessThan(40);
   });
 
   // The table gave 791 blocks. The primary key and idx_mm_session_feed give 421.

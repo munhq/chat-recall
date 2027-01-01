@@ -42,6 +42,10 @@ The word frequencies come from a sample of the chunks that you can see. Each
 server process reads the sample once an hour. When no more than 3,000 chunks
 match, every match is ranked.
 
+The word list of a chunk is in its row, and a long text is out of line, so the
+rank reads no other block for a match. A server that stored its chunks before
+this layout moves the lists in the background, 1,000 chunks a minute.
+
 On a server with row security, Postgres uses the search index only after a
 superuser runs `packages/server/cloud/migrations/operator/leakproof-search-operators.sql`
 once for the database. Without it, each search reads every chunk of the tenant,
