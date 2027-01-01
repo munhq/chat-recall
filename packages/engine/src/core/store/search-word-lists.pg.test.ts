@@ -55,7 +55,7 @@ const QUERY = 'quokka deploy';
     await sql(`ALTER FUNCTION pg_catalog.ts_match_vq(tsvector, tsquery) LEAKPROOF`);
     for (;;) {
       await buildConcurrentIndexes(sudo);
-      const [{ n }] = await sql(`SELECT count(*)::int AS n FROM pg_index WHERE indexrelid IN (to_regclass('idx_chunks_tenant_tsv'), to_regclass('idx_session_titles')) AND indisvalid`);
+      const [{ n }] = await sql(`SELECT count(*)::int AS n FROM pg_index WHERE indexrelid IN (to_regclass('idx_chunks_tenant_tsv_time'), to_regclass('idx_session_titles')) AND indisvalid`);
       if (n === 2) break;
       await new Promise((done) => setTimeout(done, 100));
     }

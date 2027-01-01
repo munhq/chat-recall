@@ -32,6 +32,8 @@ export interface WordSample {
   /** The words that 2 sampled chunks or more hold, sorted, with their counts. */
   words: string[];
   counts: number[];
+  /** The time that the newest 1%, 2%, … 99% of the chunks have reached. */
+  times: number[];
 }
 
 /** Read the word frequencies of the chunks that the caller can see. */
@@ -41,7 +43,10 @@ export async function sampleWords(query: Query, tenant: string): Promise<WordSam
   const percent = Number(size.percent);
   // REPEATABLE gives the count and the words the same blocks.
   const from = `FROM memory_chunks TABLESAMPLE SYSTEM (${percent}) REPEATABLE (60) WHERE tenant = `;
-  const [{ n }] = await query(`SELECT count(*)::int AS n ${from}$1`, [tenant]);
+  const [{ n, times }] = await query(
+    `SELECT count(*)::int AS n,
+            (percentile_disc(ARRAY(SELECT p / 100.0::float8 FROM generate_series(1, 99) p)) WITHIN GROUP (ORDER BY mtime DESC))::text[] AS times
+       ${from}$1`, [tenant]);
   const rows = await query(
     `SELECT word, ndoc FROM ts_stat(format('SELECT tsv ${from}%L', $1::text)) WHERE ndoc > 1`, [tenant]);
   rows.sort((a, b) => (a.word < b.word ? -1 : 1));
@@ -50,6 +55,7 @@ export async function sampleWords(query: Query, tenant: string): Promise<WordSam
     total: Math.round((n * 100) / percent),
     words: rows.map((r) => r.word),
     counts: rows.map((r) => Number(r.ndoc)),
+    times: (times ?? []).map(Number),
   };
 }
 
@@ -101,6 +107,39 @@ function prefixRows(sample: WordSample, prefix: string): number {
   let count = 0;
   for (; lo < sample.words.length && sample.words[lo].startsWith(prefix); lo++) count += sample.counts[lo];
   return (Math.min(count, sample.chunks) * sample.total) / Math.max(1, sample.chunks);
+}
+
+/** The matches after the start time, by estimate, for each match that the rank takes. It covers a word that is rarer now. */
+const START_MARGIN = 3;
+
+/**
+ * The estimate of the chunks that hold a word of a query, with no call to the database. The sample holds stems, and the
+ * stem of an English word is most often its start ('issues' has 'issu') or has an i for its y. Zero is an unknown word.
+ */
+function wordRows(sample: WordSample, word: string): number {
+  const own = prefixRows(sample, word) || prefixRows(sample, word.replace(/y$/, 'i'));
+  if (own) return own;
+  const known = new Set(sample.words);
+  for (let end = word.length - 1; end >= 3; end--) {
+    if (known.has(word.slice(0, end))) return prefixRows(sample, word.slice(0, end));
+  }
+  return 0;
+}
+
+/**
+ * A start time for a search with many matches, or undefined when the search reads the matches of all times.
+ *
+ * The rank takes the newest `cap` matches, and the search index holds the time of each chunk, so with a start time the
+ * search reads no older match from the table (#95). `all` is true when a match holds every word. An unknown word is a
+ * stop word or a rare one, and it does not count. The estimate can be too high, so the caller reads all times when fewer
+ * than `cap` matches come back.
+ */
+export function startTime(words: string[], all: boolean, sample: WordSample, cap = FTS_RANK_CAP): number | undefined {
+  const rows = words.map((word) => wordRows(sample, word)).filter((n) => n > 0);
+  if (!rows.length) return undefined;
+  const matches = all ? Math.min(...rows) : Math.max(...rows);
+  const percent = Math.ceil((100 * START_MARGIN * cap) / matches);
+  return percent <= 50 ? sample.times[percent - 1] : undefined;
 }
 
 /**

@@ -12,7 +12,7 @@ import { pgTestUrl } from '../../test-support/pg-urls.js';
 
 const PG_URL = pgTestUrl();
 const TENANT = `index_merge_${process.pid}`;
-const [TSV, TRGM] = ['idx_chunks_tenant_tsv', 'idx_chunks_tenant_trgm'];
+const [TSV, TRGM] = ['idx_chunks_tenant_tsv_time', 'idx_chunks_tenant_trgm'];
 const LIMIT = ['gin_pending_list_limit=16384'];
 const DEFAULT_LIMIT_PAGES = (4 * 1024) / 8;
 

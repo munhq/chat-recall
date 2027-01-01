@@ -227,7 +227,7 @@ DO $$ BEGIN
 EXCEPTION WHEN OTHERS THEN
   RAISE NOTICE 'btree_gin unavailable (%) — search uses the tsv-only index', SQLERRM;
 END $$;
--- The searchable index is idx_chunks_tenant_tsv, built by
+-- The searchable index is idx_chunks_tenant_tsv_time, built by
 -- buildConcurrentIndexes in pg-pool.ts. It is NOT declared here.
 --
 -- It was, alongside its replacement, and the two fought: this string recreated

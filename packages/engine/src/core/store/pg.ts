@@ -38,7 +38,7 @@ import { SERVER_DETECTOR } from '../secret-detectors.js';
 import { currentAuthor, runUnrestricted } from './tenant-context.js';
 import { getObjectStore, rawObjectKey, contentObjectKey, contentDigest, gzipTextAsync, readCachedBody } from './object-store.js';
 import { isStagedSegment, REBUILD_SUFFIX, tailOfSession, tailRange, tailRanges, TAIL_SESSIONS, TAIL_IN_RANGE, messagesOf, VISIT_SEGMENTS, TAIL_SOURCE_TYPE, TAIL_INLINE_MAX_BYTES, TAIL_COMPACT_MAX_SEGMENTS, TAIL_COMPACT_MAX_BYTES, TAIL_COMPACT_IDLE_MS, TAIL_SEGMENT_TARGET_BYTES, tailRowId, parseTailRowId, tailStateOf, mergeEnvelopeWithTails, pageEnvelope, peekEnvelopeTail, markerTail, planPageRead, rebuildTailId, repairTailId, splitInRowRebuild, scanEnvelopeText, INGEST_PARSE_MAX_BYTES, splitIntoPages, TAIL_REPAGE_MIN_BASE_BYTES, type EnvelopePage, type TailBody, type TailState } from './session-tails.js';
-import { cachedSample, FTS_RANK_CAP, sampleWords, searchUsesIndex, selectiveTerms, type WordSample } from './fts-terms.js';
+import { cachedSample, FTS_RANK_CAP, sampleWords, searchUsesIndex, selectiveTerms, startTime, type WordSample } from './fts-terms.js';
 import { embedPolicy, trivialSessionPredicateSql } from './embed-policy.js';
 import { runAfterCommit, runHooks, type CommitHook } from './after-commit.js';
 
@@ -2600,13 +2600,14 @@ export class PgStore implements StorageDriver {
     const sample = await this.wordSample();
     // The cut sorts the places of the rows, and then reads the word list of each row that stays. With the lists in the
     // sort, 3,000 of them passed work_mem, and the sort went to the disk.
-    const ranked = sample
-      ? `(SELECT ctid AS place FROM memory_chunks WHERE ${where} ORDER BY mtime DESC, chunk_id LIMIT ${FTS_RANK_CAP}) newest
+    const ranked = (since: string) => sample
+      ? `(SELECT ctid AS place FROM memory_chunks WHERE ${where}${since} ORDER BY mtime DESC, chunk_id LIMIT ${FTS_RANK_CAP}) newest
                      JOIN memory_chunks r ON r.ctid = newest.place`
       : `memory_chunks r WHERE ${where}`;
-    const sql = `SELECT c.chunk_id, c.item_id, c.source_type, c.title, c.text, c.chunk_type, c.project_path, c.file_path, c.mtime, s.rank
+    // `seen` is the number of the matches that the rank took.
+    const sql = (since: string) => `SELECT c.chunk_id, c.item_id, c.source_type, c.title, c.text, c.chunk_type, c.project_path, c.file_path, c.mtime, s.rank, s.seen
                  FROM (
-                   SELECT place, rank, mtime,
+                   SELECT place, rank, mtime, seen,
                           (rank / NULLIF(max(rank) OVER (), 0))
                           * (CASE WHEN chunk_type LIKE 'subagent%' THEN 0.4
                                   WHEN chunk_type LIKE 'tool_result%' OR chunk_type = 'harness' THEN 0.5
@@ -2614,8 +2615,9 @@ export class PgStore implements StorageDriver {
                           + 0.15 * exp(-LEAST(GREATEST($${nowParam}::double precision - COALESCE(mtime, 0), 0) / (14.0 * 86400000), 60))
                           + 0.10 * (COALESCE(NULLIF(substring(chunk_type from 'imp([0-9])'), '')::int, 1) / 5.0) AS score
                    FROM (
-                     SELECT r.ctid AS place, r.chunk_type, r.mtime, ts_rank(r.tsv, to_tsquery('english',$3), 1) AS rank
-                     FROM ${ranked}
+                     SELECT r.ctid AS place, r.chunk_type, r.mtime, ts_rank(r.tsv, to_tsquery('english',$3), 1) AS rank,
+                            count(*) OVER () AS seen
+                     FROM ${ranked(since)}
                      ORDER BY rank DESC
                      LIMIT $${capParam}
                    ) cand
@@ -2625,10 +2627,18 @@ export class PgStore implements StorageDriver {
                  LIMIT $${limitParam}`;
     let rows: any[];
     try {
-      const run = (select: string, rank: string) => {
+      // The newest FTS_RANK_CAP matches are the same with a start time and without one. When fewer than that come back
+      // after the start time, the search reads the matches of all times.
+      const run = async (select: string, rank: string, all = false) => {
         params[1] = select;
         params[2] = rank;
-        return this.qr(sql, params);
+        const words = select.split(/:\*(?: [&|] )?/).filter(Boolean);
+        const start = sample && !projectIdFilter ? startTime(words, all, sample) : undefined;
+        if (start !== undefined && start > (windowFloor ?? 0)) {
+          const recent = await this.qr(sql(` AND mtime >= $${params.length + 1}`), [...params, start]);
+          if (Number(recent[0]?.seen) >= FTS_RANK_CAP) return recent;
+        }
+        return this.qr(sql(''), params);
       };
       // Each attempt is wider than the one before it. The next one runs when
       // fewer than 3 rows came back:
@@ -2637,7 +2647,7 @@ export class PgStore implements StorageDriver {
       //   3. any term.
       // An OR attempt ranks by every term, so a chunk that also holds the
       // common words of the query keeps the rank that those words give.
-      rows = andTsq ? await run(andTsq, andTsq) : [];
+      rows = andTsq ? await run(andTsq, andTsq, true) : [];
       if (rows.length < 3) {
         const narrowTsq = sample ? await this.selectiveTsQuery(orTsq, sample) : orTsq;
         rows = await run(narrowTsq, orTsq);

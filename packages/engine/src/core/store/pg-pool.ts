@@ -46,8 +46,10 @@ async function setScopeGucs(c: any, tenant: string): Promise<void> {
   // the whole tenant"; a real request sets the viewer's sub (or '' for a
   // null-sub self-host request, which then sees only NULL-author rows).
   const viewer = viewerGuc();
-  // One statement for both: each transaction pays this round trip.
-  await c.query("SELECT set_config('app.tenant', $1, true), set_config('app.viewer', $2, true)", [tenant, viewer]);
+  // One statement for all: each transaction pays this round trip.
+  // The planner adds the cost of the row policy for each row, also where the policy never looks at the parent. A short read
+  // then passes jit_above_cost, and Postgres compiles it: 45 of the 68 ms of a search in 300,000 chunks (#95).
+  await c.query("SELECT set_config('app.tenant', $1, true), set_config('app.viewer', $2, true), set_config('jit', 'off', true)", [tenant, viewer]);
   viewerOf.set(c, viewer);
 }
 
@@ -230,9 +232,12 @@ export const CONCURRENT_INDEXES: ReadonlyArray<{ name: string; create: string; d
     // 194 MB on that corpus). Cost per search follows the tenant's own rows
     // rather than the whole corpus, which is what makes it hold at 1000
     // tenants.
-    name: 'idx_chunks_tenant_tsv',
-    create: 'CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_chunks_tenant_tsv ON memory_chunks USING GIN (tenant, tsv)',
-    drops: ['idx_chunks_tsv'],
+    //
+    // The time is in the index because a search ranks the newest matches only. Without it, the search read the row of
+    // each match to find its time: one block for each match (#95).
+    name: 'idx_chunks_tenant_tsv_time',
+    create: 'CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_chunks_tenant_tsv_time ON memory_chunks USING GIN (tenant, tsv, mtime)',
+    drops: ['idx_chunks_tsv', 'idx_chunks_tenant_tsv'],
     mergedByWorker: true,
   },
   {

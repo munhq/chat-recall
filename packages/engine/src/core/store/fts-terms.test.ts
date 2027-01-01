@@ -1,10 +1,11 @@
 /** #60: the words of a long query that select its candidates. */
 import { describe, expect, test } from 'vitest';
-import { cachedSample, selectiveTerms, type WordSample } from './fts-terms.js';
+import { cachedSample, selectiveTerms, startTime, type WordSample } from './fts-terms.js';
 
 // 1,000 sampled chunks of a corpus of 300,000.
 const sample = (total = 300_000): WordSample => ({
   chunks: 1000, total, words: ['failov', 'issu', 'work', 'worker'], counts: [4, 300, 500, 100],
+  times: Array.from({ length: 99 }, (_, i) => 1000 - i),
 });
 const q = (...stems: string[]) => stems.map((s) => ({ term: s, tsquery: s === 'the' ? '' : `'${s}':*` }));
 
@@ -24,6 +25,27 @@ describe('selectiveTerms (#60)', () => {
   });
   test('a term with two stems has the frequency of its rarest stem', () => {
     expect(selectiveTerms([{ term: 'work_failover:*', tsquery: "'work':* <-> 'failov':*" }, ...q('issu')], sample())).toEqual(['work_failover:*']);
+  });
+});
+
+describe('startTime (#95)', () => {
+  test('a common word starts at the time that holds three times the cap', () => {
+    // 'issu' has 90,000 chunks, so 9,000 of them are in the newest 10%.
+    for (const word of ['issu', 'issue', 'issues']) expect(startTime([word], false, sample())).toBe(991);
+  });
+  test('all the words have the matches of the rarest, and any word has those of the most common', () => {
+    expect(startTime(['working', 'issue'], true, sample())).toBe(991);
+    expect(startTime(['working', 'issue'], false, sample())).toBe(996);
+  });
+  test('a stop word or an unknown word does not change the start', () => {
+    expect(startTime(['the', 'issue', 'pgbouncer'], true, sample())).toBe(991);
+  });
+  test('a rare word, an unknown word, no word and a small corpus have no start', () => {
+    for (const words of [['failover'], ['pgbouncer'], ['the'], []]) expect(startTime(words, false, sample())).toBeUndefined();
+    expect(startTime(['work'], false, sample(3000))).toBeUndefined();
+  });
+  test('a word with a y has the stem with an i', () => {
+    expect(startTime(['library'], false, { ...sample(), words: ['librari'], counts: [300] })).toBe(991);
   });
 });
 
