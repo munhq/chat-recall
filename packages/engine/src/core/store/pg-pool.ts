@@ -374,6 +374,32 @@ export const CONCURRENT_INDEXES: ReadonlyArray<{ name: string; create: string; d
     drops: [],
   },
   {
+    // The list of the sessions that a reboot stopped filters by stopped_at and
+    // takes the newest by updated_at. The owner index gave every row of the owner:
+    // 0.41 to 0.95 s in two slow traces of GET /api/live-sessions/ on 2027-01-01
+    // (issue #128).
+    name: 'idx_live_sessions_stopped',
+    create: 'CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_live_sessions_stopped ON live_sessions (tenant, owner_sub, stopped_at, updated_at DESC)',
+    drops: [],
+  },
+  {
+    // The list of the sessions that still run filters state <> 'ended' and takes
+    // the newest by updated_at. The owner index gave every ended row of the owner:
+    // 0.10 s in a slow trace of GET /api/live-sessions/ on 2027-01-01 (issue #128).
+    name: 'idx_live_sessions_running',
+    create: `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_live_sessions_running ON live_sessions (tenant, owner_sub, updated_at DESC) WHERE state <> 'ended'`,
+    drops: [],
+  },
+  {
+    // The list of the open asks filters by kind and answered_at and takes the
+    // newest by created_at and id. The open index gave all rows of the kind and
+    // sorted them: 0.09 s in a slow trace of GET /api/live-sessions/ on 2027-01-01
+    // (issue #128).
+    name: 'idx_session_messages_asks',
+    create: `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_session_messages_asks ON session_messages (tenant, owner_sub, created_at DESC, id DESC) WHERE answered_at IS NULL AND kind IN ('ask', 'blocked')`,
+    drops: [],
+  },
+  {
     // Each hook event of a session asks for the cards of that session.
     name: 'idx_team_tasks_session',
     create: 'CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_team_tasks_session ON team_tasks (tenant, linked_session_id) WHERE linked_session_id IS NOT NULL',
