@@ -188,12 +188,13 @@ router.get('/', async (req, res) => {
     // outcome classifier, batched once. lastStopReason ('end_turn' etc.) is a
     // transport detail, not an outcome — matching it against 'shipped' left
     // the completion signal permanently at "no outcomes yet" while 10k
-    // classified outcomes existed. One getMany over the candidate ids.
+    // classified outcomes existed. One read over the candidate ids.
     const outcomeById = new Map<string, string>();
     try {
       const oc = await createOutcomeCache();
       try {
-        const rows = await oc.getMany(allItems.map((i) => i.id));
+        // The viewer has read these sessions. badges() then reads its index only: the policy of a full row looks up the session of each one.
+        const rows = await oc.badges(allItems.map((i) => i.id));
         for (const [id, r] of rows) if (r?.status) outcomeById.set(id, r.status);
       } finally { await oc.close(); }
     } catch { /* outcome-less analytics still renders */ }

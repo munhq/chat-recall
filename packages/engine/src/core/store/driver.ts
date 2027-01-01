@@ -265,8 +265,19 @@ export interface CodeProjectSignals extends RecommendationEvidence {
 
 /** One page of an export. */
 export interface ExportPage { parts: string[]; written: number; rows: number; more: boolean }
-/** The rows in one part of an export page. */
-export const EXPORT_PART_ROWS = 1000;
+/** The length of one part of an export page. */
+const EXPORT_PART_LENGTH = 1024 * 1024;
+/** Cut a text of lines into parts of whole lines. */
+export function linesInParts(text: string, length = EXPORT_PART_LENGTH): string[] {
+  const parts: string[] = [];
+  for (let from = 0; from < text.length;) {
+    const end = text.indexOf('\n', from + length - 1);
+    const to = end < 0 ? text.length : end + 1;
+    parts.push(text.slice(from, to));
+    from = to;
+  }
+  return parts;
+}
 
 /** The bytes that `exportPage` counts for the short columns of a row. */
 export const ITEM_ROW_BYTES = 400;

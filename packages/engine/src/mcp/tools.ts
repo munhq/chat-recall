@@ -5173,11 +5173,11 @@ async function dispatchTool(request: { params: { name: string; arguments?: unkno
             return { content: [{ type: 'text', text: lines.join('\n') }] };
           }
           // sessions
-          const r = await remoteGetQS<{ sessions: Array<{ sessionId: string; total?: number; byDetector?: Record<string, number> }> }>(
+          const r = await remoteGetQS<{ sessions: Array<{ sessionId: string; total?: number; detectors?: Record<string, number> }> }>(
             '/api/secrets/sessions', { min: params.min_detectors });
           const lines = ['# Sessions with secret findings\n'];
           for (const s of (r.sessions ?? []).slice(0, params.top_k)) {
-            const det = s.byDetector ? Object.entries(s.byDetector).map(([k, n]) => `${k}:${n}`).join(' · ') : '';
+            const det = s.detectors ? Object.entries(s.detectors).map(([k, n]) => `${k}:${n}`).join(' · ') : '';
             lines.push(`- **${s.sessionId}** — ${s.total ?? 0} finding(s)${det ? ` · ${det}` : ''}`);
           }
           if (!r.sessions?.length) lines.push('_No sessions with findings._');

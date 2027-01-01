@@ -78,7 +78,9 @@ const QUERY = 'quokka deploy';
     // The store builds its other indexes in the background, and VACUUM marks no page while such a build holds a snapshot.
     for (;;) {
       await sql('VACUUM ANALYZE session_metadata'); // desk: allow Q-PERF-5 the test waits for the end of the builds
-      if ((await sql(`SELECT relallvisible AS n FROM pg_class WHERE relname = 'session_metadata'`))[0].n > 0) break;
+      // The pages of the other tests can be visible before the pages of this one: 337 blocks were read on 2027-01-01.
+      const [{ hidden }] = await sql(`SELECT relpages - relallvisible AS hidden FROM pg_class WHERE oid = 'session_metadata'::regclass`);
+      if (hidden <= 20) break;
       await new Promise((done) => setTimeout(done, 100));
     }
     await sql('VACUUM ANALYZE memory_metadata');

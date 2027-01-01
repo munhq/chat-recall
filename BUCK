@@ -241,6 +241,7 @@ node_modules(
     root = "packages/server/client",
     private_packages = True,
     toolchain = {"DESK_TOOLCHAIN": read_root_config("desk", "toolchain", "")},
+    composed = True,
 )
 
 # The shared engine, compiled: the client imports its secret classifier, and the server and the CLI run on it.
@@ -341,6 +342,7 @@ node_modules(
     name = "request-budget-tools",
     root = "test/request-budget/tools",
     srcs = ["test/request-budget/tools/package.json", "test/request-budget/tools/package-lock.json"],
+    composed = True,
 )
 
 # ── The cloud image (docker/Dockerfile.server, target `cloud`) ─────────────────────────────────────────────────────────────────

@@ -21,13 +21,13 @@
     {
       "repo": "munhq/desk",
       "path": ".desk/workflows/buck-base",
-      "at": 1420,
+      "at": 1430,
       "subpath": "workflows/buck-base"
     },
     {
       "repo": "munhq/desk",
       "path": ".desk/workflows/buck-node",
-      "at": 1420,
+      "at": 1430,
       "subpath": "workflows/buck-node"
     },
     {
@@ -866,7 +866,8 @@
       },
       "GET /api/data/export": {
         "blocks": 930,
-        "reason": "The endpoint reads rows that grow with the history of the tenant (#79)"
+        "p95Ms": 220,
+        "reason": "One request writes the whole history of the tenant, and the time follows the number of its sessions (#79)"
       },
       "GET /api/data/retention": {},
       "GET /api/data/tombstones": {},
@@ -919,7 +920,10 @@
         "reason": "The endpoint reads rows that grow with the history of the tenant (#79)"
       },
       "GET /api/live-sessions/asks": {},
-      "GET /api/live-sessions/ended": {},
+      "GET /api/live-sessions/ended": {
+        "blocks": 600,
+        "reason": "A page reads the stored conversation, the outcome and the summary of 50 sessions by their keys (#116)"
+      },
       "GET /api/live-sessions/thread/:threadId": {},
       "GET /api/me": {},
       "GET /api/memory/browse/:sourceType": {},
@@ -1230,7 +1234,10 @@
       "PUT /api/settings": {},
       "PUT /api/tasks/policy": {},
       "PUT /api/tenants/:slug/entitlement": {},
-      "TOOL recall_analytics_summary": {},
+      "TOOL recall_analytics_summary": {
+        "blocks": 1000,
+        "reason": "The endpoint reads rows that grow with the history of the tenant (#79)"
+      },
       "TOOL recall_claude_suggestions": {
         "queries": 68,
         "blocks": 3000,

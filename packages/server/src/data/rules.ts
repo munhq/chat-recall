@@ -55,6 +55,7 @@ const ROUTES: RequestBudgetOptions['routes'] = {
   '/api/ledgers/vault-uploads': { rows: 13000, reason: ROWS },
   '/api/live-sessions': { limit: 14, repeats: 5, reason: READS },
   '/api/live-sessions/:address': { limit: 14, repeats: 5, reason: READS },
+  '/api/live-sessions/ended': { limit: 15, repeats: 5, reason: READS },
   '/api/live-sessions/event': { limit: 17, repeats: 5, reason: READS },
   '/api/live-sessions/inbox': { limit: 13, reason: READS },
   '/api/live-sessions/messages': { limit: 20, repeats: 5, reason: READS },

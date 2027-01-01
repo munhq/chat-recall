@@ -182,6 +182,8 @@ export async function seed(sql, items, { now = Date.now(), home = '/home/user' }
   await put('kg_triples', { ...fact, id: id('decided'), subject: area, predicate: `'decided'`, object: id('entity', `1 + (g - 1) % ${n}`), origin: `'asserted'` }, decisions);
   await put('kg_triples', { ...fact, id: id('because'), subject: area, predicate: `'because'`, object: id('entity', `1 + g % ${n}`), origin: `'asserted'` }, decisions);
   await put('kg_triples', { ...fact, id: id('chose'), subject: `'example_app'`, predicate: `'chose'`, object: id('entity', `1 + (g - 1) % ${n}`), origin: `'extracted'` }, decisions);
+  // The server keeps the measured size of a team. Only the first request of a new team measures it.
+  await put('kv_store', { ...tenant, scope: `'meter'`, key: `'stored_bytes'`, value: quote(JSON.stringify({ bytes: 20_000_000, at: now })), updated_at: now }, 1);
   await put('kv_store', { ...tenant, scope: `'notes'`, key: id('key'), value: json({ text: 'A value' }), updated_at: at() }, n);
 
   // The code of the projects. The first project has `items` findings, hotspots and actions.
@@ -213,6 +215,8 @@ export async function seed(sql, items, { now = Date.now(), home = '/home/user' }
   // The live sessions: 20 run, and the other ones ended. The messages of the first one, and its open questions.
   const live = (key, state) => ({ ...tenant, session_id: key, owner_sub: quote(OWNER), label: `'worker-' || ${key}`, cwd: projectPath(), doing: `'Work on it'`, state, last_event: `'Stop'`, last_seen: at(1000), started_at: at(), updated_at: at(1000), project: projectId() });
   await put('live_sessions', live(id('session'), `CASE WHEN g <= 20 THEN 'idle' ELSE 'ended' END`), n);
+  // One ended session with a stored conversation is there for each size of the data.
+  await put('live_sessions', live(id('spare-session'), `'ended'`), 1);
   await put('live_sessions', { ...live(id('child'), `'idle'`), parent_session: `'session-00001'` }, 5);
   const note = { ...tenant, owner_sub: quote(OWNER), from_session: `'child-00001'`, to_session: `'session-00001'`, body: sentence(), created_at: at() };
   await put('session_messages', { ...note, id: `'m_' || lpad(to_hex(g), 16, '0')`, kind: pick(['fyi', 'fyi', 'ask']), thread_id: `'m_' || lpad(to_hex(1 + (g - 1) / 10 * 10), 16, '0')`, delivered_at: now, answered_at: now }, n);

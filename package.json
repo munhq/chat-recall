@@ -43,6 +43,7 @@
     "node": ">=22.12"
   },
   "overrides": {
+    "better-call": "1.4.6",
     "@types/express": "^5.0.6"
   },
   "license": "Elastic-2.0",
