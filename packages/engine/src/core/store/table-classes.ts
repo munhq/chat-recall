@@ -146,7 +146,7 @@ export const STORE_TABLE_CLASSES: Record<string, TableClass> = {
   live_sessions: { class: 'record', text: 'The agent sessions that run now' },
   session_messages: { class: 'record', text: 'The messages between the agent sessions of one person, for 30 days' },
   feedback: { class: 'record', retention: 'forever, the message of a person is kept', text: 'The enquiries and the feedback' },
-  schema_bootstrap: { class: 'record', retention: 'forever, the table has one row', text: 'The hash of the schema that this database has' },
+  schema_bootstrap: { class: 'record', retention: 'forever, the table has one row', text: 'The hash of the schema that this database has, and the last compare of the kept sums' },
 };
 
 /** The table that PgVectorStore makes. It needs the extension `vector`, which the database of the check does not have. */

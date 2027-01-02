@@ -451,28 +451,51 @@ export function backlogRefreshMs(raw: string | undefined = process.env.BACKLOG_R
   return Math.max(5000, Number(raw) || DEFAULT_BACKLOG_REFRESH_MS);
 }
 
-/** The compare reads every chunk, 9.3 s on the largest workspace on 2027-01-01, so it runs one time a day for each pod. */
-const TOTALS_CHECK_MS = 24 * 60 * 60 * 1000;
+/** How often a pod asks whether the compare of this day ran. */
+const TOTALS_CHECK_MS = 60 * 60 * 1000;
 
 /** Compare the kept sums of the chunks with a count of them, and report each difference. */
 export async function checkChunkTotals(pool: any): Promise<number> {
   const slugs = (await pool.query('SELECT tenant FROM tenants')).rows.map((r: { tenant: string }) => r.tenant) as string[];
   let wrong = 0;
   for (const t of slugs) {
-    const rows = (await tenantQuery(pool, t, 'SELECT kind, kept, counted FROM chunk_totals_wrong($1)', [t])).rows; // desk: allow Q-PERF-5 row security opens one workspace at a time, and the check runs one time a day
+    const rows = (await tenantQuery(pool, t, 'SELECT kind, kept, counted FROM chunk_totals_wrong($1)', [t])).rows; // desk: allow Q-PERF-5 row security opens one workspace at a time, and one pod runs the check one time a day
     for (const r of rows) log.error({ tenant: t, kind: r.kind, kept: Number(r.kept), counted: Number(r.counted) }, 'the kept sum of the chunks is wrong');
     wrong += rows.length;
-    const items = (await tenantQuery(pool, t, 'SELECT source_type, missing FROM item_totals_diff($1)', [t])).rows; // desk: allow Q-PERF-5 row security opens one workspace at a time, and the check runs one time a day
+    const items = (await tenantQuery(pool, t, 'SELECT source_type, missing FROM item_totals_diff($1)', [t])).rows; // desk: allow Q-PERF-5 row security opens one workspace at a time, and one pod runs the check one time a day
     for (const r of items) log.error({ tenant: t, kind: r.source_type, missing: Number(r.missing) }, 'the kept sum of the items is wrong');
     wrong += items.length;
   }
+  return wrong;
+}
+
+/**
+ * The compare reads every chunk, 9.3 s on the largest workspace on 2027-01-01. One pod runs it one time a day, and the
+ * row of schema_bootstrap holds the time and the result for all pods. With a timer in each pod, each rollout ran it
+ * again: 1,642 calls read 1.9 million blocks in 6 hours on 2027-01-02.
+ */
+export async function dailyTotalsCheck(pool: any, check: (pool: any) => Promise<number> = checkChunkTotals): Promise<number> {
+  const mine = await pool.query(
+    `UPDATE schema_bootstrap SET totals_checked_at = now()
+      WHERE id = 1 AND (totals_checked_at IS NULL OR totals_checked_at < now() - interval '1 day') RETURNING id`);
+  if (mine.rows.length > 0) {
+    try {
+      await pool.query('UPDATE schema_bootstrap SET totals_wrong = $1 WHERE id = 1', [await check(pool)]);
+    } catch (e) {
+      // The next pod that asks runs the compare that did not end.
+      await pool.query('UPDATE schema_bootstrap SET totals_checked_at = NULL WHERE id = 1');
+      throw e;
+    }
+  }
+  const { rows } = await pool.query('SELECT totals_wrong FROM schema_bootstrap WHERE id = 1');
+  const wrong = Number(rows[0]?.totals_wrong ?? 0);
   gChunkTotalsWrong.set(wrong);
   return wrong;
 }
 
 async function runTotalsCheck(): Promise<void> {
   try {
-    await checkChunkTotals(await openPgPool());
+    await dailyTotalsCheck(await openPgPool());
   } catch (e) {
     log.warn({ err: e instanceof Error ? e.message : String(e) }, 'the compare of the chunk sums did not run');
   }

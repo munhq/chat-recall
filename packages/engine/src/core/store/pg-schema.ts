@@ -2045,6 +2045,10 @@ CREATE TABLE IF NOT EXISTS schema_bootstrap (
   schema_hash TEXT NOT NULL,
   applied_at  TIMESTAMPTZ NOT NULL
 );
+-- The daily compare of the kept sums (dailyTotalsCheck in packages/server/src/routes/metrics.ts): the time when a pod
+-- started the last one, and the number of the wrong sums that it found.
+ALTER TABLE schema_bootstrap ADD COLUMN IF NOT EXISTS totals_checked_at TIMESTAMPTZ;
+ALTER TABLE schema_bootstrap ADD COLUMN IF NOT EXISTS totals_wrong INTEGER;
 
 -- The class of the data of each table, for the check data-policy.
 ${tableCommentsSql(STORE_TABLE_CLASSES)}
