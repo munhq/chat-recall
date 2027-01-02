@@ -154,6 +154,27 @@
       ]
     }
   ],
+  "deploys": [
+    {
+      "name": "chat-recall",
+      "namespace": "chat-recall",
+      "deployments": {
+        "names": [
+          "chat-recall",
+          "chat-recall-worker"
+        ]
+      },
+      "containers": {
+        "migrate": "cloud",
+        "chat-recall": "cloud"
+      },
+      "canary": {
+        "container": "chat-recall",
+        "timeoutMinutes": 5
+      },
+      "timeoutMinutes": 15
+    }
+  ],
   "validation": [
     {
       "name": "checks",
