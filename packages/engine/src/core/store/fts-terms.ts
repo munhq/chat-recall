@@ -179,6 +179,13 @@ function wordRows(sample: WordSample, word: string): number {
   return 0;
 }
 
+/** The estimate of the matches of a search. `all` is true when a match holds every word. Undefined when the sample knows no word. */
+export function estimatedMatches(words: string[], all: boolean, sample: WordSample): number | undefined {
+  const rows = words.map((word) => wordRows(sample, word)).filter((n) => n > 0);
+  if (!rows.length) return undefined;
+  return all ? Math.min(...rows) : Math.max(...rows);
+}
+
 /**
  * The newest share of the chunks, in percent, that a search with many matches reads, or undefined for all times.
  * `times` of the sample holds the start time of each percent.
@@ -189,9 +196,8 @@ function wordRows(sample: WordSample, word: string): number {
  * fewer than `cap` matches come back.
  */
 export function startPercent(words: string[], all: boolean, sample: WordSample, cap = FTS_RANK_CAP): number | undefined {
-  const rows = words.map((word) => wordRows(sample, word)).filter((n) => n > 0);
-  if (!rows.length) return undefined;
-  const matches = all ? Math.min(...rows) : Math.max(...rows);
+  const matches = estimatedMatches(words, all, sample);
+  if (matches === undefined) return undefined;
   const percent = Math.ceil((100 * START_MARGIN * cap) / matches);
   return percent <= START_MAX_PERCENT ? percent : undefined;
 }

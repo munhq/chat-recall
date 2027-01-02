@@ -212,6 +212,10 @@ CREATE TABLE IF NOT EXISTS chunk_row_moves (
   after_chunk TEXT NOT NULL,
   done        BOOLEAN NOT NULL
 );
+-- The search index keeps the entry of an old row version until a vacuum, and a search reads the table for each entry. With
+-- the default of 20% of the rows, a search of 2027-01-02 took 15,502 entries for 11,534 rows (#95). A vacuum now runs
+-- after about 5% of the rows changed.
+ALTER TABLE memory_chunks SET (autovacuum_vacuum_scale_factor = 0.05);
 -- btree_gin lets the tenant column join the tsvector in one GIN index, which
 -- puts it in the index condition. The index is built by buildConcurrentIndexes
 -- in pg-pool.ts, because CREATE INDEX CONCURRENTLY cannot run inside the

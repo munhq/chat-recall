@@ -168,5 +168,7 @@ interface Sent { sql: string; params: unknown[]; viewer: string }
     for (const { reloptions } of rows) {
       expect(reloptions).toEqual(expect.arrayContaining(['autovacuum_vacuum_scale_factor=0.02', 'autovacuum_vacuum_insert_scale_factor=0.02']));
     }
+    const chunks = await client.query(`SELECT reloptions FROM pg_class WHERE oid = 'memory_chunks'::regclass`);
+    expect(chunks.rows[0].reloptions).toContain('autovacuum_vacuum_scale_factor=0.05');
   });
 });

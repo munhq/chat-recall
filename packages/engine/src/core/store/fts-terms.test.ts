@@ -1,6 +1,6 @@
 /** #60: the words of a long query that select its candidates. */
 import { describe, expect, test, vi } from 'vitest';
-import { cachedSample, selectiveTerms, startPercent, widerPercent, type WordSample } from './fts-terms.js';
+import { cachedSample, estimatedMatches, selectiveTerms, startPercent, widerPercent, type WordSample } from './fts-terms.js';
 
 // 1,000 sampled chunks of a corpus of 300,000.
 const sample = (total = 300_000): WordSample => ({
@@ -46,6 +46,16 @@ describe('startPercent (#95)', () => {
   });
   test('a word with a y has the stem with an i', () => {
     expect(startPercent(['library'], false, { ...sample(), words: ['librari'], counts: [300] })).toBe(7);
+  });
+});
+
+describe('estimatedMatches (#95)', () => {
+  test('all the words bound the matches by the rarest one, and any word by the most common one', () => {
+    const [rare, common] = [estimatedMatches(['issue'], false, sample())!, estimatedMatches(['working'], false, sample())!];
+    expect(rare).toBeLessThan(common);
+    expect(estimatedMatches(['working', 'issue'], true, sample())).toBe(rare);
+    expect(estimatedMatches(['working', 'issue'], false, sample())).toBe(common);
+    expect(estimatedMatches(['pgbouncer'], false, sample())).toBeUndefined();
   });
 });
 

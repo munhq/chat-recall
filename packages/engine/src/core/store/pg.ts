@@ -38,7 +38,7 @@ import { SERVER_DETECTOR } from '../secret-detectors.js';
 import { currentAuthor, runUnrestricted } from './tenant-context.js';
 import { getObjectStore, rawObjectKey, contentObjectKey, contentDigest, gzipTextAsync, readCachedBody } from './object-store.js';
 import { isStagedSegment, REBUILD_SUFFIX, tailOfSession, tailRange, tailRanges, TAIL_SESSIONS, TAIL_IN_RANGE, messagesOf, VISIT_SEGMENTS, TAIL_SOURCE_TYPE, TAIL_INLINE_MAX_BYTES, TAIL_COMPACT_MAX_SEGMENTS, TAIL_COMPACT_MAX_BYTES, TAIL_COMPACT_IDLE_MS, TAIL_SEGMENT_TARGET_BYTES, tailRowId, parseTailRowId, tailStateOf, mergeEnvelopeWithTails, pageEnvelope, peekEnvelopeTail, markerTail, planPageRead, rebuildTailId, repairTailId, splitInRowRebuild, scanEnvelopeText, INGEST_PARSE_MAX_BYTES, splitIntoPages, TAIL_REPAGE_MIN_BASE_BYTES, type EnvelopePage, type TailBody, type TailState } from './session-tails.js';
-import { cachedSample, FTS_RANK_CAP, sampleWords, searchUsesIndex, selectiveTerms, startPercent, widerPercent, type WordSample } from './fts-terms.js';
+import { cachedSample, FTS_RANK_CAP, sampleWords, searchUsesIndex, selectiveTerms, estimatedMatches, startPercent, widerPercent, type WordSample } from './fts-terms.js';
 import { slowPlan } from './slow-plan.js';
 import { createLogger } from '../logger.js';
 import { sharedRedis } from './clients.js';
@@ -2642,11 +2642,12 @@ export class PgStore implements StorageDriver {
         params[1] = select;
         params[2] = rank;
         const words = select.split(/:\*(?: [&|] )?/).filter(Boolean);
+        const estimate = sample ? { estimate: estimatedMatches(words, all, sample), sampled: sample.chunks, words: words.length, all } : {};
         /** The newest `percent` of the chunks: its rows when they hold enough matches, and the number of the matches. */
         const newest = async (percent: number | undefined): Promise<{ rows?: any[]; seen: number }> => {
           const start = percent === undefined ? undefined : sample?.times[percent - 1];
           if (start === undefined || start <= (windowFloor ?? 0)) return { seen: 0 };
-          const recent = await this.timedSearch(sql(` AND mtime >= $${params.length + 1}`), [...params, start]);
+          const recent = await this.timedSearch(sql(` AND mtime >= $${params.length + 1}`), [...params, start], { ...estimate, percent });
           const seen = Number(recent[0]?.seen ?? 0);
           return seen >= FTS_RANK_CAP ? { rows: recent, seen } : { seen };
         };
@@ -2654,7 +2655,7 @@ export class PgStore implements StorageDriver {
         const first = await newest(percent);
         if (first.rows) return first.rows;
         const second = percent !== undefined && first.seen > 0 ? await newest(widerPercent(percent, first.seen)) : first;
-        return second.rows ?? this.timedSearch(sql(''), [...params]);
+        return second.rows ?? this.timedSearch(sql(''), [...params], estimate);
       };
       // Each attempt is wider than the one before it. The next one runs when
       // fewer than 3 rows came back:
@@ -2772,13 +2773,16 @@ export class PgStore implements StorageDriver {
     }
   }
 
-  /** The rows of a statement that ranks. A slow one logs the steps of its plan after the answer (`slow-plan.ts`). */
-  private async timedSearch(sql: string, params: unknown[]): Promise<any[]> {
+  /**
+   * The rows of a statement that ranks. A slow one logs its estimate of the matches, and the steps of its plan after the
+   * answer (`slow-plan.ts`). The estimate and the real count of the plan say if the sample of the words is right (#95).
+   */
+  private async timedSearch(sql: string, params: unknown[], chosen: Record<string, number | boolean | undefined>): Promise<any[]> {
     const began = performance.now();
     const rows = await this.qr(sql, params);
     const ms = Math.round(performance.now() - began);
     void slowPlan(ms, (prefix) => this.qr(prefix + sql, params)).then(
-      (steps) => { if (steps) searchLog.info({ ms, steps }, 'the plan of a slow search'); },
+      (steps) => { if (steps) searchLog.info({ ms, ...chosen, steps }, 'the plan of a slow search'); },
       (err) => searchLog.warn({ err }, 'the plan of a slow search is not readable'));
     return rows;
   }
