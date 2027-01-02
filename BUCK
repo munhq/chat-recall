@@ -2,7 +2,7 @@
 # NativeLink serves the result of a shard whose inputs did not change, and the shards run in parallel on the workers. The
 # rules are the workflow buck-node, mounted by `checkouts` of .desk/config.json. The check is //:check.
 load("@desk_node//:defs.bzl", "action", "node_action", "node_modules", "vitest_groups")
-load("@desk_node//:image.bzl", "image_root")
+load("@desk_node//:image.bzl", "debian_layer", "image_root")
 
 WORKSPACES = ["packages/engine", "packages/cli", "packages/server"]
 
@@ -304,8 +304,17 @@ node_action(
 # The production packages, as the root of the image chat-recall-deps. The self-host and the cloud image name it in `baseFrom`,
 # so a landing that keeps the lock file builds, fetches and pushes only the files of the app: with the packages in the same
 # layer, the runner fetched 590 MiB and pushed 193 MB for each cloud image (run 74420, munhq/desk#413).
+# What the server starts: git for the code history, ssh and curl for its remotes. The shared Node base holds none of them.
+debian_layer(
+    name = "image-packages",
+    packages = ["ca-certificates", "curl", "git", "openssh-client", "procps"],
+    snapshot = "20261229T000000Z",
+    suite = "trixie",
+)
+
 image_root(
     name = "image-deps",
+    parts = [":image-packages"],
     at = {
         "app/node_modules": ":prod_modules#node_modules",
     },

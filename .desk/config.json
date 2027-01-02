@@ -41,7 +41,7 @@
     {
       "name": "chat-recall-deps",
       "image": "ghcr.io/munhq/chat-recall-deps",
-      "base": "mirror.gcr.io/library/node:24-bookworm@sha256:9d266751ca3d7fdbe651c878ffd5ad0a42fed49a18c283509267c97f025b7496",
+      "base": "public.ecr.aws/docker/library/node:24-trixie-slim@sha256:fc3d17e5f2086c620cceb5410af6a7b1e44e6e3079865fbd991101784c896fe6",
       "build": "sh .desk/workflows/buck-node/scripts/image-target.sh //:image-deps",
       "secrets": [
         "npmtoken"
