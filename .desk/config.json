@@ -121,7 +121,7 @@
       ],
       "timeoutMinutes": 45,
       "baseFrom": "chat-recall-deps",
-      "build": "CHAT_RECALL_PRIVATE_NAMES=\"$(cat \"${DESK_BUILD_SECRET_PRIVATENAMES_FILE:-/dev/null}\")\" sh .desk/workflows/buck-node/scripts/image-target.sh //:cloud-image $(sh scripts/mounts-hash.sh)",
+      "build": "CHAT_RECALL_PRIVATE_NAMES=\"$(cat \"${DESK_BUILD_SECRET_PRIVATENAMES_FILE:-/dev/null}\")\" sh .desk/workflows/buck-node/scripts/image-target.sh //:cloud-image",
       "workdir": "/app",
       "cmd": [
         "node",
@@ -144,7 +144,6 @@
         "package.json",
         "packages/**",
         "scripts/dump-reference.mjs",
-        "scripts/mounts-hash.sh",
         "site-src/**",
         "tsconfig.base.json",
         "tsconfig.json",
@@ -295,7 +294,7 @@
     },
     {
       "name": "cloud",
-      "command": "sh .desk/workflows/buck-base/scripts/buck-run.sh build $(sh scripts/mounts-hash.sh) //:site_overlay //:client_dist_cloud",
+      "command": "sh .desk/workflows/buck-base/scripts/buck-run.sh build //:site_overlay //:client_dist_cloud",
       "secrets": {
         "NODE_AUTH_TOKEN": "npmtoken",
         "CHAT_RECALL_PRIVATE_NAMES": "privatenames"

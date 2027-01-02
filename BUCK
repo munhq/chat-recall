@@ -357,11 +357,10 @@ node_modules(
 # ── The cloud image (docker/Dockerfile.server, target `cloud`) ─────────────────────────────────────────────────────────────────
 # The self-host image, with the web client built for the cloud and the site and the docs of chatrecall.dev on top (the stage `site`).
 # The private repository munhq/chat-recall-site is mounted at site-src/ and munhq/web-standards at web-standards/ (`checkouts` of
-# .desk/config.json). Each has a BUCK file of its own, so each is a package of its own and a rule of this package cannot name its
-# files: the site action reads the two folders from the project tree, and scripts/mounts-hash.sh gives their content hash as
-# `-c desk.site_hash` and `-c desk.ws_hash`, which are in the key of the action. The site actions run on the machine of the build, which has the secrets of the run in its environment: the list
-# of the private names (CHAT_RECALL_PRIVATE_NAMES, which only makes the generator refuse a page, so the output does not depend on its
-# value). It is no part of an action or of its key. Chromium is in the base of the runner.
+# .desk/config.json). Each has a BUCK file of its own, whose public targets give the files and the packages of each step below.
+# `site_pages` runs on the machine of the build, which has the list of the private names in its environment (CHAT_RECALL_PRIVATE_NAMES,
+# which only makes the generator refuse a page, so the output does not depend on its value). It is no part of an action or of its
+# key. The other steps of the site run on the build workers. Chromium is in the base of the runner and of the workers.
 TOOLCHAIN = {"DESK_TOOLCHAIN": read_root_config("desk", "toolchain", "")}
 
 # The MCP tool and CLI references of the docs come from the built engine and CLI. The self-host image builds both, so this
@@ -392,37 +391,83 @@ node_action(
     priority = 4,
 )
 
-PRODUCT_FILES = [
-    "README.md",
-    "packages/server/client/src/index.css",
-    "packages/server/client/src/fonts.css",
-    "packages/cli/package.json",
-    "packages/cli/src/mcp.ts",
-    "packages/engine/src/mcp/tools.ts",
-    "packages/engine/src/core/live-session-scan.ts",
-    "packages/engine/src/core/free-plan.ts",
-    "packages/server/src/util/entitlements.ts",
-    "packages/server/src/util/billing.ts",
-    "packages/server/src/routes/licence.ts",
-]
-
-# The site and the docs: the generator, the gates of the site workflow (SEO audit, pricing parity, external links, the social cards
-# against their template, a docs build that stops on a broken link), and the overlay that goes on the client.
-action(
-    name = "site_overlay",
-    srcs = glob(["docs/**", "packages/server/client/public/fonts/**"]) + PRODUCT_FILES,
-    deps = {"reference": ":reference_json"},
-    out = "site_overlay",
+# The pages of the site, with the gates of the site workflow: the legal pages, the SEO audit and the parity with the product.
+node_action(
+    name = "site_pages",
+    srcs = [
+        "packages/server/client/src/index.css",
+        "packages/server/client/src/fonts.css",
+        "packages/cli/package.json",
+        "packages/cli/src/mcp.ts",
+        "packages/engine/src/mcp/tools.ts",
+        "packages/engine/src/core/live-session-scan.ts",
+        "packages/engine/src/core/free-plan.ts",
+        "packages/server/src/util/entitlements.ts",
+        "packages/server/src/util/billing.ts",
+        "packages/server/src/routes/licence.ts",
+    ],
+    deps = {"site": "//site-src:site-files", "checks": "//web-standards:bin"},
+    node_modules_target = "//site-src:site-modules",
+    root = "site-src",
     directory = True,
     local_only = True,
-    env = dict(
-        TOOLCHAIN,
-        OPENAI_APPS_CHALLENGE = "hC6GpWiSrnfYr34L0vC8otCzbMzCJXoX7ZgXHlEbbbw",
-        SITE_HASH = read_root_config("desk", "site_hash", ""),
-        WS_HASH = read_root_config("desk", "ws_hash", ""),
-    ),
+    env = {"OPENAI_APPS_CHALLENGE": "hC6GpWiSrnfYr34L0vC8otCzbMzCJXoX7ZgXHlEbbbw"},
     priority = 4,
-    cmd = "P=$PWD && O=`realpath -m $OUT` && R=`realpath $DEP_reference` && B=`mktemp -d -p ${DESK_ACTION_TMP:-/tmp}` && trap 'rm -rf \"$B\"' EXIT && cp -RL $SRCDIR/. $B/ && chmod -R u+w $B && W=$B/w && mkdir -p $W/product/packages/server/client/public $W/product/packages/server/client/src $W/product/packages/cli/src $W/product/packages/engine/src/mcp $W/product/packages/engine/src/core $W/product/packages/server/src/util $W/product/packages/server/src/routes && cd $B && cp README.md $W/product/README.md && cp -R docs $W/product/docs && cp -R packages/server/client/public/fonts $W/product/packages/server/client/public/fonts && cp packages/server/client/src/index.css packages/server/client/src/fonts.css $W/product/packages/server/client/src/ && cp packages/cli/package.json $W/product/packages/cli/ && cp packages/cli/src/mcp.ts $W/product/packages/cli/src/ && cp packages/engine/src/mcp/tools.ts $W/product/packages/engine/src/mcp/ && cp packages/engine/src/core/live-session-scan.ts packages/engine/src/core/free-plan.ts $W/product/packages/engine/src/core/ && cp packages/server/src/util/entitlements.ts packages/server/src/util/billing.ts $W/product/packages/server/src/util/ && cp packages/server/src/routes/licence.ts $W/product/packages/server/src/routes/ && mkdir -p $W/web-standards && cp -R $P/site-src $W/site-src && cp -R $P/web-standards/bin $W/web-standards/bin && rm -rf $W/site-src/node_modules $W/site-src/docs-site/node_modules && chmod -R u+w $W && mkdir -p $B/home && printf '#!/bin/sh\\nexport TMPDIR=/tmp\\nexec chromium --no-sandbox \"$@\"\\n' > $B/chrome && chmod 755 $B/chrome && cd $W && (cd site-src && npm ci --no-audit --no-fund --loglevel=error) && (cd site-src/docs-site && npm ci --no-audit --no-fund --loglevel=error) && CLIENT_DIR=$W/product/packages/server/client DIST_DIR=$W/overlay/site REQUIRE_LEGAL=1 node site-src/build-marketing.mjs && test -s overlay/site/terms/index.html && test -s overlay/site/privacy/index.html && node web-standards/bin/seo-audit.mjs --dist overlay/site --config site-src/seo.config.json && node site-src/check-parity.mjs product && node site-src/check-links.mjs --dist overlay/site && (cd site-src && HOME=$B/home CHROME=$B/chrome CLIENT_DIR=$W/product/packages/server/client node render-cards.mjs --check) && cp $R/reference.json product/reference.json && (cd site-src/docs-site && PRODUCT_DIR=$W/product npm run build && cp -r build $W/overlay/site/docs) && test -s overlay/site/docs/index.html && mkdir -p $O && cp -R overlay/site/. $O/",
+    cmd = "cp -RL $D_site/. . && chmod -R u+w . && CLIENT_DIR=$B/packages/server/client DIST_DIR=$B/site REQUIRE_LEGAL=1 node build-marketing.mjs && " +
+          "test -s $B/site/terms/index.html && test -s $B/site/privacy/index.html && " +
+          "node $D_checks/bin/seo-audit.mjs --dist $B/site --config seo.config.json && node check-parity.mjs $B",
+    result = "mkdir -p $O && cp -R $B/site/. $O/",
+)
+
+# Each external link of the pages has an answer.
+action(
+    name = "site_links",
+    srcs = [],
+    deps = {"links": "//site-src:link-files", "pages": ":site_pages"},
+    out = "site_links.txt",
+    env = TOOLCHAIN,
+    step = "light",
+    priority = 4,
+    cmd = "O=`realpath -m $OUT` && node `realpath $DEP_links`/check-links.mjs --dist `realpath $DEP_pages` && echo ok > $O",
+)
+
+# The social cards are the pictures that their template gives.
+action(
+    name = "site_cards",
+    srcs = glob(["packages/server/client/public/fonts/**"]),
+    deps = {"cards": "//site-src:card-files"},
+    out = "site_cards.txt",
+    env = TOOLCHAIN,
+    priority = 4,
+    cmd = "O=`realpath -m $OUT` && P=$PWD/$SRCDIR && B=`mktemp -d -p ${DESK_ACTION_TMP:-/tmp}` && trap 'rm -rf \"$B\"' EXIT && mkdir -p $B/home $B/site && " +
+          "cp -RL $DEP_cards/. $B/site/ && chmod -R u+w $B/site && printf '#!/bin/sh\\nexport TMPDIR=/tmp\\nexec chromium --no-sandbox \"$@\"\\n' > $B/chrome && chmod 755 $B/chrome && " +
+          "cd $B/site && HOME=$B/home CHROME=$B/chrome CLIENT_DIR=$P/packages/server/client node render-cards.mjs --check && echo ok > $O",
+)
+
+# The docs, whose build stops on a broken link.
+node_action(
+    name = "site_docs",
+    srcs = ["README.md"] + glob(["docs/**", "packages/server/client/public/fonts/**"]),
+    deps = {"docs": "//site-src:docs-files", "reference": ":reference_json"},
+    node_modules_target = "//site-src:docs-modules",
+    root = "site-src/docs-site",
+    directory = True,
+    step = "compile",
+    priority = 4,
+    cmd = "cp -RL $D_docs/. $B/site-src/ && chmod -R u+w $B/site-src && PRODUCT_DIR=$B REFERENCE_JSON=$D_reference/reference.json npm run build",
+    result = "test -s build/index.html && mkdir -p $O && cp -R build/. $O/",
+)
+
+# The overlay that goes on the client: the pages with the docs, when the links and the cards are good.
+action(
+    name = "site_overlay",
+    srcs = [],
+    deps = {"pages": ":site_pages", "docs": ":site_docs", "links": ":site_links", "cards": ":site_cards"},
+    out = "site_overlay",
+    directory = True,
+    step = "light",
+    priority = 4,
+    cmd = "test -s $DEP_links && test -s $DEP_cards && mkdir -p $OUT/docs && cp -RL $DEP_pages/. $OUT/ && chmod -R u+w $OUT && cp -RL $DEP_docs/. $OUT/docs/",
 )
 
 # The client of the cloud image: the cloud build, with the site and the docs on top.
@@ -432,7 +477,7 @@ image_root(name = "cloud_client", parts = [":client_dist_cloud", ":site_overlay"
 # build and the VITE_CLOUD build, because three of the ten screens exist only in the second — and renders the ten screens on a
 # 1440×900 desktop and a 390×844 phone, in the dark theme and in the light theme. A screen that does not mount, a covered
 # control, an overlapping control, text below 4.5:1 or text below 11 px fails the action. Chromium is in the base of the runner
-# (the `site_overlay` action above starts it), so this runs as an action and not only in GitHub Actions. The images of a passing
+# (the `site_cards` action above starts it), so this runs as an action and not only in GitHub Actions. The images of a passing
 # run are committed under docs/media/design; the run in this action writes its own copy and keeps nothing. The two dists are the
 # cached results of `client_dist` and `client_dist_cloud`, so the audit does not build them again.
 node_action(
