@@ -20,25 +20,24 @@
  * When DATABASE_URL already names an unprivileged role, the tests use it as
  * given, and CHAT_RECALL_TEST_ADMIN_DATABASE_URL may name the admin role.
  *
- * With no DATABASE_URL, a machine with Linux x64 gets a PostgreSQL of its own
- * (test/embedded-postgres.ts). It starts when the first test file asks for a
- * database, so a run of other tests does not pay for it. Each test file gets
- * its own database, because the files run at the same time. ClickHouse starts the
- * same way for a file that reads TEST_CLICKHOUSE_URL.
+ * With no DATABASE_URL, each test file opens a PostgreSQL in its own memory
+ * (test/memory-postgres.ts). This setup builds the schema one time, when the
+ * first test file asks for it, and each file opens a copy. So a run of other
+ * tests does not pay for it, and the files run at the same time. ClickHouse starts
+ * when a file reads TEST_CLICKHOUSE_URL.
  */
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import pg from 'pg';
 import type { TestProject } from 'vitest/node';
 import { embeddedClickhouse } from './embedded-clickhouse.js';
-import { embeddedPostgres, type EmbeddedPostgres } from './embedded-postgres.js';
-import { canEmbedPostgres, givenDatabaseUrl } from './postgres-files.js';
+import { canOpenPostgres, openMemoryPostgres, storeMemoryPostgres } from './memory-postgres.js';
+import { APP_ROLE, canEmbedClickhouse, givenDatabaseUrl } from './postgres-files.js';
 
-/** The login role the tests connect as. It owns what it creates, like production. */
-const APP_ROLE = 'cr_app_test';
 const APP_PASSWORD = 'cr_app_test_pw';
-/** The database that each test file gets a copy of. */
-const TEMPLATE = 'cr_test_template';
 
 declare module 'vitest' {
   export interface ProvidedContext {
@@ -46,8 +45,8 @@ declare module 'vitest' {
     pgAppUrl: string;
     /** A privileged URL for test setup. Empty when none is known. */
     pgAdminUrl: string;
-    /** Answers a GET with the URLs of a new database. Empty when the URLs above apply, or there is no Postgres. */
-    pgDatabases: string;
+    /** Answers a GET with the file of a database that has the schema. Empty when the URLs above apply, or there is no Postgres. */
+    pgSchema: string;
     /** Answers a GET with the URL of a new ClickHouse database. Empty when TEST_CLICKHOUSE_URL is set, or there is none. */
     clickhouseDatabases: string;
   }
@@ -64,7 +63,7 @@ export default async function setup(project: TestProject): Promise<() => Promise
   const given = givenDatabaseUrl();
   project.provide('pgAppUrl', given);
   project.provide('pgAdminUrl', process.env.CHAT_RECALL_TEST_ADMIN_DATABASE_URL || '');
-  project.provide('pgDatabases', '');
+  project.provide('pgSchema', '');
   project.provide('clickhouseDatabases', '');
   const services: Service[] = [];
   if (given) {
@@ -73,12 +72,12 @@ export default async function setup(project: TestProject): Promise<() => Promise
       project.provide('pgAppUrl', appUrl);
       project.provide('pgAdminUrl', given);
     }
-  } else if (canEmbedPostgres) {
-    const postgres = await serve(startPostgres, createDatabase);
-    services.push(postgres);
-    project.provide('pgDatabases', postgres.url);
+  } else if (canOpenPostgres) {
+    const schema = await serve(buildSchema, async ({ file }) => ({ file }));
+    services.push(schema);
+    project.provide('pgSchema', schema.url);
   }
-  if (!process.env.TEST_CLICKHOUSE_URL && canEmbedPostgres) {
+  if (!process.env.TEST_CLICKHOUSE_URL && canEmbedClickhouse) {
     const clickhouse = await serve(embeddedClickhouse, async (server, n) => ({ url: await server.database(`cr_test_${n}`) }));
     services.push(clickhouse);
     project.provide('clickhouseDatabases', clickhouse.url);
@@ -88,33 +87,31 @@ export default async function setup(project: TestProject): Promise<() => Promise
 
 interface Service { url: string; stop: () => Promise<void> }
 
-async function startPostgres(): Promise<EmbeddedPostgres> {
-  const server = await embeddedPostgres();
+/** The file of a database that has the schema and the role of the tests. */
+async function buildSchema(): Promise<{ file: string; stop: () => Promise<void> }> {
+  const folder = mkdtempSync(join(tmpdir(), 'cr-test-schema-'));
+  const stop = async () => rmSync(folder, { recursive: true, force: true });
+  const database = await openMemoryPostgres();
   try {
-    await query(server.adminUrl('postgres'), `CREATE DATABASE ${TEMPLATE}`);
-    await bootstrapSchema((await prepareAppRole(server.adminUrl(TEMPLATE)))!);
-    // PostgreSQL copies only a database that has no connection.
-    await query(server.adminUrl('postgres'), `ALTER DATABASE ${TEMPLATE} ALLOW_CONNECTIONS false`);
+    await prepareAppRole(database.url);
+    await bootstrapSchema(database.urlOf(APP_ROLE));
+    const file = join(folder, 'schema.tar');
+    await storeMemoryPostgres(database, file);
+    return { file, stop };
   } catch (error) {
-    await server.stop();
+    await stop();
     throw error;
+  } finally {
+    await database.stop();
   }
-  return server;
 }
 
-async function createDatabase(server: EmbeddedPostgres, n: number): Promise<{ appUrl: string; adminUrl: string }> {
-  await query(server.adminUrl('postgres'), `CREATE DATABASE cr_test_${n} TEMPLATE ${TEMPLATE}`);
-  const adminUrl = server.adminUrl(`cr_test_${n}`);
-  return { appUrl: withRole(adminUrl, APP_ROLE, APP_PASSWORD), adminUrl };
-}
-
-/** A local address that starts a server at the first request, and answers each request with a new database. */
+/** A local address that makes its service at the first request, and answers each request with the result of `create`. */
 async function serve<S extends { stop: () => Promise<void> }>(start: () => Promise<S>, create: (server: S, n: number) => Promise<object>): Promise<Service> {
   let started: Promise<S> | undefined;
   let last: Promise<unknown> = Promise.resolve();
   let count = 0;
   const http = createServer((_req, res) => {
-    // One at a time: PostgreSQL refuses a copy of a template that another session copies.
     const made = last.then(async () => create(await (started ??= start()), ++count));
     last = made.catch(() => {});
     made.then(
@@ -158,12 +155,6 @@ async function bootstrapSchema(url: string): Promise<void> {
     await client.end();
     await closePgPools();
   }
-}
-
-async function query(url: string, sql: string): Promise<void> {
-  const client = new pg.Client({ connectionString: url });
-  await client.connect();
-  try { await client.query(sql); } finally { await client.end(); }
 }
 
 /** Make APP_ROLE in the database of a privileged URL and give its URL. Null when the URL names an unprivileged role. */

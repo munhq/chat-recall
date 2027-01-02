@@ -3,7 +3,7 @@ import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import './test/pg-driver.js';
-import { usesClickhouse, usesPostgres } from './test/postgres-files.js';
+import { APP_ROLE, usesClickhouse, usesPostgres } from './test/postgres-files.js';
 
 // The OpenCode config folder is found through XDG_CONFIG_HOME. A test that runs
 // the installer must not write into the developer's real OpenCode config, so
@@ -31,20 +31,23 @@ if (pgAppUrl) {
 const pgAdmin = inject('pgAdminUrl');
 if (pgAdmin) process.env.CHAT_RECALL_TEST_ADMIN_DATABASE_URL = pgAdmin;
 
-// With no DATABASE_URL, a test file that uses Postgres gets a database of its own. The same goes for ClickHouse.
+// With no DATABASE_URL, a test file that uses Postgres opens one in its memory, with the schema. A file that uses
+// ClickHouse gets a database of its own.
 const testFile = expect.getState().testPath!;
-async function newDatabase<T>(from: string): Promise<T> {
+async function ask<T>(from: string): Promise<T> {
   const res = await fetch(from);
   if (!res.ok) throw new Error(`the tests have no database: ${await res.text()}`);
   return await res.json() as T;
 }
-const databases = inject('pgDatabases');
-if (databases && usesPostgres(testFile)) {
-  const { appUrl, adminUrl } = await newDatabase<{ appUrl: string; adminUrl: string }>(databases);
-  process.env.DATABASE_URL = appUrl;
-  process.env.CHAT_RECALL_TEST_ADMIN_DATABASE_URL = adminUrl;
+const schema = inject('pgSchema');
+if (schema && usesPostgres(testFile)) {
+  const { openMemoryPostgres } = await import('./test/memory-postgres.js');
+  const database = await openMemoryPostgres((await ask<{ file: string }>(schema)).file);
+  process.env.DATABASE_URL = database.urlOf(APP_ROLE);
+  process.env.CHAT_RECALL_TEST_ADMIN_DATABASE_URL = database.url;
+  // It ends with the process of the test file: a pool that the store keeps open then hears no cut connection.
 }
 const clickhouseDatabases = inject('clickhouseDatabases');
 if (clickhouseDatabases && usesClickhouse(testFile)) {
-  process.env.TEST_CLICKHOUSE_URL = (await newDatabase<{ url: string }>(clickhouseDatabases)).url;
+  process.env.TEST_CLICKHOUSE_URL = (await ask<{ url: string }>(clickhouseDatabases)).url;
 }

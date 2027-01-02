@@ -77,7 +77,7 @@ CLI_SRC = glob(["packages/cli/**", "packages/cli/.*", "packages/cli/**/.*"], exc
 SERVER_SRC = glob(["packages/server/**", "packages/server/.*", "packages/server/**/.*"], exclude = PACKAGE_EXCLUDE + NON_TEST_EXCLUDE)
 SERVER_SRC_ONLY = glob(["packages/server/src/**", "packages/server/package.json"], exclude = PACKAGE_EXCLUDE + NON_TEST_EXCLUDE)
 
-# The PostgreSQL of the tests with pgvector (issue #90). The Postgres test targets share this one install, and the cache keeps it.
+# The PostgreSQL of the check `ingest-memory`, with pgvector.
 action(
     name = "postgres_tools",
     srcs = ["test/postgres-tools.mjs", "test/tools-folder.mjs", "test/request-budget/tools/package.json", "test/request-budget/tools/package-lock.json"],
@@ -130,14 +130,14 @@ PG_TESTS_EXTRA = [
 # vitest of the three packages: one step for each group of 8 test files. A group gets the files that its tests import or name,
 # so a change runs the groups that use the changed file (munhq/desk#443). A test that starts the CLI, or that reads a built
 # file or the repository, runs in `<name>-whole-<n>` after the build of the CLI.
-# - The groups of `test-unit` do not fetch :postgres_tools and start no PostgreSQL.
+# - Each file of `test-pg` opens a PostgreSQL in its own memory (test/memory-postgres.ts).
 # - The result of a group of `test-pg` is the number of its Postgres tests, and //:postgres_tests adds them up
 #   (the check `root` prints it).
 PG_TESTS = glob(["packages/*/src/**/*.pg.test.ts", "packages/*/client/src/**/*.pg.test.ts"], exclude = [CLICKHOUSE_TEST]) + PG_TESTS_EXTRA
 UNIT_TESTS = glob(["packages/*/src/**/*.test.ts", "packages/*/client/src/**/*.test.ts"], exclude = ["**/*.e2e.test.ts", "**/*.pg.test.ts"] + PG_TESTS_EXTRA) + ["test/pg-skip-guard.test.ts"]
 TEST_SRCS = ROOT_FILES + SHARED_DIRS + SERVER_FILES + ENGINE_FILES + CLI_FILES
 TEST_SHARED = glob(["*.json", "packages/*/tsconfig*.json", "packages/*/package.json", "packages/server/client/tsconfig*.json", "test/**"])
-TEST_ALWAYS = ["vitest.config.ts", "vitest.setup.ts", "test/pg-global-setup.ts", "test/pg-skip-guard.ts"]
+TEST_ALWAYS = ["vitest.config.ts", "vitest.setup.ts", "test/memory-postgres.ts", "test/pg-global-setup.ts", "test/pg-skip-guard.ts"]
 TEST_ALIAS = {"@chat-recall/engine": "packages/engine/src"}
 
 UNIT_STEPS = vitest_groups(
@@ -165,8 +165,7 @@ PG_STEPS = vitest_groups(
     shared = TEST_SHARED,
     always = TEST_ALWAYS,
     alias = TEST_ALIAS,
-    vars = "CHAT_RECALL_TEST_POSTGRES_TOOLS=$D_postgres CHAT_RECALL_PG_SUMMARY=" + PG_SUMMARY + " ",
-    deps = {"postgres": ":postgres_tools"},
+    vars = "CHAT_RECALL_PG_SUMMARY=" + PG_SUMMARY + " ",
     result = "if [ ! -f " + PG_SUMMARY + " ]; then echo '{\"files\":0,\"ran\":0,\"skipped\":0}' > " + PG_SUMMARY + "; fi && cp " + PG_SUMMARY + " $O",
     whole_before = "npm run build:public && ",
 )
@@ -174,9 +173,9 @@ PG_STEPS = vitest_groups(
 node_action(
     name = "test-clickhouse",
     srcs = ROOT_FILES + SHARED_DIRS + SERVER_SRC + ENGINE_SRC + CLI_SRC + [CLICKHOUSE_TEST],
-    deps = {"postgres": ":postgres_tools", "clickhouse": ":clickhouse_tools"},
+    deps = {"clickhouse": ":clickhouse_tools"},
     priority = 3,
-    cmd = "CHAT_RECALL_TEST_POSTGRES_TOOLS=$D_postgres CHAT_RECALL_TEST_CLICKHOUSE_TOOLS=$D_clickhouse CHAT_RECALL_PG_SUMMARY=$B/postgres-tests.json npx vitest run " + CLICKHOUSE_TEST + " --maxWorkers=1 --testTimeout=60000",
+    cmd = "CHAT_RECALL_TEST_CLICKHOUSE_TOOLS=$D_clickhouse CHAT_RECALL_PG_SUMMARY=$B/postgres-tests.json npx vitest run " + CLICKHOUSE_TEST + " --maxWorkers=1 --testTimeout=60000",
     result = "cp $B/postgres-tests.json $O",
 )
 

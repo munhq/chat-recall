@@ -13,12 +13,12 @@ import pg from 'pg';
 import { PG_SCHEMA } from './pg-schema.js';
 import { applySchemaWithRetry, fillChunkTotals } from './pg-pool.js';
 import { pgAdminUrl, pgTestUrl } from '../../test-support/pg-urls.js';
+import { canOpenPostgres, openMemoryPostgres } from '../../../../../test/memory-postgres.js';
 
 const PG_URL = pgTestUrl();
-const DB = `cr_seed_probe_${process.pid}`;
-let admin: pg.Pool;
 let scratch: pg.Pool;
 let scratchUrl = '';
+let scratchAdminUrl = '';
 
 /** One server boot: the bootstrap schema, applied as the app role. The store
  *  applies it once per process, and a real boot is a new process. */
@@ -33,33 +33,46 @@ const boot = async (schema = PG_SCHEMA) => {
 const presence = async () =>
   (await scratch.query(`SELECT source_type, id, device FROM toolkit_presence ORDER BY 1, 2, 3`)).rows;
 
+let close: () => Promise<void> = async () => {};
+
+/** An empty database that the role of the store owns, which is the production shape. */
+async function emptyDatabase(owner: string): Promise<{ app: string; admin: string }> {
+  const extensions = (admin: pg.Pool) => admin.query(['vector', 'pg_trgm', 'btree_gin'].map((name) => `CREATE EXTENSION IF NOT EXISTS ${name}`).join('; '));
+  if (canOpenPostgres) {
+    const own = await openMemoryPostgres();
+    close = () => own.stop();
+    await own.pg.exec(`CREATE ROLE "${owner}" LOGIN; ALTER DATABASE postgres OWNER TO "${owner}"`);
+    const admin = new pg.Pool({ connectionString: own.url, max: 1 });
+    try { await extensions(admin); } finally { await admin.end(); }
+    return { app: own.urlOf(owner), admin: own.url };
+  }
+  const name = `cr_seed_probe_${process.pid}`;
+  const server = new pg.Pool({ connectionString: pgAdminUrl(), max: 1 });
+  close = async () => {
+    // PostgreSQL waits up to 5 s for the connections that close now. With FORCE it ended one of them, and that
+    // error (57P01) failed the run.
+    await server.query(`DROP DATABASE IF EXISTS ${name}`).catch(() => {});
+    await server.end();
+  };
+  await server.query(`DROP DATABASE IF EXISTS ${name}`);
+  await server.query(`CREATE DATABASE ${name} OWNER "${owner}"`);
+  const at = (url: string) => Object.assign(new URL(url), { pathname: `/${name}` }).toString();
+  const admin = new pg.Pool({ connectionString: at(pgAdminUrl()!), max: 1 });
+  try { await extensions(admin); } finally { await admin.end(); }
+  return { app: at(PG_URL!), admin: at(pgAdminUrl()!) };
+}
+
 beforeAll(async () => {
   if (!PG_URL) return;
-  admin = new pg.Pool({ connectionString: pgAdminUrl(), max: 1 });
-  await admin.query(`DROP DATABASE IF EXISTS ${DB}`);
-  // Owned by the role the store connects as, which is the production shape.
-  const owner = decodeURIComponent(new URL(PG_URL).username);
-  await admin.query(`CREATE DATABASE ${DB} OWNER "${owner}"`);
-  const u = new URL(pgAdminUrl()!); u.pathname = `/${DB}`;
-  const adminScratch = new pg.Pool({ connectionString: u.toString(), max: 1 });
-  await adminScratch.query(`CREATE EXTENSION IF NOT EXISTS vector`).catch(() => {});
-  await adminScratch.query(`CREATE EXTENSION IF NOT EXISTS pg_trgm`).catch(() => {});
-  await adminScratch.query(`CREATE EXTENSION IF NOT EXISTS btree_gin`).catch(() => {});
-  await adminScratch.end();
-  const t = new URL(PG_URL); t.pathname = `/${DB}`;
-  scratchUrl = t.toString();
-  u.pathname = `/${DB}`;
-  scratch = new pg.Pool({ connectionString: u.toString(), max: 1 });
+  const urls = await emptyDatabase(decodeURIComponent(new URL(PG_URL).username));
+  scratchUrl = urls.app;
+  scratchAdminUrl = urls.admin;
+  scratch = new pg.Pool({ connectionString: urls.admin, max: 1 });
 }, 60_000);
 
 afterAll(async () => {
   await scratch?.end();
-  if (admin) {
-    // PostgreSQL waits up to 5 s for the connections that close now. With FORCE it ended one of them, and that
-    // error (57P01) failed the run.
-    await admin.query(`DROP DATABASE IF EXISTS ${DB}`).catch(() => {});
-    await admin.end();
-  }
+  await close();
 });
 
 const pgTest = PG_URL ? test : test.skip;
@@ -158,8 +171,9 @@ describe('chunk_totals first fill (#79)', () => {
     await scratch.query(chunk('hooli', 'a3', 'a'));
     await scratch.query(`UPDATE memory_chunks SET has_vector = true WHERE tenant = 'hooli' AND chunk_id = 'a1'`);
     await scratch.query(`DELETE FROM memory_chunks WHERE tenant = 'hooli' AND item_id = 'gone'`);
-    // One more write is open while the fill reads, and it ends after the read.
-    const late = new pg.Client({ connectionString: (() => { const u = new URL(pgAdminUrl()!); u.pathname = `/${DB}`; return u.toString(); })() });
+    // One more write is open when the fill starts. On a PostgreSQL in memory the fill waits for its end. On a server both run
+    // at the same time, and the write ends after the read of the fill.
+    const late = new pg.Client({ connectionString: scratchAdminUrl });
     await late.connect();
     await late.query('BEGIN');
     await late.query(chunk('hooli', 'b3', 'b'));

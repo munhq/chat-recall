@@ -1,8 +1,11 @@
-/** Which test files use PostgreSQL and ClickHouse, and whether this machine has them. */
+/** Which test files use PostgreSQL and ClickHouse, and whether this machine has a ClickHouse. */
 import { readFileSync } from 'node:fs';
 
-/** The programs that test/postgres-tools.mjs and test/clickhouse-tools.mjs install are for this platform only. */
-export const canEmbedPostgres = process.platform === 'linux' && process.arch === 'x64';
+/** The login role the tests connect as. It owns what it creates, like production. */
+export const APP_ROLE = 'cr_app_test';
+
+/** The program that test/clickhouse-tools.mjs installs is for this platform only. */
+export const canEmbedClickhouse = process.platform === 'linux' && process.arch === 'x64';
 
 /** The database that the environment names, for example the service container of a CI job. */
 export const givenDatabaseUrl = (): string => process.env.DATABASE_URL || process.env.CHAT_RECALL_DATABASE_URL || '';

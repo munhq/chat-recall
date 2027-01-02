@@ -14,8 +14,24 @@
 import { describe, test, expect, beforeAll, afterAll } from 'vitest';
 import { createStore, createMetadataCache } from '../imports.js';
 import { job } from '../data/rules.js';
+import type { Leases } from '../data/shared-counters.js';
 
 const PG_URL = process.env.DATABASE_URL || process.env.CHAT_RECALL_DATABASE_URL;
+
+/**
+ * The leases that the workers share, as the ones of Redis. A worker takes them while its claim is open, and the database of
+ * a test has one backend: a lease of Postgres on a second connection would wait for that claim. pg-lock-leases.pg.test.ts
+ * tests the leases of Postgres.
+ */
+function sharedLeases(): Leases {
+  const taken = new Map<string, Set<string>>();
+  const of = (scope: string) => taken.get(scope) ?? taken.set(scope, new Set()).get(scope)!;
+  return {
+    held: async (scope) => [...of(scope)],
+    claim: async (scope, ids) => ids.filter((id) => !of(scope).has(id) && of(scope).add(id)),
+    release: async (scope, ids) => ids.forEach((id) => of(scope).delete(id)),
+  };
+}
 
 const FIRST_PROMPT = 'I dont fully understand - so what is sound?';
 
@@ -82,7 +98,7 @@ const FIRST_PROMPT = 'I dont fully understand - so what is sound?';
     await seed(id, { msgs: 2, outTokens: 100 });
 
     let llmCalls = 0;
-    const r = await generateMissingSummaries({ tenant, summarize: async () => { llmCalls++; return 'LLM SUMMARY'; } });
+    const r = await generateMissingSummaries({ tenant, leases: sharedLeases(), summarize: async () => { llmCalls++; return 'LLM SUMMARY'; } });
 
     expect(r.generated).toBeGreaterThanOrEqual(1);
     expect(llmCalls).toBe(0);
@@ -95,7 +111,7 @@ const FIRST_PROMPT = 'I dont fully understand - so what is sound?';
     const id = 'triage-fanout-1';
     await seed(id, { msgs: 2, outTokens: 29462 });
 
-    const r = await generateMissingSummaries({ tenant, summarize: async () => 'LLM SUMMARY' });
+    const r = await generateMissingSummaries({ tenant, leases: sharedLeases(), summarize: async () => 'LLM SUMMARY' });
 
     expect(r.generated).toBeGreaterThanOrEqual(1);
     expect((await summaryRow(id)).summary).toBe('LLM SUMMARY');
@@ -108,7 +124,7 @@ const FIRST_PROMPT = 'I dont fully understand - so what is sound?';
     // summary already written, source 'too_short', but 29k output tokens.
     await seed(id, { msgs: 2, outTokens: 29462, summary: FIRST_PROMPT, summarySource: 'too_short' });
 
-    const r = await generateMissingSummaries({ tenant, repairEveryMs: 0, summarize: async () => 'LLM SUMMARY' });
+    const r = await generateMissingSummaries({ tenant, leases: sharedLeases(), repairEveryMs: 0, summarize: async () => 'LLM SUMMARY' });
 
     expect(r.generated).toBeGreaterThanOrEqual(1);
     expect((await summaryRow(id)).summary).toBe('LLM SUMMARY');
@@ -117,15 +133,15 @@ const FIRST_PROMPT = 'I dont fully understand - so what is sound?';
   test("the 'too_short' marks are read again only after the pause, and a new session does not wait for it", () => job('test', async () => {
     const { generateMissingSummaries } = await import('./summary-worker.js');
     const summarize = async () => 'LLM SUMMARY';
-    await generateMissingSummaries({ tenant, repairEveryMs: 0, summarize });
+    await generateMissingSummaries({ tenant, leases: sharedLeases(), repairEveryMs: 0, summarize });
     await seed('pause-wrong-mark', { msgs: 2, outTokens: 29462, summary: FIRST_PROMPT, summarySource: 'too_short' });
     await seed('pause-new', { msgs: 20, outTokens: 9000 });
 
-    await generateMissingSummaries({ tenant, summarize });
+    await generateMissingSummaries({ tenant, leases: sharedLeases(), summarize });
     expect((await summaryRow('pause-new')).summary).toBe('LLM SUMMARY');
     expect((await summaryRow('pause-wrong-mark')).summary).toBe(FIRST_PROMPT);
 
-    await generateMissingSummaries({ tenant, repairEveryMs: 0, summarize });
+    await generateMissingSummaries({ tenant, leases: sharedLeases(), repairEveryMs: 0, summarize });
     expect((await summaryRow('pause-wrong-mark')).summary).toBe('LLM SUMMARY');
   }));
 
@@ -135,7 +151,7 @@ const FIRST_PROMPT = 'I dont fully understand - so what is sound?';
     await seed(id, { msgs: 1, outTokens: 50, summary: FIRST_PROMPT, summarySource: 'too_short' });
 
     let llmCalls = 0;
-    await generateMissingSummaries({ tenant, repairEveryMs: 0, summarize: async () => { llmCalls++; return 'LLM SUMMARY'; } });
+    await generateMissingSummaries({ tenant, leases: sharedLeases(), repairEveryMs: 0, summarize: async () => { llmCalls++; return 'LLM SUMMARY'; } });
 
     expect(llmCalls).toBe(0);
     expect((await summaryRow(id)).summary).toBe(FIRST_PROMPT);
@@ -143,18 +159,15 @@ const FIRST_PROMPT = 'I dont fully understand - so what is sound?';
 
   test('two workers at the same time summarize each session one time', () => job('test', async () => {
     const { generateMissingSummaries } = await import('./summary-worker.js');
-    const { PgLockLeases } = await import('../data/pg-lock-leases.js');
     const ids = ['twice-1', 'twice-2', 'twice-3', 'twice-4'];
     for (const id of ids) await seed(id, { msgs: 20, outTokens: 9000 });
 
     let llmCalls = 0;
     const summarize = async () => { llmCalls++; await new Promise((r) => setTimeout(r, 150)); return 'LLM SUMMARY'; };
-    const workers = [new PgLockLeases(PG_URL!, tenant), new PgLockLeases(PG_URL!, tenant)];
-    try {
-      const done = await Promise.all(workers.map((leases) => generateMissingSummaries({ tenant, summarize, leases, concurrency: 4 })));
-      expect(done.reduce((n, r) => n + r.generated, 0)).toBe(ids.length);
-      expect(llmCalls).toBe(ids.length);
-    } finally { await Promise.all(workers.map((w) => w.close())); }
+    const leases = sharedLeases();
+    const done = await Promise.all([1, 2].map(() => generateMissingSummaries({ tenant, summarize, leases, concurrency: 4 })));
+    expect(done.reduce((n, r) => n + r.generated, 0)).toBe(ids.length);
+    expect(llmCalls).toBe(ids.length);
   }));
 
   test('with no answer from the leases a worker claims nothing', () => job('test', async () => {

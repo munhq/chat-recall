@@ -10,7 +10,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, test } from 'vitest';
-import { canEmbedPostgres, givenDatabaseUrl } from './postgres-files.js';
+import { canOpenPostgres } from './memory-postgres.js';
+import { givenDatabaseUrl } from './postgres-files.js';
 
 const ROOT = fileURLToPath(new URL('..', import.meta.url));
 
@@ -33,7 +34,7 @@ async function runFixture(name: string, ...flags: string[]) {
   }
 }
 
-describe.skipIf(!canEmbedPostgres && !givenDatabaseUrl())('the guard of the Postgres tests', () => {
+describe.skipIf(!canOpenPostgres && !givenDatabaseUrl())('the guard of the Postgres tests', () => {
   test('a Postgres test that skips fails the run, and the output names it', async () => {
     const { code, output, summary } = await runFixture('skips.pg.test.ts');
     expect(code, output).toBe(1);

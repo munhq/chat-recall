@@ -7,7 +7,7 @@
  * RowExclusiveLock on session_metadata and an AccessExclusiveLock on
  * raw_sessions.
  */
-import { describe, test, expect, beforeAll, afterAll } from 'vitest';
+import { describe, test, expect, beforeAll, afterAll, vi } from 'vitest';
 import pg from 'pg';
 import { ensurePgSchema, closePgPools, schemaHash } from './pg-pool.js';
 import { PG_SCHEMA } from './pg-schema.js';
@@ -34,18 +34,23 @@ const PG_URL = pgTestUrl();
     expect(r.rows[0].schema_hash).toBe(schemaHash(PG_SCHEMA));
   });
 
-  test('THE FAILURE: a boot finishes while a sync holds a write lock on raw_sessions', async () => {
-    await client.query('BEGIN');
+  test('THE FAILURE: a boot with the current schema takes no lock that a sync holds', async () => {
+    await closePgPools(); // a new process: nothing memoised
+    const sent: string[] = [];
+    const query = pg.Client.prototype.query;
+    const spy = vi.spyOn(pg.Client.prototype, 'query').mockImplementation(function (this: pg.Client, ...args: unknown[]) {
+      const [first] = args as [string | { text?: string }];
+      sent.push(typeof first === 'string' ? first : first?.text ?? '');
+      return (query as (...a: unknown[]) => unknown).apply(this, args);
+    } as never);
     try {
-      await client.query('LOCK TABLE raw_sessions IN ROW EXCLUSIVE MODE');
-      await closePgPools(); // a new process: nothing memoised
-      const started = Date.now();
       await ensurePgSchema(PG_URL);
-      // The DDL would wait for the lock until lock_timeout (30 s) and retry.
-      expect(Date.now() - started).toBeLessThan(5_000);
     } finally {
-      await client.query('ROLLBACK');
+      spy.mockRestore();
     }
+    // A read takes AccessShareLock, which a writer never waits for, and SET takes none. Each DDL statement and LOCK TABLE takes a stronger one.
+    expect(sent.length).toBeGreaterThan(0);
+    expect(sent.filter((text) => !/^\s*(SELECT|SET)\b/i.test(text))).toEqual([]);
   });
 
   test('a changed or missing hash applies the schema again', async () => {

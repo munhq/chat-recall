@@ -5,8 +5,7 @@
  *
  * It drives the real route on Postgres as a role that row-level security applies to.
  * The object storage is a map in this process, and a test can hold or refuse its
- * uploads. It uses DATABASE_URL. With none, it starts a PostgreSQL of its own on
- * Linux x64.
+ * uploads. test/pg-global-setup.ts gives its DATABASE_URL.
  */
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from 'vitest';
 import express from 'express';
@@ -18,12 +17,11 @@ import { closePgPools, ensurePgSchema, openPgPool, tenantQuery } from '@chat-rec
 import { runUnrestricted } from '@chat-recall/engine/core/store/tenant-context.js';
 import { pgTestUrl } from '@chat-recall/engine/test-support/pg-urls.js';
 import { gzipSync } from 'node:zlib';
-import { canEmbedPostgres, embeddedPostgres } from '../../../../test/embedded-postgres.js';
 
-const GIVEN = pgTestUrl();
+const URL_OF_TESTS = pgTestUrl();
 const TENANT = `after_commit_${process.pid}`;
 
-(GIVEN || canEmbedPostgres ? describe : describe.skip)('a sync and its object storage (postgres)', () => {
+(URL_OF_TESTS ? describe : describe.skip)('a sync and its object storage (postgres)', () => {
   const saved = { url: process.env.DATABASE_URL, storage: process.env.CHAT_RECALL_STORAGE };
   const objects = new Map<string, Buffer>();
   let refuse = false;
@@ -32,7 +30,6 @@ const TENANT = `after_commit_${process.pid}`;
   let openReads = 0;
   let mostReads = 0;
   let gate: Promise<void> = Promise.resolve();
-  let own: { url: string; stop: () => Promise<void> } | undefined;
   let pool: Awaited<ReturnType<typeof openPgPool>>;
   let app: express.Express;
   let token: string;
@@ -61,8 +58,7 @@ const TENANT = `after_commit_${process.pid}`;
   }
 
   beforeAll(async () => {
-    if (!GIVEN) own = await embeddedPostgres();
-    const url = GIVEN ?? own!.url;
+    const url = URL_OF_TESTS!;
     process.env.DATABASE_URL = url;
     process.env.CHAT_RECALL_STORAGE = 'postgres';
     await ensurePgSchema(url);
@@ -95,7 +91,6 @@ const TENANT = `after_commit_${process.pid}`;
     resetObjectStore();
     if (pool) for (const table of ['raw_sessions', 'content_cache', 'memory_chunks', 'session_metadata', 'memory_metadata', 'agent_tokens']) await sql(`DELETE FROM ${table} WHERE tenant=$1`);
     await closePgPools();
-    await own?.stop();
     if (saved.url === undefined) delete process.env.DATABASE_URL; else process.env.DATABASE_URL = saved.url;
     if (saved.storage === undefined) delete process.env.CHAT_RECALL_STORAGE; else process.env.CHAT_RECALL_STORAGE = saved.storage;
   }, 60_000);

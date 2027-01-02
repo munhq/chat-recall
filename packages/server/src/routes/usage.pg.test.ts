@@ -1,18 +1,16 @@
 /**
  * The token usage of a device, from its report to the page, on Postgres as a role
- * that row-level security applies to. It uses DATABASE_URL. With none, it starts a
- * PostgreSQL of its own on Linux x64.
+ * that row-level security applies to. test/pg-global-setup.ts gives its DATABASE_URL.
  */
 import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, test } from 'vitest';
 import { closePgPools, ensurePgSchema, openPgPool, tenantQuery } from '@chat-recall/engine/core/store/pg-pool.js';
 import { runWithAuthor } from '@chat-recall/engine/core/store/tenant-context.js';
 import { pgTestUrl } from '@chat-recall/engine/test-support/pg-urls.js';
-import { canEmbedPostgres, embeddedPostgres } from '../../../../test/embedded-postgres.js';
 import { describeSessions, fillProjects, packDay, parseUsageUpload, projectsOfSessions, readBuckets, unpackDay, writeUsage } from '../data/token-usage.js';
 import { periodStarter, readQuery, summarise, tasksOf } from './usage.js';
 
-const GIVEN = pgTestUrl();
+const URL_OF_TESTS = pgTestUrl();
 const TENANT = `usage_${process.pid}`;
 const HOUR = Date.parse('2026-12-29T23:00:00Z');
 const bucket = (over: object = {}) => ({
@@ -103,22 +101,19 @@ test('a query with a part that is not valid is refused', () => {
   }
 });
 
-(GIVEN || canEmbedPostgres ? describe : describe.skip)('token_usage (postgres)', () => {
+(URL_OF_TESTS ? describe : describe.skip)('token_usage (postgres)', () => {
   const savedUrl = process.env.DATABASE_URL;
-  let own: { url: string; stop: () => Promise<void> } | undefined;
   const as = <T>(sub: string | null, fn: () => Promise<T>) => runWithAuthor({ sub, device: null }, fn);
   const read = (sub: string | null, tenant = TENANT) => as(sub, () => readBuckets(tenant, HOUR - 86_400_000, HOUR + 86_400_000));
   const write = (sub: string, up: ReturnType<typeof upload>, deviceId = 'laptop') =>
     as(sub, () => writeUsage(TENANT, { deviceId, authorSub: sub }, up));
 
   beforeAll(async () => {
-    if (!GIVEN) own = await embeddedPostgres();
-    process.env.DATABASE_URL = GIVEN ?? own!.url;
+    process.env.DATABASE_URL = URL_OF_TESTS!;
     await ensurePgSchema(process.env.DATABASE_URL);
   }, 120_000);
   afterAll(async () => {
     await closePgPools();
-    await own?.stop();
     if (savedUrl === undefined) delete process.env.DATABASE_URL; else process.env.DATABASE_URL = savedUrl;
   });
 

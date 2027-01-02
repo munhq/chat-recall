@@ -6,40 +6,49 @@
  * hears the event in its place.
  */
 import { spawn } from 'node:child_process';
-import { describe, expect, test } from 'vitest';
-
-const url = process.env.DATABASE_URL || process.env.CHAT_RECALL_DATABASE_URL;
+import { expect, test } from 'vitest';
+import { openMemoryPostgres } from '../../../../test/memory-postgres.js';
 
 const CHILD = `
 import { pgPool } from ${JSON.stringify(new URL('./clients.ts', import.meta.url).href)};
 import { job } from ${JSON.stringify(new URL('./rules.ts', import.meta.url).href)};
 await job('test', async () => {
   const pool = pgPool(process.env.TEST_URL, { max: 2 });
-  const admin = pgPool(process.env.TEST_URL, { max: 1 });
   const held = await pool.connect();
   const idle = await pool.connect();
-  const pids = [];
-  for (const c of [held, idle]) pids.push((await c.query('SELECT pg_backend_pid() AS pid')).rows[0].pid); // desk: allow Q-PERF-5 each connection names its own process
+  await held.query('SELECT 1');
+  await idle.query('SELECT 1');
   idle.release();
-  await admin.query('SELECT pg_terminate_backend(p) FROM unnest($1::int[]) p', [pids]);
-  await new Promise((r) => setTimeout(r, 300));
+  console.log('ready');
+  // The test ends both connections, and then the input.
+  for await (const _ of process.stdin);
   const broken = await held.query('SELECT 1').then(() => 'answered', () => 'refused');
   held.release(true);
   const next = (await pool.query('SELECT 2 AS n')).rows[0].n;
   console.log(JSON.stringify({ broken, next }));
-  await Promise.all([pool.end(), admin.end()]);
+  await pool.end();
 });
 `;
 
-describe.skipIf(!url)('a connection that Postgres ends', () => {
-  test('the process goes on, and its next query gets a new connection', async () => {
-    const child = spawn(process.execPath, ['--import', 'tsx', '--input-type=module', '-e', CHILD], { env: { ...process.env, TEST_URL: url }, stdio: ['ignore', 'pipe', 'pipe'] });
+test('Postgres ends the connections, the process goes on, and its next query gets a new connection', async () => {
+  const database = await openMemoryPostgres();
+  try {
+    const child = spawn(process.execPath, ['--import', 'tsx', '--input-type=module', '-e', CHILD], { env: { ...process.env, TEST_URL: database.url }, stdio: 'pipe' });
     let out = '';
     let err = '';
-    child.stdout.on('data', (b) => { out += b; });
+    child.stdout.on('data', (b) => {
+      const before = out;
+      out += b;
+      if (before.includes('ready') || !out.includes('ready')) return;
+      database.disconnect();
+      // The child hears the end of its connections before the end of its input.
+      setTimeout(() => child.stdin.end(), 300);
+    });
     child.stderr.on('data', (b) => { err += b; });
     const code = await new Promise((done) => child.on('close', done));
     expect(code, err).toBe(0);
     expect(JSON.parse(out.trim().split('\n').at(-1)!)).toEqual({ broken: 'refused', next: 2 });
-  }, 30_000);
-});
+  } finally {
+    await database.stop();
+  }
+}, 30_000);
