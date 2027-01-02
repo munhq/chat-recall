@@ -91,6 +91,43 @@ const opts = { backend: 'postgres', databaseUrl: PG_URL, tenant: T } as never;
     expect(await bodies({ comments: 2 })).toEqual(['two', 'three']);
   });
 
+  test('an index writes only the rows that it changes', async () => {
+    const projectId = 'delta';
+    const finding = (title: string, line: number) => ({ category: 'complexity', severity: 'high', rule: 'r', file: 'a.ts', line, title, why: 'w' });
+    const action = (title: string) => ({ pri: 1, category: 'complexity', title, fix: 'f', loc: ['a.ts:1'], agentPrompt: 'p', covers: [] });
+    const index = async (findings: object[], churn: number, actions: object[]) => {
+      await store.replaceCodeFindings(projectId, findings as never);
+      await store.replaceCodeHotspots(projectId, [{ file: 'a.ts', churn, complexity: 4, score: 0.123456789 }, { file: 'b.ts', churn: 1, complexity: 1, score: 1 }] as never);
+      await store.upsertCodeActions(projectId, actions as never);
+    };
+    /** The transaction that wrote each row. */
+    const writers = async (table: string, name: string): Promise<Record<string, string>> => Object.fromEntries(
+      (await admin.query(`SELECT ${name} AS name, xmin::text || ':' || ctid::text AS writer FROM ${table} WHERE tenant=$1 AND project_id=$2`, [T, projectId])).rows.map((r) => [r.name, r.writer]));
+    const all = async () => ({ findings: await writers('code_findings', 'title'), hotspots: await writers('code_hotspots', 'file'), actions: await writers('code_actions', 'title') });
+
+    await store.upsertCodeProject({ projectId, rootPath: '/home/user/code/delta', fileCount: 1, symbolCount: 1 } as never);
+    await index([finding('one', 1), finding('two', 2)], 3, [action('x'), action('y')]);
+    const first = await all();
+    expect(Object.keys(first.findings).sort()).toEqual(['one', 'two']);
+    await index([finding('one', 1), finding('two', 2)], 3, [action('x'), action('y')]);
+    expect(await all()).toEqual(first);
+
+    // One finding goes away, one comes, one hotspot changes and one action goes away.
+    await index([finding('one', 1), finding('three', 3)], 9, [action('x')]);
+    const second = await all();
+    expect(Object.keys(second.findings).sort()).toEqual(['one', 'three']);
+    expect(second.findings.one).toBe(first.findings.one);
+    expect(second.hotspots['b.ts']).toBe(first.hotspots['b.ts']);
+    expect(second.hotspots['a.ts']).not.toBe(first.hotspots['a.ts']);
+    expect(second.actions).toEqual({ x: first.actions.x });
+
+    // After a day an unchanged row gets a new time.
+    await admin.query(`UPDATE code_findings SET last_seen_at = last_seen_at - 90000000 WHERE tenant=$1 AND project_id=$2 AND title='one'`, [T, projectId]);
+    await index([finding('one', 1), finding('three', 3)], 9, [action('x')]);
+    const seen = (await store.listCodeFindings(projectId)).find((f) => f.title === 'one');
+    expect(Date.now() - (seen?.lastSeenAt ?? 0)).toBeLessThan(60_000);
+  });
+
   test('the signals of a project hold only its own rows', async () => {
     for (const projectId of ['a', 'b']) {
       await store.upsertCodeProject({ projectId, rootPath: `/home/user/code/${projectId}`, fileCount: 1, symbolCount: 1 } as never);

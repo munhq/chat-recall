@@ -3766,8 +3766,7 @@ export class PgStore implements StorageDriver {
       // discards every triage verdict and resets every age to now. Recomputing
       // the old rows' ids with TODAY's function is what makes the two comparable.
       const prev = (await c.query(
-        `SELECT id, first_seen_at, status, category, file, line, rule, title, snippet
-           FROM code_findings WHERE tenant=$1 AND project_id=$2`, [this.t, projectId])).rows;
+        `SELECT ${FINDING_COLUMNS.join(',')} FROM code_findings WHERE tenant=$1 AND project_id=$2`, [this.t, projectId])).rows;
       const prevIds = codeFindingIds(projectId, prev.map((r: any) => ({
         category: r.category, file: r.file, line: r.line, rule: r.rule, title: r.title, snippet: r.snippet,
       })));
@@ -3788,7 +3787,6 @@ export class PgStore implements StorageDriver {
         });
       });
 
-      await c.query(`DELETE FROM code_findings WHERE tenant=$1 AND project_id=$2`, [this.t, projectId]);
       // Ids for the WHOLE batch: a finding's identity includes its ordinal among
       // identical siblings in the same file, which no per-row call can know.
       const batchIds = codeFindingIds(projectId, findings);
@@ -3800,9 +3798,7 @@ export class PgStore implements StorageDriver {
           carried ? Number(carried.first_seen_at) : now, now, JSON.stringify(f.extra ?? {})];
       });
       const stored = dedupeById(rows);
-      await bulkInsert(c, 'code_findings',
-        ['tenant','id','project_id','category','severity','file','line','rule','title','snippet','why','agent_prompt','status','first_seen_at','last_seen_at','extra_json'],
-        stored);
+      await replaceRows(c, 'code_findings', FINDING_COLUMNS, 'last_seen_at', prev, stored);
       const kept = new Map(rows.map((row, i) => [row[1] as string, findings[i]]));
       await this.changeCodeEvidence(c, projectId, findingsEvidence([...kept.values()]));
 
@@ -3923,11 +3919,12 @@ export class PgStore implements StorageDriver {
     const now = Date.now();
     // Unrestricted: PROJECT-scoped shared data — see upsertCodeProject.
     return runUnrestricted(() => this.tx(async (c) => {
-      await c.query(`DELETE FROM code_hotspots WHERE tenant=$1 AND project_id=$2`, [this.t, projectId]);
+      const prev = (await c.query(
+        `SELECT ${HOTSPOT_COLUMNS.join(',')} FROM code_hotspots WHERE tenant=$1 AND project_id=$2`, [this.t, projectId])).rows;
+      // `score` is a REAL, so the row holds the nearest 32-bit number.
       const rows = hotspots.map((h) => [this.t, codeHotspotId(projectId, h.file), projectId, h.file,
-        h.churn | 0, h.complexity | 0, h.score, h.aiAuthored ? 1 : 0, h.lines | 0, h.suggestion ?? '', now]);
-      await bulkInsert(c, 'code_hotspots',
-        ['tenant','id','project_id','file','churn','complexity','score','ai_authored','lines','suggestion','last_seen_at'], dedupeById(rows));
+        h.churn | 0, h.complexity | 0, Math.fround(h.score), h.aiAuthored ? 1 : 0, h.lines | 0, h.suggestion ?? '', now]);
+      await replaceRows(c, 'code_hotspots', HOTSPOT_COLUMNS, 'last_seen_at', prev.map((p: any) => ({ ...p, score: Math.fround(p.score) })), dedupeById(rows));
       await this.changeCodeEvidence(c, projectId, hotspotsEvidence([...new Map(hotspots.map((h) => [h.file, h])).values()]));
       return hotspots.length;
     }));
@@ -3951,10 +3948,11 @@ export class PgStore implements StorageDriver {
           JSON.stringify(a.loc ?? []), a.agentPrompt, 'suggested', 0, now, now,
           JSON.stringify(a.covers ?? [])];
       });
+      const prev = (await c.query(
+        `SELECT ${ACTION_COLUMNS.join(',')} FROM code_actions WHERE tenant=$1 AND project_id=$2`, [this.t, projectId])).rows;
       // Preserve status/queued/created_at on conflict (durable user state).
-      await bulkInsert(c, 'code_actions',
-        ['tenant','id','project_id','pri','category','title','fix','loc_json','agent_prompt','status','queued','created_at','updated_at','covers_json'],
-        dedupeById(rows),
+      await bulkInsert(c, 'code_actions', ACTION_COLUMNS,
+        rowsToWrite(ACTION_COLUMNS, 'updated_at', prev, dedupeById(rows), ['status', 'queued', 'created_at']),
         `ON CONFLICT (tenant, id) DO UPDATE SET
            pri=excluded.pri, category=excluded.category, title=excluded.title, fix=excluded.fix,
            loc_json=excluded.loc_json, agent_prompt=excluded.agent_prompt, updated_at=excluded.updated_at,
@@ -4013,6 +4011,39 @@ function normalizeIntentRow(r: any): any {
  *  hashing to the same deterministic id within one run. */
 function dedupeById(rows: unknown[][]): unknown[][] {
   return [...new Map(rows.map((r) => [r[1], r])).values()];
+}
+
+const FINDING_COLUMNS = ['tenant','id','project_id','category','severity','file','line','rule','title','snippet','why','agent_prompt','status','first_seen_at','last_seen_at','extra_json'];
+const HOTSPOT_COLUMNS = ['tenant','id','project_id','file','churn','complexity','score','ai_authored','lines','suggestion','last_seen_at'];
+const ACTION_COLUMNS = ['tenant','id','project_id','pri','category','title','fix','loc_json','agent_prompt','status','queued','created_at','updated_at','covers_json'];
+
+/** An unchanged row gets a new time one time a day, so the lists that sort by the time keep the projects in use at the top. */
+const SEEN_AGAIN_MS = 24 * 60 * 60 * 1000;
+
+/**
+ * The rows of an index that the table does not hold yet, or holds with other values (#107). Each index sends every row
+ * of the project, and most rows are the same as before. `time` is the column with the time of the index, and `kept`
+ * names the columns that a conflict leaves as they are. The id is the second column.
+ */
+function rowsToWrite(columns: string[], time: string, prev: any[], rows: unknown[][], kept: string[] = []): unknown[][] {
+  const held = new Map(prev.map((p) => [p.id, p]));
+  const at = columns.indexOf(time);
+  const compared = columns.map((_, i) => i).filter((i) => i !== at && !kept.includes(columns[i]));
+  // A BIGINT comes as text, so both sides compare as text.
+  const text = (v: unknown) => (v == null ? null : String(v));
+  return rows.filter((row) => {
+    const old = held.get(row[1]);
+    return !old || Number(row[at]) - Number(old[time]) >= SEEN_AGAIN_MS || compared.some((i) => text(row[i]) !== text(old[columns[i]]));
+  });
+}
+
+/** Make the rows of a project the rows of an index: delete what is gone, and write what is new or changed. */
+async function replaceRows(c: any, table: string, columns: string[], time: string, prev: any[], rows: unknown[][]): Promise<void> {
+  const write = rowsToWrite(columns, time, prev, rows);
+  const now = new Set(rows.map((row) => row[1]));
+  const gone = [...prev.map((p) => p.id).filter((id) => !now.has(id)), ...write.map((row) => row[1])];
+  if (prev.length && gone.length) await c.query(`DELETE FROM ${table} WHERE tenant=$1 AND id = ANY($2::text[])`, [rows[0]?.[0] ?? prev[0].tenant, gone]);
+  await bulkInsert(c, table, columns, write);
 }
 
 // ── code-intel pg row mappers (TEXT json columns parsed, BIGINT epochs → number) ──
