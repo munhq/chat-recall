@@ -26,6 +26,7 @@ const ALICE = { sub: 'alice', device: 'dev-1' };
 const SESSIONS = 10_000;
 const PLANS = 2_000;
 const TABLES = ['memory_metadata', 'raw_sessions'];
+const READ = [...TABLES, 'item_totals'];
 
 interface Sent { sql: string; params: unknown[]; viewer: string }
 
@@ -36,7 +37,7 @@ interface Sent { sql: string; params: unknown[]; viewer: string }
   let app: express.Express;
 
   const clean = () => runUnrestricted(async () => {
-    for (const table of [...TABLES, 'team_project_shares']) {
+    for (const table of [...READ, 'team_project_shares']) {
       await tenantQuery(pool, TENANT, `DELETE FROM ${table} WHERE ${table === 'team_project_shares' ? 'team_slug' : 'tenant'}=$1`, [TENANT]);
     }
   });
@@ -95,7 +96,7 @@ interface Sent { sql: string; params: unknown[]; viewer: string }
     const sent: Sent[] = [];
     const query = pg.Client.prototype.query;
     pg.Client.prototype.query = function (this: pg.Client, ...args: any[]) {
-      if (typeof args[0] === 'string' && TABLES.some((table) => args[0].includes(table))) {
+      if (typeof args[0] === 'string' && READ.some((table) => args[0].includes(table))) {
         sent.push({ sql: args[0], params: args[1], viewer: viewerGuc() });
       }
       return (query as any).apply(this, args);
@@ -142,19 +143,19 @@ interface Sent { sql: string; params: unknown[]; viewer: string }
     expect(body.newestSessionAgeMs).toBeGreaterThan(0);
   });
 
-  // The table gave 1,241 blocks, and idx_mm_source_items gives 267.
-  test('the count by source type reads an index', async () => {
-    expect(await blocks('GROUP BY source_type')).toBeLessThan(300);
+  // The items gave 1,241 blocks from the table and 267 from an index. The kept sums are a few rows.
+  test('the count by source type reads the kept sums', async () => {
+    expect(await blocks('GROUP BY source_type')).toBeLessThan(10);
   });
 
-  // The count read 349 blocks before, and idx_mm_session_paths gives 12.
-  test('the count of the sessions of each project reads an index', async () => {
+  // The items gave 349 blocks from the table and 12 from an index.
+  test('the count of the sessions of each project reads the kept sums', async () => {
     const { result } = await projects();
     expect(result.total).toBe(SESSIONS + 1);
     expect(Object.keys(result.projects)).toHaveLength(51);
     expect(result.projects['/Users/alice/code/app-7']).toBe(SESSIONS / 50);
     expect(result.projects['/Users/bob/code/shared']).toBe(1);
-    expect(await blocks('GROUP BY project_path', projects)).toBeLessThan(40);
+    expect(await blocks('GROUP BY project_path', projects)).toBeLessThan(10);
   });
 
   // The table gave 791 blocks. The primary key and idx_mm_session_feed give 421.

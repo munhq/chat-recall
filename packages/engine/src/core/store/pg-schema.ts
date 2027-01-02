@@ -1304,6 +1304,80 @@ CREATE OR REPLACE TRIGGER item_chunks_owner_changed AFTER UPDATE ON memory_metad
 CREATE OR REPLACE TRIGGER item_chunks_owner_removed AFTER DELETE ON memory_metadata REFERENCING OLD TABLE AS removed
   FOR EACH STATEMENT EXECUTE FUNCTION item_chunks_owner();
 
+-- The number of the items of a workspace for each source type, author and project (#129). A count of memory_metadata
+-- read 267 blocks for 12,000 items, and took 1.5 to 2.3 s of GET /api/status/sync on 2027-01-02 while the shared disk
+-- was busy. Each statement that writes items adds its change here in the same transaction.
+CREATE TABLE IF NOT EXISTS item_totals (
+  tenant       TEXT NOT NULL,
+  source_type  TEXT NOT NULL,
+  author_sub   TEXT,
+  project_id   TEXT NOT NULL,
+  project_path TEXT NOT NULL,
+  items        INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_item_totals_tenant ON item_totals(tenant);
+CREATE OR REPLACE FUNCTION item_totals_follow() RETURNS trigger LANGUAGE plpgsql AS $fn$
+BEGIN
+  IF TG_OP = 'INSERT' THEN
+    INSERT INTO item_totals (tenant, source_type, author_sub, project_id, project_path, items)
+    SELECT tenant, source_type, author_sub, project_id, project_path, count(*) FROM added GROUP BY 1, 2, 3, 4, 5;
+  ELSIF TG_OP = 'DELETE' THEN
+    INSERT INTO item_totals (tenant, source_type, author_sub, project_id, project_path, items)
+    SELECT tenant, source_type, author_sub, project_id, project_path, -count(*) FROM removed GROUP BY 1, 2, 3, 4, 5;
+  ELSE
+    INSERT INTO item_totals (tenant, source_type, author_sub, project_id, project_path, items)
+    SELECT tenant, source_type, author_sub, project_id, project_path, sum(n)
+      FROM (SELECT tenant, source_type, author_sub, project_id, project_path, 1 AS n FROM added
+            UNION ALL
+            SELECT tenant, source_type, author_sub, project_id, project_path, -1 FROM removed) c
+     GROUP BY 1, 2, 3, 4, 5 HAVING sum(n) <> 0;
+  END IF;
+  RETURN NULL;
+END $fn$;
+CREATE OR REPLACE TRIGGER item_totals_added AFTER INSERT ON memory_metadata REFERENCING NEW TABLE AS added
+  FOR EACH STATEMENT EXECUTE FUNCTION item_totals_follow();
+CREATE OR REPLACE TRIGGER item_totals_changed AFTER UPDATE ON memory_metadata REFERENCING NEW TABLE AS added OLD TABLE AS removed
+  FOR EACH STATEMENT EXECUTE FUNCTION item_totals_follow();
+CREATE OR REPLACE TRIGGER item_totals_removed AFTER DELETE ON memory_metadata REFERENCING OLD TABLE AS removed
+  FOR EACH STATEMENT EXECUTE FUNCTION item_totals_follow();
+
+-- Put the rows of a workspace together: one for each source type, author and project. Two workers at the same time take
+-- different rows. The fold starts when a workspace has 500 rows that are not one of a kind.
+CREATE OR REPLACE FUNCTION item_totals_fold(slug TEXT) RETURNS void LANGUAGE plpgsql AS $fn$
+BEGIN
+  IF (SELECT count(*) - count(DISTINCT (source_type, author_sub, project_id, project_path)) FROM item_totals WHERE tenant = slug) <= 500 THEN RETURN; END IF;
+  WITH taken AS (
+    DELETE FROM item_totals WHERE ctid = ANY (ARRAY(SELECT t.ctid FROM item_totals t WHERE t.tenant = slug FOR UPDATE SKIP LOCKED))
+    RETURNING source_type, author_sub, project_id, project_path, items
+  )
+  INSERT INTO item_totals (tenant, source_type, author_sub, project_id, project_path, items)
+  SELECT slug, source_type, author_sub, project_id, project_path, sum(items) FROM taken
+   GROUP BY source_type, author_sub, project_id, project_path HAVING sum(items) <> 0;
+END $fn$;
+
+-- The groups of a workspace whose kept sums differ from a count of its items. One statement reads both, so a write at
+-- the same time changes neither.
+CREATE OR REPLACE FUNCTION item_totals_diff(slug TEXT)
+RETURNS TABLE (source_type TEXT, author_sub TEXT, project_id TEXT, project_path TEXT, missing BIGINT) LANGUAGE sql STABLE AS $fn$
+  SELECT c.source_type, c.author_sub, c.project_id, c.project_path, sum(c.n)
+    FROM (SELECT m.source_type, m.author_sub, m.project_id, m.project_path, 1 AS n FROM memory_metadata m WHERE m.tenant = slug
+          UNION ALL
+          SELECT t.source_type, t.author_sub, t.project_id, t.project_path, -t.items FROM item_totals t WHERE t.tenant = slug) c
+   GROUP BY 1, 2, 3, 4 HAVING sum(c.n) <> 0
+$fn$;
+
+-- Count the items that a workspace already has. A start runs it after the triggers are in place (ensurePgSchema). The
+-- statement adds the difference, so a write at the same time is counted one time, and a second run adds nothing.
+CREATE OR REPLACE FUNCTION item_totals_fill(slug TEXT) RETURNS void LANGUAGE plpgsql AS $fn$
+BEGIN
+  PERFORM set_config('app.tenant', slug, true);
+  PERFORM set_config('app.viewer', '*', true);
+  -- Two servers that start together add the difference one after the other, so the second one adds nothing.
+  PERFORM pg_advisory_xact_lock(hashtextextended('item_totals_fill:' || slug, 0));
+  INSERT INTO item_totals (tenant, source_type, author_sub, project_id, project_path, items)
+  SELECT slug, d.source_type, d.author_sub, d.project_id, d.project_path, d.missing FROM item_totals_diff(slug) d;
+END $fn$;
+
 -- ── Team collaboration control plane ─────────────────────────────────────
 -- Per-project opt-in sharing: a member (owner_sub) opts THEIR work on a
 -- project_id into team visibility. Default is private — nothing is visible to
@@ -1484,7 +1558,7 @@ BEGIN
     'code_projects','code_findings','code_hotspots','code_actions',
     'client_events','device_state','team_tasks','team_task_comments','live_sessions','session_messages',
     'team_installs','vault_uploads','toolkit_presence','toolkit_items','token_usage','token_usage_sessions',
-    'item_chunks','chunk_totals'
+    'item_chunks','chunk_totals','item_totals'
   ] LOOP
     -- IDEMPOTENT: only configure a table that isn't already locked down. The
     -- ALTER/DROP/CREATE POLICY statements each take an ACCESS EXCLUSIVE lock on
@@ -1516,7 +1590,7 @@ LANGUAGE plpgsql AS $$
 BEGIN
   FOR slug IN SELECT t.tenant FROM tenants t ORDER BY t.tenant LOOP
     PERFORM set_config('app.tenant', slug, true);
-    SELECT count(*) INTO sessions FROM memory_metadata m WHERE m.tenant = slug AND m.source_type = 'session';
+    SELECT coalesce(sum(i.items), 0) INTO sessions FROM item_totals i WHERE i.tenant = slug AND i.source_type = 'session';
     SELECT coalesce(sum(c.chunks), 0) INTO chunks FROM chunk_totals c WHERE c.tenant = slug;
     SELECT count(*) INTO raw FROM raw_sessions r WHERE r.tenant = slug;
     SELECT count(*), count(*) FILTER (WHERE f.verified = 1) INTO findings, verified FROM secret_findings f WHERE f.tenant = slug;
@@ -1664,6 +1738,19 @@ BEGIN
                  WHERE s.team_slug = chunk_totals.tenant
                    AND s.owner_sub = chunk_totals.author_sub
                    AND s.project_id = chunk_totals.project_id)
+    );
+  END IF;
+
+  -- item_totals — the rule of the items that the row counts.
+  IF NOT EXISTS (SELECT 1 FROM pg_policies WHERE tablename='item_totals' AND policyname='author_visibility') THEN
+    CREATE POLICY author_visibility ON item_totals AS RESTRICTIVE FOR SELECT USING (
+      current_setting('app.viewer', true) = '*'
+      OR item_totals.author_sub IS NULL
+      OR item_totals.author_sub = current_setting('app.viewer', true)
+      OR EXISTS (SELECT 1 FROM team_project_shares s
+                 WHERE s.team_slug = item_totals.tenant
+                   AND s.owner_sub = item_totals.author_sub
+                   AND s.project_id = item_totals.project_id)
     );
   END IF;
 

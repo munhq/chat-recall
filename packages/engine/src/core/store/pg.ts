@@ -1092,7 +1092,7 @@ export class PgStore implements StorageDriver {
   }
 
   async getStats(): Promise<Ret<'getStats'>> {
-    const rows = await this.qr(`SELECT source_type, COUNT(*)::int AS count FROM memory_metadata WHERE tenant=$1 GROUP BY source_type`, [this.t]);
+    const rows = await this.qr(`SELECT source_type, SUM(items)::int AS count FROM item_totals WHERE tenant=$1 GROUP BY source_type HAVING SUM(items) > 0`, [this.t]);
     const out: Record<string, number> = {};
     for (const r of rows) out[r.source_type] = r.count;
     return out as any;
@@ -3562,10 +3562,10 @@ export class PgStore implements StorageDriver {
    */
   async sessionProjectCounts(): Promise<{ projects: Record<string, number>; total: number }> {
     const rows = await this.qr(
-      `SELECT project_path, count(*)::int AS n
-         FROM memory_metadata
+      `SELECT project_path, SUM(items)::int AS n
+         FROM item_totals
         WHERE tenant=$1 AND source_type='session'
-        GROUP BY project_path`, [this.t]);
+        GROUP BY project_path HAVING SUM(items) > 0`, [this.t]);
     const projects: Record<string, number> = {};
     let total = 0;
     for (const r of rows) {

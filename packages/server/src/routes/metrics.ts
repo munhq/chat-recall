@@ -307,6 +307,7 @@ async function collectBacklog(pool: any, slugs: string[]) {
       // The database keeps the sums in the transaction of each write. This
       // worker puts the small rows together, so each read stays short.
       await tenantQuery(pool, t, 'SELECT chunk_totals_fold($1)', [t], { lockTimeoutMs: METRICS_LOCK_TIMEOUT_MS });
+      await tenantQuery(pool, t, 'SELECT item_totals_fold($1)', [t], { lockTimeoutMs: METRICS_LOCK_TIMEOUT_MS });
       v = (await tenantQuery(pool, t, `
       SELECT LEAST(COALESCE(SUM(${policy.includeAll ? 'pending_all' : 'pending'}), 0), $2) AS pending_vectors
         FROM chunk_totals WHERE tenant = $1
@@ -461,6 +462,9 @@ export async function checkChunkTotals(pool: any): Promise<number> {
     const rows = (await tenantQuery(pool, t, 'SELECT kind, kept, counted FROM chunk_totals_wrong($1)', [t])).rows; // desk: allow Q-PERF-5 row security opens one workspace at a time, and the check runs one time a day
     for (const r of rows) log.error({ tenant: t, kind: r.kind, kept: Number(r.kept), counted: Number(r.counted) }, 'the kept sum of the chunks is wrong');
     wrong += rows.length;
+    const items = (await tenantQuery(pool, t, 'SELECT source_type, missing FROM item_totals_diff($1)', [t])).rows; // desk: allow Q-PERF-5 row security opens one workspace at a time, and the check runs one time a day
+    for (const r of items) log.error({ tenant: t, kind: r.source_type, missing: Number(r.missing) }, 'the kept sum of the items is wrong');
+    wrong += items.length;
   }
   gChunkTotalsWrong.set(wrong);
   return wrong;

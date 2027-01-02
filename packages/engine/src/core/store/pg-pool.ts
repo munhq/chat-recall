@@ -736,6 +736,14 @@ export async function fillChunkTotals(client: { query: (sql: string, params?: un
   }
 }
 
+/** Count the items that each workspace already has (#129). A second run adds only what the kept sums miss. */
+export async function fillItemTotals(client: { query: (sql: string, params?: unknown[]) => Promise<{ rows: any[] }> }): Promise<void> {
+  const { rows } = await client.query(`SELECT tenant FROM tenants UNION SELECT 'default' ORDER BY 1`);
+  for (const { tenant } of rows) {
+    await applySchemaWithRetry((sql) => client.query(sql, [tenant]), 'SELECT item_totals_fill($1)'); // desk: allow Q-PERF-5 one short transaction for each workspace
+  }
+}
+
 /** The hash of a schema text, as recorded in `schema_bootstrap`. */
 export function schemaHash(sql: string): string {
   return createHash('sha256').update(sql).digest('hex');
@@ -816,6 +824,7 @@ export async function ensurePgSchema(databaseUrl?: string): Promise<void> {
           if (await appliedSchemaHash(client) !== wanted) {
             await applySchemaWithRetry((sql) => client.query(sql), PG_SCHEMA);
             await fillChunkTotals(client);
+            await fillItemTotals(client);
             await client.query(
               `INSERT INTO schema_bootstrap (id, schema_hash, applied_at) VALUES (1, $1, now())
                ON CONFLICT (id) DO UPDATE SET schema_hash = EXCLUDED.schema_hash, applied_at = EXCLUDED.applied_at`,
