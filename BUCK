@@ -77,17 +77,6 @@ CLI_SRC = glob(["packages/cli/**", "packages/cli/.*", "packages/cli/**/.*"], exc
 SERVER_SRC = glob(["packages/server/**", "packages/server/.*", "packages/server/**/.*"], exclude = PACKAGE_EXCLUDE + NON_TEST_EXCLUDE)
 SERVER_SRC_ONLY = glob(["packages/server/src/**", "packages/server/package.json"], exclude = PACKAGE_EXCLUDE + NON_TEST_EXCLUDE)
 
-# The PostgreSQL of the check `ingest-memory`, with pgvector.
-action(
-    name = "postgres_tools",
-    srcs = ["test/postgres-tools.mjs", "test/tools-folder.mjs", "test/request-budget/tools/package.json", "test/request-budget/tools/package-lock.json"],
-    out = "postgres_tools",
-    directory = True,
-    priority = 5,
-    env = {"DESK_TOOLCHAIN": read_root_config("desk", "toolchain", "")},
-    cmd = "O=`realpath -m $OUT` && B=`mktemp -d -p ${DESK_ACTION_TMP:-/tmp}` && trap 'rm -rf \"$B\"' EXIT && cp -RL $SRCDIR/. $B/ && node $B/test/postgres-tools.mjs $O",
-)
-
 # ClickHouse, for the one test file that needs it. The program has 800 MB, so that file has an action of its own, and the
 # workers of the other tests do not fetch it.
 CLICKHOUSE_TEST = "packages/server/src/services/client-events-copy.pg.test.ts"
@@ -207,10 +196,9 @@ node_action(
 # check the types. The check prints the peaks from the result, so a result of the cache shows them too.
 node_action(
     name = "ingest_memory",
-    srcs = ENGINE_SRC + SERVER_SRC_ONLY + CLI_SRC + ["package.json", "scripts/ingest-memory-test.mjs"] + glob(["test/request-budget/*.mjs"]),
-    deps = {"postgres": ":postgres_tools"},
+    srcs = ENGINE_SRC + SERVER_SRC_ONLY + CLI_SRC + ["package.json", "scripts/ingest-memory-test.mjs", "test/memory-postgres.ts"],
     priority = 4,
-    cmd = "node scripts/ingest-memory-test.mjs --heap 128 --sizes 20 --tools $D_postgres > $B/ingest-memory.txt 2>&1 || { cat $B/ingest-memory.txt >&2; exit 1; }",
+    cmd = "node scripts/ingest-memory-test.mjs --heap 128 --sizes 20 > $B/ingest-memory.txt 2>&1 || { cat $B/ingest-memory.txt >&2; exit 1; }",
     result = "cp $B/ingest-memory.txt $O",
 )
 

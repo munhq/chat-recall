@@ -370,6 +370,7 @@
         "packages/server/src/routes/sync.ts",
         "packages/cli/src/raw-archive-parts.ts",
         "scripts/ingest-memory-test.mjs",
+        "test/memory-postgres.ts",
         "BUCK",
         "package-lock.json",
         "test/request-budget/postgres.mjs",

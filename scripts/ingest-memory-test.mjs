@@ -1,12 +1,11 @@
 // The memory test of the ingest: a chat that is larger than the heap goes through the real path, and the peak of the
 // memory stays under one fixed number for each size.
 //
-//   node scripts/ingest-memory-test.mjs --heap 128 --sizes 50,500 [--limit 400] [--tools <folder>] [--built]
+//   node scripts/ingest-memory-test.mjs --heap 128 --sizes 50,500 [--limit 400] [--built]
 //
 //   --heap    the heap of the collector and of the server, in MB (`--max-old-space-size`)
 //   --sizes   the sizes of the chat, in MB of JSONL
 //   --limit   the peak of the resident memory that each process stays under, in MB. It is one number for all the sizes.
-//   --tools   a folder that test/postgres-tools.mjs made. Without it, the test installs PostgreSQL itself.
 //   --built   the `dist` folders of the engine, the server and the CLI are there. Without it, the test compiles them.
 //
 // For each size, a new collector process and a new server process start with this heap:
@@ -20,15 +19,16 @@
 //   6. A small archive goes to the object storage by key (packages/server/src/services/raw-key.ts), and two requests name
 //      the key at the same time.
 //
-// PostgreSQL is the package @embedded-postgres/linux-x64 (test/request-budget/tools), and the object storage is a server
-// of this file that keeps each object on the disk.
+// PostgreSQL runs in the memory of this process (test/memory-postgres.ts), so its memory is in no peak. The object storage is a
+// server of this file that keeps each object on the disk.
 //
 // Exit 0: each size is inside the limit, and its data is complete. Exit 1: a size is not. Exit 2: the test did not run.
 import { execFileSync, fork } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
 import { once } from 'node:events';
-import { chmodSync, copyFileSync, createReadStream, createWriteStream, mkdirSync, mkdtempSync, readdirSync, rmSync, statSync } from 'node:fs';
+import { copyFileSync, createReadStream, createWriteStream, mkdirSync, mkdtempSync, readdirSync, rmSync, statSync } from 'node:fs';
 import { createServer } from 'node:http';
+import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { pipeline } from 'node:stream/promises';
@@ -38,6 +38,8 @@ import { gzipSync } from 'node:zlib';
 
 const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
 const MB = 1024 * 1024;
+/** The driver of the engine. */
+const pg = createRequire(join(ROOT, 'packages/engine/package.json'))('pg');
 const TENANT = 'memory_test';
 const SESSION = '44444444-5555-6666-7777-888888888888';
 const MTIME = Date.UTC(2026, 0, 1);
@@ -280,33 +282,21 @@ async function compile() {
 }
 
 async function main() {
-  const { values } = parseArgs({ options: { heap: { type: 'string', default: '128' }, sizes: { type: 'string', default: '50,500' }, limit: { type: 'string', default: '400' }, tools: { type: 'string' }, built: { type: 'boolean', default: false } } });
+  const { values } = parseArgs({ options: { heap: { type: 'string', default: '128' }, sizes: { type: 'string', default: '50,500' }, limit: { type: 'string', default: '400' }, built: { type: 'boolean', default: false } } });
   const [heap, limit] = [Number(values.heap), Number(values.limit)];
   const sizes = values.sizes.split(',').map(Number);
   if (!(heap > 0) || !(limit > 0) || !sizes.length || !sizes.every((s) => s > 0)) {
-    console.error('use: node scripts/ingest-memory-test.mjs --heap <MB> --sizes <MB>,<MB> [--limit <MB>] [--tools <folder>] [--built]');
+    console.error('use: node scripts/ingest-memory-test.mjs --heap <MB> --sizes <MB>,<MB> [--limit <MB>] [--built]');
     process.exit(2);
   }
 
   const work = mkdtempSync(join(tmpdir(), 'ingest-memory-'));
-  // PostgreSQL refuses to run as root. As another user, it reads its programs below this folder.
-  chmodSync(work, 0o755);
   const stops = [() => rmSync(work, { recursive: true, force: true })];
   let status = 2;
   try {
-    const run = (command, args) => execFileSync(command, args, { cwd: ROOT, stdio: ['ignore', 'inherit', 'inherit'] });
     if (!values.built) await compile();
-    if (!values.tools) {
-      for (const name of ['package.json', 'package-lock.json']) copyFileSync(join(ROOT, 'test/request-budget/tools', name), join(work, name));
-      run('npm', ['ci', '--prefix', work, '--no-audit', '--no-fund', '--ignore-scripts', '--loglevel=error']);
-      run(process.execPath, [join(work, 'node_modules/@embedded-postgres/linux-x64/scripts/hydrate-symlinks.js')]);
-    }
-    Object.assign(process.env, { REQUEST_BUDGET_TOOLS: values.tools ?? work, REQUEST_BUDGET_APP: ROOT });
-    const { connect, startPostgres } = await import('../test/request-budget/postgres.mjs');
-    const pg = await startPostgres();
-    stops.push(() => pg.stop());
     const missed = [];
-    for (const size of sizes) missed.push(...await measure({ size, heap, limit, work, pg, connect, stops })); // desk: allow Q-PERF-5 each size runs alone, so its peak and its time belong to it
+    for (const size of sizes) missed.push(...await measure({ size, heap, limit, work, stops })); // desk: allow Q-PERF-5 each size runs alone, so its peak and its time belong to it
     for (const m of missed) console.error(`ingest-memory: ${m}`);
     console.log(missed.length ? `ingest-memory: ${missed.length} failed` : `ingest-memory: each size stays under ${limit} MB with a heap of ${heap} MB`);
     status = missed.length ? 1 : 0;
@@ -332,7 +322,7 @@ async function sendByKey({ url, token, check }) {
 }
 
 /** Take one chat of `size` MB through the path. Gives a text for each thing that is wrong. */
-async function measure({ size, heap, limit, work, pg, connect, stops }) {
+async function measure({ size, heap, limit, work, stops }) {
   const missed = [];
   const check = (what, got, want) => { if (JSON.stringify(got) !== JSON.stringify(want)) missed.push(`${size} MB: ${what} is ${JSON.stringify(got)}, and ${JSON.stringify(want)} is correct`); };
   const dir = join(work, `chat-${size}`);
@@ -341,20 +331,19 @@ async function measure({ size, heap, limit, work, pg, connect, stops }) {
   const want = await writeChat(chat, size * MB);
 
   // Each size has a database of its own, with a role that the policies of the rows apply to, as in production.
-  const name = `chat_${size}`.replace('.', '_');
-  const admin = await connect(pg.url('postgres'));
-  await admin.query(`CREATE DATABASE ${name}`);
-  if (!(await admin.query("SELECT 1 FROM pg_roles WHERE rolname = 'app'")).rowCount) await admin.query('CREATE ROLE app LOGIN NOSUPERUSER NOBYPASSRLS');
-  await admin.end();
-  const database = (user) => pg.url(user).replace(/\/postgres$/, `/${name}`);
-  const sql = await connect(database('postgres'));
+  const { openMemoryPostgres } = await import('../test/memory-postgres.ts');
+  const database = await openMemoryPostgres();
+  stops.push(() => database.stop());
+  const sql = new pg.Client({ connectionString: database.url });
+  await sql.connect();
   // After an error, PostgreSQL stops first and ends this connection.
   sql.on('error', () => {});
+  await sql.query('CREATE ROLE app LOGIN NOSUPERUSER NOBYPASSRLS');
   await sql.query('CREATE EXTENSION btree_gin; CREATE EXTENSION pg_trgm; GRANT USAGE, CREATE ON SCHEMA public TO app');
   const storage = await startStorage(join(dir, 'objects'));
 
   const env = {
-    HOME: dir, CHAT_RECALL_DATA_DIR: join(dir, 'data'), CHAT_RECALL_STORAGE: 'postgres', DATABASE_URL: database('app'), LOG_LEVEL: 'warn',
+    HOME: dir, CHAT_RECALL_DATA_DIR: join(dir, 'data'), CHAT_RECALL_STORAGE: 'postgres', DATABASE_URL: database.urlOf('app'), LOG_LEVEL: 'warn',
     RAW_ARCHIVE_S3_ENDPOINT: storage.url, RAW_ARCHIVE_S3_BUCKET: 'archives', RAW_ARCHIVE_S3_ACCESS_KEY_ID: 'test', RAW_ARCHIVE_S3_SECRET_ACCESS_KEY: 'test',
   };
   const app = await start('server', heap, env);
